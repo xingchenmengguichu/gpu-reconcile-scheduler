@@ -102,8 +102,18 @@
 {{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.telemetry.hostPath" "value" $telemetryHostPath) }}
 {{- end }}
 {{- $declaredSource := trim (toString ($telemetry.declaredSource | default "")) }}
+{{- $deviceReleaseSource := trim (toString ($observer.deviceReleaseSource | default "")) }}
+{{- if and (eq $declaredSource "") (eq $deviceReleaseSource "") }}
+{{- fail "activeLoop.observer.deviceReleaseSource or activeLoop.telemetry.declaredSource is required" }}
+{{- end }}
 {{- if not (has $declaredSource (list "static-capacity" "allocator")) }}
 {{- fail "activeLoop.telemetry.declaredSource must be static-capacity or allocator" }}
+{{- end }}
+{{- if eq $deviceReleaseSource "" }}
+{{- $deviceReleaseSource = $declaredSource }}
+{{- end }}
+{{- if not (has $deviceReleaseSource (list "static-capacity" "allocator")) }}
+{{- fail "activeLoop.observer.deviceReleaseSource must be static-capacity or allocator" }}
 {{- end }}
 {{- $telemetryMaxAge := trim (toString ($telemetry.maxAge | default "")) }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.telemetry.maxAge" "value" $telemetryMaxAge) }}
@@ -281,16 +291,8 @@
 {{- if not ($webhook.enforceSchedulerName | default false) }}
 {{- fail "activeLoop requires activeLoop.leaseGateController.webhook.enforceSchedulerName=true" }}
 {{- end }}
-{{- $exemptNamespaces := $webhook.exemptNamespaces | default list }}
-{{- if not (kindIs "slice" $exemptNamespaces) }}
-{{- fail "activeLoop.leaseGateController.webhook.exemptNamespaces must be a list" }}
-{{- end }}
-{{- range $namespace := $exemptNamespaces }}
-{{- $cleanNamespace := trim (toString $namespace) }}
-{{- if or (eq $cleanNamespace "") (contains "," $cleanNamespace) }}
-{{- fail "activeLoop.leaseGateController.webhook.exemptNamespaces entries must be non-empty namespace names without commas" }}
-{{- end }}
-{{- end }}
+{{- $_ := include "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces" (dict "exemptNamespaces" ($webhook.exemptNamespaces | default list)) }}
+{{- $_ := include "gpu-reconcile-scheduler.activeLoop.webhookExemptionLabel" (dict "value" ($webhook.exemptionLabel | default "")) }}
 
 {{- $unscheduledTimeout := trim (toString ($gate.unscheduledTimeout | default "")) }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.leaseGateController.unscheduledTimeout" "value" $unscheduledTimeout) }}
@@ -413,6 +415,12 @@
 {{- $admissionService := printf "%s-admission" $activeName }}
 {{- $admissionClaim := $persistenceClaim | default $admissionService }}
 {{- if not $persistenceClaim }}
+{{- if .Release.IsInstall }}
+{{- $existingClaim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace $admissionService }}
+{{- if $existingClaim }}
+{{- fail (printf "activeLoop admission PersistentVolumeClaim %q already exists in namespace %q; set activeLoop.admission.persistence.existingClaim=%s to reuse the retained journal volume, or delete the claim only if its journal data is no longer needed" $admissionService .Release.Namespace $admissionService) }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

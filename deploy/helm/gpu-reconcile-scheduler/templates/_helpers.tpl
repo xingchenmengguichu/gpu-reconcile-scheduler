@@ -92,3 +92,40 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail (printf "%s must be a positive Go duration" .name) -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces" -}}
+{{- $namespaces := .exemptNamespaces | default list -}}
+{{- if not (kindIs "slice" $namespaces) -}}
+{{- fail "activeLoop.leaseGateController.webhook.exemptNamespaces must be a list" -}}
+{{- end -}}
+{{- $cleaned := list -}}
+{{- range $item := $namespaces -}}
+{{- $namespace := trim (toString $item) -}}
+{{- if or (eq $namespace "") (contains "," $namespace) -}}
+{{- fail "activeLoop.leaseGateController.webhook.exemptNamespaces entries must be non-empty namespace names without commas" -}}
+{{- end -}}
+{{- if or (gt (len $namespace) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $namespace)) -}}
+{{- fail (printf "activeLoop.leaseGateController.webhook.exemptNamespaces entry %q must be a valid Kubernetes namespace name" $namespace) -}}
+{{- end -}}
+{{- if not (has $namespace $cleaned) -}}
+{{- $cleaned = append $cleaned $namespace -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $cleaned -}}
+{{- end -}}
+
+{{- define "gpu-reconcile-scheduler.activeLoop.webhookExemptionLabel" -}}
+{{- $raw := trim (toString (.value | default "")) -}}
+{{- if ne $raw "" -}}
+{{- $parts := splitList "=" $raw -}}
+{{- if ne (len $parts) 2 -}}
+{{- fail "activeLoop.leaseGateController.webhook.exemptionLabel must be key=value" -}}
+{{- end -}}
+{{- $key := trim (index $parts 0) -}}
+{{- $value := trim (index $parts 1) -}}
+{{- if or (eq $key "") (eq $value "") -}}
+{{- fail "activeLoop.leaseGateController.webhook.exemptionLabel must be key=value" -}}
+{{- end -}}
+{{- printf "%s=%s" $key $value -}}
+{{- end -}}
+{{- end -}}

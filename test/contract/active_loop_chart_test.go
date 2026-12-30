@@ -29,7 +29,10 @@ func TestActiveLoopChartValuesDefineProfileAndDigestImages(t *testing.T) {
 		"unscheduledTimeout: 5m",
 		"caBundle: \"\"",
 		"enforceSchedulerName: true",
+		"exemptionLabel: \"\"",
+		"exemptNamespaces: []",
 		"deviceReleaseSource: \"\"",
+		"keepOnUninstall: true",
 		"source: nvidia-smi",
 		"dcgmURL: \"\"",
 		"digest: \"\"",
@@ -56,6 +59,10 @@ func TestActiveLoopChartImageReferenceSupportsDigestPins(t *testing.T) {
 		`regexMatch "^[^@]+@sha256:[0-9a-f]{64}$"`,
 		`regexMatch "^sha256:[0-9a-f]{64}$"`,
 		`printf "%s@%s" $base $digest`,
+		`define "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces"`,
+		`define "gpu-reconcile-scheduler.activeLoop.webhookExemptionLabel"`,
+		`join "," $cleaned`,
+		`must be key=value`,
 	} {
 		if !strings.Contains(helpers, want) {
 			t.Errorf("chart _helpers.tpl is missing %q", want)
@@ -89,6 +96,12 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"type: Recreate",
 		"path: /readyz",
 		"path: /healthz",
+		`lookup "v1" "PersistentVolumeClaim"`,
+		".Release.IsInstall",
+		"activeLoop.admission.persistence.existingClaim",
+		"activeLoop.observer.deviceReleaseSource",
+		"webhookExemptNamespaces",
+		"webhookExemptionLabel",
 	} {
 		if !strings.Contains(admission, want) {
 			t.Errorf("active-loop-admission.yaml is missing %q", want)
@@ -139,6 +152,9 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"-webhook-listen=",
 		"-webhook-cert=",
 		"-webhook-key=",
+		"-webhook-exempt-namespaces=",
+		"webhookExemptNamespaces",
+		"webhookExemptionLabel",
 		"maxUnavailable: 0",
 		"tcpSocket:",
 		"type: Recreate",
@@ -185,6 +201,7 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"ADMISSION_OBSERVER_TOKEN",
 		"ADMISSION_READ_TOKEN",
 		"-device-release-snapshot=",
+		"-device-release-source=",
 		"-device-release-max-age=",
 		"-evidence-max-age=",
 		"-require-terminal-evidence=true",
@@ -260,6 +277,12 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"failurePolicy: Fail",
 		"maxUnavailable: 0",
 		"no leader election and no HA claim",
+		"existingClaim",
+		"keepOnUninstall",
+		"-webhook-exempt-namespaces=",
+		"deviceReleaseSource",
+		"-device-release-source=",
+		"dra-driver",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("chart README is missing %q", want)
@@ -279,6 +302,17 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"maxLiveLeasesPerCard=1",
 		"activeLoop.collector.source=dcgm",
 		"activeLoop.telemetry.declaredSource=allocator",
+		"activeLoop.leaseGateController.webhook.exemptNamespaces",
+		"activeLoop.observer.deviceReleaseSource",
+		"-webhook-exempt-namespaces=",
+		"-device-release-source=",
+		"activeLoop: rendered field assertions passed",
+		"--dry-run=server",
+		"--is-upgrade",
+		"retained admission PVC",
+		"existingClaim=ci-journal",
+		"admission.persistence.existingClaim",
+		"fake-kube-api.py",
 	} {
 		if !strings.Contains(chartScript, want) {
 			t.Errorf("hack/verify-chart.sh is missing %q", want)

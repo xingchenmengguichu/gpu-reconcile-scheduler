@@ -18,6 +18,8 @@
 {{- $evidenceMaxAge := trim (toString ($telemetry.evidenceMaxAge | default "")) }}
 {{- $observerSnapshot := trim (toString ($observer.deviceReleaseSnapshot | default "")) }}
 {{- if eq $observerSnapshot "" }}{{- $observerSnapshot = $snapshotPath }}{{- end }}
+{{- $deviceReleaseSource := trim (toString ($observer.deviceReleaseSource | default "")) }}
+{{- if eq $deviceReleaseSource "" }}{{- $deviceReleaseSource = $declaredSource }}{{- end }}
 {{- $deviceReleaseMaxAge := trim (toString ($observer.deviceReleaseMaxAge | default "")) }}
 {{- $observerInterval := trim (toString ($observer.interval | default "")) }}
 {{- $observerResync := trim (toString ($observer.resync | default "")) }}
@@ -118,6 +120,7 @@ spec:
             - -namespace={{ $watchedNamespace }}
             - -require-terminal-evidence=true
             - -device-release-snapshot={{ $observerSnapshot }}
+            - -device-release-source={{ $deviceReleaseSource }}
             - -device-release-max-age={{ $deviceReleaseMaxAge }}
             - -evidence-max-age={{ $evidenceMaxAge }}
             - -device-release-baseline-used-mib={{ $baselineUsedMiB }}
