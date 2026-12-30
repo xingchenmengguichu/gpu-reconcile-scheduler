@@ -45,7 +45,7 @@ spec:
           # Placeholder image tag matching VERSION. The repository does not
           # publish registry images; overlay or kubectl set image to a registry
           # the cluster can pull before applying.
-          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.7
+          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.8
           imagePullPolicy: IfNotPresent
           command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]
           env:

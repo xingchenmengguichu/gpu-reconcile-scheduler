@@ -8,8 +8,8 @@ the active single-node closed loop defined in
 prerequisites and how to give each mode its telemetry source; the
 reservation-controller values and prerequisites are in the
 [runbook](../operations/runbook.md#chart-deployment-of-reservation-controller).
-No registry image is published; v0.0.7 is the latest published GitHub release
-with archived images, not a registry push. GitHub release packaging, signing,
+No registry image is published; the latest published GitHub release has
+archived images, not a registry push. GitHub release packaging, signing,
 and publication are active owner-gated engineering work; registry publishing is
 a separate owner-gated workflow, and supply-chain certification remains outside
 scope. The chart accepts digest-pinned image references; no registry digest or
@@ -38,7 +38,7 @@ release asset is claimed before the owner-gated workflow runs and verifies it.
 
 ```bash
 docker build -f deploy/images/Dockerfile.extender \
-  -t registry.example/gpu-reconcile-scheduler:0.0.7 .
+  -t registry.example/gpu-reconcile-scheduler:0.0.8 .
 ```
 
 Registry push is a separate owner-approved step; this page does not push images.
@@ -76,7 +76,7 @@ A minimal values file with a mounted snapshot and the admin listener:
 registry: registry.example
 image:
   repository: gpu-reconcile-scheduler
-  tag: 0.0.7
+  tag: 0.0.8
 
 auth:
   existingSecret: gpu-reconcile-admin
@@ -119,7 +119,7 @@ admin/collector/telemetry-snapshot/config options.
 registry: registry.example
 image:
   repository: gpu-reconcile-scheduler
-  tag: 0.0.7
+  tag: 0.0.8
 
 auth:
   existingSecret: gpu-reconcile-admission
@@ -296,7 +296,7 @@ then `kubectl apply -k deploy/kustomize/overlay/dev-admission-hardened`. It
 removes the shared token env, passes `-auth-config`, mounts TLS, and switches
 probes/annotations to HTTPS.
 
-The base uses image tag `0.0.7`; no registry image is published, so point your
+The base uses image tag `0.0.8`; no registry image is published, so point your
 overlay or `kubectl set image` at a registry the cluster can pull. Kustomize does not
 annotate the PVC to survive deletion, so back up the journal and audit file
 before removing it. See `deploy/kustomize/admission/README.md` in the
