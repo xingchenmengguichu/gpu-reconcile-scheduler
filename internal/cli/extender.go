@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
@@ -289,6 +290,7 @@ func runExtender(args []string, stderr io.Writer) int {
 	}
 	if err := extender.RunActive(extender.Options{
 		Addr:                   *addr,
+		BuildVersion:           version.Version,
 		MarginMiB:              marginValue,
 		MaxAge:                 maxAgeValue,
 		DeclaredMaxAgeMillis:   declaredMaxAgeMillisValue,

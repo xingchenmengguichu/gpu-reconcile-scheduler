@@ -103,6 +103,48 @@ The collector script is a file writer, not a daemon. Run it from cron, a
 systemd timer, or a DaemonSet that mounts `nvidia-smi` and the snapshot
 directory. The script does not accept an executable path.
 
+## Active loop discovery and alerting
+
+The Helm `activeLoop` profile deploys the admission service, extender,
+lease-gate controller, observer, and collector as one single-node closed loop.
+Each Deployment or DaemonSet Pod carries the standard scrape annotations, and
+the matching Services expose named ports:
+
+| Component | Metrics listener | Service port | Job label |
+|---|---|---|---|
+| Admission | `:8080/metrics` | `http` | `admission` |
+| Extender | `:8080/metrics` | `http` | `extender` |
+| Lease-gate controller | `leaseGateController.metricsPort` (default `9094`) | `metrics` | `lease-gate-controller` |
+| Observer | `leaseController.metricsPort` (default `9093`) | `metrics` | `observer` |
+
+Both controller listeners serve `/metrics`, `/healthz`, and `/readyz`. The
+lease-gate controller readiness gauge is `lease_gate_controller_ready`; the
+observer readiness gauge is `lease_controller_ready`. Readiness stays 503
+until the component completes its Pod informer cache sync, while `/healthz`
+stays 200 during startup. The active-loop Deployment probes readiness at
+`/readyz` and liveness at `/healthz` on the metrics port.
+
+`observability.serviceMonitor.enabled=true` renders a ServiceMonitor with
+`jobLabel: app.kubernetes.io/component` and both `port: http` and `port: metrics`
+endpoints. Prometheus Operator skips an endpoint whose named port is absent on
+a Service, so admission and extender keep their `http` scrape and active-loop
+gate-controller and observer Services are scraped through the `metrics`
+endpoint. The chart does not require Prometheus Operator CRDs; the resources
+are optional and disabled by default, and annotation-based discovery works
+without them.
+
+`observability.prometheusRule.enabled=true` renders the admission and
+extender/reconcile alert groups in every active-loop render plus the
+active-loop availability alerts: `LeaseGateControllerDown`,
+`LeaseGateControllerNotReady`, `ObserverDown`, and `ObserverNotReady`. The
+first checks for each alert are in
+[runbook.md](runbook.md#leasegatecontrollerdown). The static
+`deploy/prometheus/rules.yaml` carries the same active-loop alert group and is
+covered by the `deploy/prometheus/tests/rules_test.yaml` unit tests.
+Render-time assertions for the active-loop metrics, probes, ServiceMonitor
+endpoints, PrometheusRule groups, and rule branches run in
+`hack/verify-active-loop-observability.sh`.
+
 ## Test an alert
 
 ```bash

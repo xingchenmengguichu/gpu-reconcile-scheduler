@@ -237,7 +237,7 @@ func (t *readinessTracker) set(value bool) {
 		if value {
 			gauge = 1
 		}
-		t.registry.Set("lease_gate_controller_ready", nil, gauge)
+		metrics.SetLeaseGateControllerReady(t.registry, gauge)
 	}
 }
 

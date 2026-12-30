@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("2\x003{\"leAse_id\":\"0000000\",\"request_id\":\"0000000000000\"}")

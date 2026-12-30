@@ -88,6 +88,10 @@ bound-pending 超时使用绑定时间。默认 extender 本身不创建租约�
 下面的本地 `flow` 命令、预约控制器、DRA driver 和可观测性记录作为 v0.0.8 之前的
 历史保留，不在 active 范围，也不属于 required CI 主张。
 
+操作台（`docs/operations/control-panel.md`）同样是冻结的 legacy `extender` 模式工具。
+Helm `activeLoop` 拒绝 `admin.enabled`，因此 active-loop 部署使用
+Prometheus/Grafana、`/readyz`、`/metrics` 与 CLI 只读诊断，而不是该操作台。
+
 本地 `flow` 命令已能在一条确定性时间线里串起真实包：拓扑约束放置、准入 HTTP
 服务、精确设备租约与 DRA 分配、预约估算/hold/提醒、租约生命周期心跳与完成、
 本地通知 outbox 和控制台 flow 视图。它使用合成设备、loopback HTTP、假时钟和本地
@@ -218,7 +222,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | Partition planner | prototype | 只输出放置计划与 planner-only 布局/重分区规划（显式 in-use 保护）；DRA/CDI 未实现；不是发布镜像 |
 | CLI 与 MCP | beta | 单一二进制，只读 MCP 工具、capacity audit 与单写者 journal `recover`/`serve` 命令 |
 | 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook；Helm 两种模式都渲染共享 recording rules |
-| 操作台 | beta | 独立 admin 端口，默认关闭；可选 ingest-only 遥测 token 与可选静态命名 `viewer`/`operator`/`ingest`/`admin` 身份；经浏览器测试的明暗/移动端/只读控制台，session-only token、非乐观部分 PUT、可选 `If-Match`/409、显式审计理由与旧/新值、非破坏性状态刷新、只读 `/admin/overview` 状态/access/form-policy、危险变更确认与收紧的静态资源安全头；默认进程内 runtime 配置、可选单写者文件化持久化（同主机 advisory lock 与 revision CAS）、兼容旧共享 admin token，无跨进程/多副本一致性或完整 RBAC |
+| 操作台 | 冻结 legacy | 独立 admin 端口，默认关闭；仅 legacy extender 模式，不属于 Helm `activeLoop`（后者拒绝 `admin.enabled`）；可选 ingest-only 遥测 token 与可选静态命名 `viewer`/`operator`/`ingest`/`admin` 身份；经浏览器测试的明暗/移动端/只读控制台，session-only token、非乐观部分 PUT、可选 `If-Match`/409、显式审计理由与旧/新值、非破坏性状态刷新、只读 `/admin/overview` 状态/access/form-policy、危险变更确认与收紧的静态资源安全头；默认进程内 runtime 配置、可选单写者文件化持久化（同主机 advisory lock 与 revision CAS）、兼容旧共享 admin token，无跨进程/多副本一致性或完整 RBAC |
 | 遥测采集器 | beta | `telemetry collect` 支持 nvidia-smi CSV 与有界 Prometheus/DCGM HTTP 拉取；Helm DaemonSet；可选 ingest-only 管理员凭据；本地/CI kind e2e 检查 admin push 与 filter 路径；v0.0.8 镜像已发布到 ghcr.io |
 | kube-scheduler adapter | alpha | tagged 适配器实现 PreFilter 校验/缓存、Kubernetes sidecar/overhead 转换及注解下限与各 hook（注入 CardSource），CI 测试；本地 Reserve 串行化、gang 预留事务化；可选 UUID/PCI 身份与节点别名、opt-in 拓扑策略、opt-in 严格 Card.Form 策略、opt-in 静态 ownership 强制与 opt-in live lease 水合；支持本地内存、HTTP 准入和直接 store-backed 租约模式（均有本地测试）；无真实集群运行或设备挂载 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |

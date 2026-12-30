@@ -394,6 +394,138 @@ tests:
                 delayed.
               runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollererrors
 
+  - name: LeaseGateControllerDown does not fire while the scrape target is up
+    interval: 1m
+    input_series:
+      - series: 'up{job="lease-gate-controller"}'
+        values: '1+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LeaseGateControllerDown
+        exp_alerts: []
+
+  - name: LeaseGateControllerDown fires after five minutes without a scrape
+    interval: 1m
+    input_series:
+      - series: 'up{job="lease-gate-controller"}'
+        values: '1+0x4 0+0x11'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LeaseGateControllerDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LeaseGateControllerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: lease-gate-controller
+              job: lease-gate-controller
+            exp_annotations:
+              summary: Lease gate controller scrape target is down
+              description: >-
+                Prometheus has failed to scrape lease-gate-controller for 5
+                minutes. The fail-closed webhook blocks matching Pod creates
+                until the controller recovers.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollerdown
+
+  - name: LeaseGateControllerNotReady does not fire while ready
+    interval: 1m
+    input_series:
+      - series: 'lease_gate_controller_ready'
+        values: '1+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LeaseGateControllerNotReady
+        exp_alerts: []
+
+  - name: LeaseGateControllerNotReady fires after five minutes at zero
+    interval: 1m
+    input_series:
+      - series: 'lease_gate_controller_ready'
+        values: '1+0x4 0+0x11'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LeaseGateControllerNotReady
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LeaseGateControllerNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: lease-gate-controller
+            exp_annotations:
+              summary: Lease gate controller reports not ready
+              description: >-
+                The lease-gate-controller readiness gauge has been 0 for 5
+                minutes; its Pod cache may still be syncing or startup failed.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollernotready
+
+  - name: ObserverDown does not fire while the scrape target is up
+    interval: 1m
+    input_series:
+      - series: 'up{job="observer"}'
+        values: '1+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ObserverDown
+        exp_alerts: []
+
+  - name: ObserverDown fires after five minutes without a scrape
+    interval: 1m
+    input_series:
+      - series: 'up{job="observer"}'
+        values: '1+0x4 0+0x11'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ObserverDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ObserverDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: observer
+              job: observer
+            exp_annotations:
+              summary: Observer scrape target is down
+              description: >-
+                Prometheus has failed to scrape the observer for 5 minutes.
+                Terminal lease evidence submission stops until the observer
+                recovers.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observerdown
+
+  - name: ObserverNotReady does not fire while ready
+    interval: 1m
+    input_series:
+      - series: 'lease_controller_ready'
+        values: '1+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ObserverNotReady
+        exp_alerts: []
+
+  - name: ObserverNotReady fires after five minutes at zero
+    interval: 1m
+    input_series:
+      - series: 'lease_controller_ready'
+        values: '1+0x4 0+0x11'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ObserverNotReady
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ObserverNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: observer
+            exp_annotations:
+              summary: Observer reports not ready
+              description: >-
+                The observer readiness gauge has been 0 for 5 minutes; the Pod
+                informer cache may still be syncing or startup failed.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observernotready
+
   - name: LeaseReclaimStalled fires after fifteen minutes with active leases
     interval: 1m
     input_series:

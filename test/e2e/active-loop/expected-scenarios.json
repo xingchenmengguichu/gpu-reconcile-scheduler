@@ -19,6 +19,7 @@
     {"name": "unsatisfiable_unscheduled_timeout", "minimum_checks": 9},
     {"name": "observer_direct_pod_gone", "minimum_checks": 7},
     {"name": "crash_after_reserve_before_bind", "minimum_checks": 9},
-    {"name": "bound_pending_unscheduled_timeout", "minimum_checks": 10}
+    {"name": "bound_pending_unscheduled_timeout", "minimum_checks": 10},
+    {"name": "finalizer_stuck_pod_keeps_lease", "minimum_checks": 18}
   ]
 }

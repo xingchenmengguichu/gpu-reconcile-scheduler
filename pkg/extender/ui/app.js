@@ -5,6 +5,9 @@
   const MAX_ERROR_LENGTH = 240;
   const MAX_REASON_LENGTH = 200;
   const MAX_OVERVIEW_VALUE_LENGTH = 200;
+  const MAX_FLOW_TIMESTAMP_MS = 8640000000000000;
+  const MAX_AGE_HELP_DEFAULT = "Telemetry older than this is stale. Use 0 to disable the age check; setting 0 asks for confirmation.";
+  const MAX_AGE_HELP_STRICT = "Telemetry older than this is stale.";
   const REQUEST_TIMEOUT_MS = 15000;
   const AUTO_REFRESH_INTERVAL_MS = 15000;
 
@@ -20,15 +23,24 @@
     autoRefresh: document.getElementById("auto-refresh"),
     accessBadge: document.getElementById("access-badge"),
     overviewRefreshed: document.getElementById("overview-refreshed"),
+    overviewPersistence: document.getElementById("overview-persistence"),
+    overviewInstance: document.getElementById("overview-instance"),
     settingsForm: document.getElementById("settings-form"),
     settingsReadonly: document.getElementById("settings-readonly"),
     settingsReadonlyNote: document.getElementById("settings-readonly-note"),
+    configStale: document.getElementById("config-stale"),
+    configStaleText: document.getElementById("config-stale-text"),
+    reloadStale: document.getElementById("reload-stale"),
     fields: document.getElementById("settings-fields"),
     enabled: document.getElementById("enabled"),
     enabledState: document.getElementById("enabled-state"),
+    enabledHelp: document.getElementById("enabled-help"),
+    enabledStrictNote: document.getElementById("enabled-strict-note"),
     margin: document.getElementById("margin"),
     marginError: document.getElementById("margin-error"),
     maxAge: document.getElementById("max_age"),
+    maxAgeHelp: document.getElementById("max_age-help"),
+    maxAgeStrictNote: document.getElementById("max_age-strict-note"),
     maxAgeError: document.getElementById("max_age-error"),
     wInterference: document.getElementById("w_interference"),
     wInterferenceError: document.getElementById("w_interference-error"),
@@ -66,6 +78,8 @@
     flowUpdated: document.getElementById("flow-updated"),
     flowState: document.getElementById("flow-state"),
     flowError: document.getElementById("flow-error"),
+    flowFreshnessBlock: document.getElementById("flow-freshness-block"),
+    flowFreshness: document.getElementById("flow-freshness"),
     flowTopologyBlock: document.getElementById("flow-topology-block"),
     flowTopology: document.getElementById("flow-topology"),
     flowCardsBlock: document.getElementById("flow-cards-block"),
@@ -90,6 +104,12 @@
     w_packing: { input: dom.wPacking, error: dom.wPackingError, label: "Packing", integer: false }
   };
   const weightFieldNames = ["w_interference", "w_gap", "w_packing"];
+  const flowColumns = {
+    cards: ["Card", "Node", "Slices", "Declared free", "Measured free", "Gap", "Measured", "State"],
+    leases: ["Lease", "Pod", "Source", "Node / card", "Device", "State", "Window", "Slices", "Memory"],
+    reservations: ["Request", "Pod", "Claim / lease", "Placement", "Start – end", "Hold", "Lead / wait / gap", "State", "Bound Pod"],
+    notifications: ["Event", "Kind", "State", "Attempts", "Created", "Sent", "Error"]
+  };
 
   let activeToken = "";
   let connected = false;
@@ -100,6 +120,11 @@
   let touched = new Set();
   let loadController = null;
   let loadSeq = 0;
+  let configGeneration = 0;
+  let configWriteController = null;
+  let overviewGeneration = 0;
+  let overviewController = null;
+  let flowGeneration = 0;
   let statusController = null;
   let autoRefreshEnabled = true;
   let autoRefreshTimer = null;
@@ -107,6 +132,9 @@
   let canWrite = true;
   let accessKnown = false;
   let accessRole = "";
+  let capabilities = { requireFreshness: false, canDisableGate: true, canZeroMaxAge: true };
+  let configStale = false;
+  let staleServerRevision = 0;
 
   function readStoredToken() {
     try {
@@ -250,7 +278,11 @@
       if (result.error) errors[name] = result.error;
     });
     if (margin.error) errors.margin = margin.error;
-    if (maxAge.error) errors.max_age = maxAge.error;
+    if (maxAge.error) {
+      errors.max_age = maxAge.error;
+    } else if (!capabilities.canZeroMaxAge && maxAge.value === 0) {
+      errors.max_age = "Strict freshness requires max sample age greater than 0.";
+    }
 
     const weightValues = {
       interference: weightResults.w_interference.value,
@@ -352,25 +384,91 @@
     dom.weightsTotal.classList.toggle("is-invalid", connected && totalHasProblem);
   }
 
+  function normalizeCapabilities(raw) {
+    if (!raw || typeof raw !== "object") {
+      return { requireFreshness: false, canDisableGate: true, canZeroMaxAge: true };
+    }
+    const requireFreshness = raw.require_freshness === true;
+    return {
+      requireFreshness: requireFreshness,
+      canDisableGate: typeof raw.can_disable_gate === "boolean" ? raw.can_disable_gate : !requireFreshness,
+      canZeroMaxAge: typeof raw.can_zero_max_age === "boolean" ? raw.can_zero_max_age : !requireFreshness
+    };
+  }
+
+  function applyCapabilities() {
+    const gateLocked = !capabilities.canDisableGate;
+    if (dom.enabledStrictNote) dom.enabledStrictNote.hidden = !gateLocked;
+    if (dom.maxAgeStrictNote) dom.maxAgeStrictNote.hidden = capabilities.canZeroMaxAge;
+    if (dom.maxAgeHelp) {
+      dom.maxAgeHelp.textContent = capabilities.canZeroMaxAge ? MAX_AGE_HELP_DEFAULT : MAX_AGE_HELP_STRICT;
+    }
+    if (dom.maxAge) {
+      dom.maxAge.setAttribute("min", capabilities.canZeroMaxAge ? "0" : "1");
+    }
+    if (connected && serverState) {
+      updateFormState(false);
+    } else {
+      syncControls();
+    }
+  }
+
+  function resetCapabilities() {
+    capabilities = { requireFreshness: false, canDisableGate: true, canZeroMaxAge: true };
+    if (dom.enabledStrictNote) dom.enabledStrictNote.hidden = true;
+    if (dom.maxAgeStrictNote) dom.maxAgeStrictNote.hidden = true;
+    if (dom.maxAgeHelp) dom.maxAgeHelp.textContent = MAX_AGE_HELP_DEFAULT;
+    if (dom.maxAge) dom.maxAge.setAttribute("min", "0");
+  }
+
+  function setConfigStale(stale, revision) {
+    configStale = Boolean(stale);
+    staleServerRevision = configStale ? Number(revision) || 0 : 0;
+    if (dom.configStale) {
+      dom.configStale.hidden = !configStale;
+      if (configStale && dom.configStaleText) {
+        dom.configStaleText.textContent =
+          "Configuration changed on the server (revision " + display(staleServerRevision) +
+          "); the form is at revision " + display(serverState ? serverState.revision : "?") +
+          ". Reload before applying to avoid overwriting newer changes.";
+      }
+    }
+    syncControls();
+  }
+
+  function updateStaleState(overviewRevision) {
+    if (!serverState) return;
+    const revision = Number(overviewRevision);
+    if (!Number.isFinite(revision)) return;
+    if (revision > serverState.revision) {
+      setConfigStale(true, revision);
+    } else if (revision === serverState.revision) {
+      setConfigStale(false, revision);
+    }
+  }
+
   function syncControls() {
     const locked = Boolean(busy) || refreshing;
     const busyConnect = !connected && (busy === "connect" || busy === "loading");
     const tokenDraft = dom.token.value.trim().length > 0;
     const readOnly = accessKnown && !canWrite;
+    const gateLocked = !capabilities.canDisableGate;
 
     dom.connect.hidden = connected && !tokenDraft;
     dom.connect.disabled = locked || (connected && !tokenDraft);
     dom.connect.textContent = busyConnect ? "Connecting..." : (connected ? "Switch token" : "Connect");
     dom.disconnect.hidden = !activeToken && !connected;
     dom.disconnect.disabled = locked;
-    dom.save.disabled = !connected || !canWrite || locked || !dirty;
+    dom.save.disabled = !connected || !canWrite || locked || !dirty || configStale;
     dom.save.textContent = busy === "saving" ? "Applying..." : "Apply changes";
     dom.reload.disabled = !activeToken || locked;
     dom.reload.textContent = busy === "loading" && connected ? "Reloading..." : "Reload";
+    if (dom.reloadStale) dom.reloadStale.disabled = !activeToken || locked;
     dom.refreshStatus.disabled = !connected || locked;
     dom.refreshStatus.textContent = refreshing ? "Refreshing..." : "Refresh status";
     if (dom.autoRefresh) dom.autoRefresh.disabled = !connected;
     dom.token.disabled = Boolean(busy);
+    dom.enabled.disabled = !connected || !canWrite || Boolean(busy) || gateLocked;
     dom.fields.disabled = !connected || !canWrite || Boolean(busy);
     dom.settingsForm.setAttribute("aria-busy", busy ? "true" : "false");
     dom.connectForm.setAttribute("aria-busy", busy === "connect" || busy === "loading" ? "true" : "false");
@@ -448,6 +546,9 @@
   function fillState(state) {
     serverState = state;
     touched.clear();
+    configStale = false;
+    staleServerRevision = 0;
+    if (dom.configStale) dom.configStale.hidden = true;
     dom.enabled.checked = state.reconcile_enabled;
     syncSwitch();
     dom.margin.value = String(state.margin_mib);
@@ -593,6 +694,36 @@
     return "Configured · " + display(inventory.pods) + " pod(s)";
   }
 
+  function formatOverviewInstance(version, startedAt) {
+    const parts = [];
+    if (typeof version === "string" && version.trim()) {
+      parts.push("Version " + truncateText(version.trim(), 40));
+    }
+    if (typeof startedAt === "string" && startedAt.trim()) {
+      const raw = startedAt.trim();
+      const date = new Date(raw);
+      let timeText = truncateText(raw, 40);
+      if (!Number.isNaN(date.getTime())) {
+        try {
+          timeText = formatClockUTC(date);
+        } catch (_error) {
+          timeText = truncateText(raw, 40);
+        }
+      }
+      parts.push("Started " + timeText);
+    }
+    return parts.length ? parts.join(" · ") : "—";
+  }
+
+  function formatOverviewPersistence(persistence, processLocal) {
+    if (typeof persistence === "string" && persistence.trim()) {
+      return "Persistence: " + truncateText(persistence.trim(), MAX_OVERVIEW_VALUE_LENGTH);
+    }
+    if (processLocal === true) return "Persistence: process-local; resets on restart";
+    if (processLocal === false) return "Persistence: file-backed";
+    return "Persistence information unavailable.";
+  }
+
   function formatTopologyValue(key, value) {
     if (key === "configured" && typeof value === "boolean") {
       return value ? "Configured" : "Not configured";
@@ -687,7 +818,7 @@
     dom.audit.append(row);
   }
 
-  function makeAuditCell(label, text) {
+  function makeLabeledCell(label, text) {
     const cell = document.createElement("td");
     const labelSpan = document.createElement("span");
     labelSpan.className = "cell-label";
@@ -697,6 +828,10 @@
     valueSpan.textContent = text;
     cell.append(labelSpan, valueSpan);
     return cell;
+  }
+
+  function makeAuditCell(label, text) {
+    return makeLabeledCell(label, text);
   }
 
   function renderAudit(data) {
@@ -768,6 +903,8 @@
     const empty = message || "Not loaded";
     dom.overviewConfig.textContent = empty;
     dom.overviewRevision.textContent = empty;
+    dom.overviewInstance.textContent = empty;
+    dom.overviewPersistence.textContent = "Persistence information unavailable.";
     setBadge(dom.overviewReady, "offline", "Unknown");
     dom.overviewReadyReason.textContent = "";
     setBadge(dom.overviewHealth, "offline", "Unknown");
@@ -796,25 +933,44 @@
     dom.flowUpdated.textContent = "Read-only";
     dom.flowState.textContent = "";
     setOverviewError(dom.flowError, "");
-    for (const block of [dom.flowTopologyBlock, dom.flowCardsBlock, dom.flowLeasesBlock, dom.flowReservationsBlock, dom.flowNotificationsBlock]) {
+    for (const block of [
+      dom.flowFreshnessBlock,
+      dom.flowTopologyBlock,
+      dom.flowCardsBlock,
+      dom.flowLeasesBlock,
+      dom.flowReservationsBlock,
+      dom.flowNotificationsBlock
+    ]) {
       if (block) block.hidden = true;
     }
+    clearElement(dom.flowFreshness);
     for (const body of [dom.flowCards, dom.flowLeases, dom.flowReservations, dom.flowNotifications]) {
       clearElement(body);
     }
   }
 
   function flowTime(value) {
-    if (!value || !Number.isFinite(Number(value))) return "—";
-    return formatClockUTC(new Date(Number(value)));
+    if (value === null || value === undefined || value === "") return "—";
+    const ms = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_FLOW_TIMESTAMP_MS) return "—";
+    const date = new Date(ms);
+    if (Number.isNaN(date.getTime())) return "—";
+    try {
+      return formatClockUTC(date);
+    } catch (_error) {
+      return "—";
+    }
   }
 
-  function appendFlowRow(body, values) {
+  function appendFlowRow(body, labels, values) {
     const row = document.createElement("tr");
-    for (const value of values) {
-      const cell = document.createElement("td");
-      cell.textContent = truncateText(String(value === undefined || value === null || value === "" ? "—" : value), MAX_OVERVIEW_VALUE_LENGTH);
-      row.appendChild(cell);
+    for (let index = 0; index < values.length; index += 1) {
+      const value = values[index];
+      const text = truncateText(
+        String(value === undefined || value === null || value === "" ? "—" : value),
+        MAX_OVERVIEW_VALUE_LENGTH
+      );
+      row.appendChild(makeLabeledCell(labels && labels[index] ? labels[index] : "", text));
     }
     body.appendChild(row);
   }
@@ -825,7 +981,11 @@
     return count + " " + label;
   }
 
-  function renderFlow(flow) {
+  function renderFlow(flow, generation) {
+    if (generation !== undefined) {
+      if (generation < flowGeneration) return;
+      flowGeneration = generation;
+    }
     resetFlow();
     if (!flow || typeof flow !== "object") return;
     dom.flowCard.hidden = false;
@@ -840,6 +1000,20 @@
       (truncated.cards || truncated.leases || truncated.reservations || truncated.notifications ? " · truncated" : "");
     dom.flowUpdated.textContent = flow.updated_at_millis ? "Sources updated " + flowTime(flow.updated_at_millis) : "No source timestamp";
     setOverviewError(dom.flowError, flow.last_error ? truncateText(String(flow.last_error), MAX_ERROR_LENGTH) : "");
+    const freshness = Array.isArray(flow.source_freshness) ? flow.source_freshness : [];
+    if (freshness.length > 0) {
+      dom.flowFreshnessBlock.hidden = false;
+      clearElement(dom.flowFreshness);
+      for (const item of freshness) {
+        if (!item || typeof item !== "object") continue;
+        const source = typeof item.source === "string" && item.source.trim() ? item.source.trim() : "unknown";
+        const sourceState = typeof item.state === "string" && item.state.trim() ? item.state.trim() : "unknown";
+        const updated = item.updated_at_millis ? flowTime(item.updated_at_millis) : "no timestamp";
+        const entry = document.createElement("li");
+        entry.textContent = truncateText(source, 40) + ": " + truncateText(sourceState, 20) + " · " + updated;
+        dom.flowFreshness.appendChild(entry);
+      }
+    }
     const topology = flow.topology && typeof flow.topology === "object" ? flow.topology : null;
     if (topology && Array.isArray(topology.endpoints) && topology.endpoints.length > 0) {
       dom.flowTopologyBlock.hidden = false;
@@ -864,7 +1038,7 @@
       dom.flowCardsBlock.hidden = false;
       dom.flowCardsMeta.textContent = flowSectionMeta(cards.length, counts.cards || cards.length, "card(s)");
       for (const card of cards) {
-        appendFlowRow(dom.flowCards, [
+        appendFlowRow(dom.flowCards, flowColumns.cards, [
           card.id, card.node, (card.used_slices || 0) + "/" + (card.slice_count || 0),
           (card.declared_free_mib || 0) + " MiB", (card.measured_free_mib || 0) + " MiB",
           (card.gap_mib || 0) + " MiB", flowTime(card.measured_at_millis), card.stale ? "stale" : "fresh"
@@ -885,7 +1059,7 @@
           ? flowTime(lease.scheduled_start_millis) + " – " + flowTime(lease.scheduled_end_millis) +
             (lease.hard_end_millis ? " · hard " + flowTime(lease.hard_end_millis) : "")
           : flowTime(lease.start_millis) + " – " + (lease.end_millis ? flowTime(lease.end_millis) : "active");
-        appendFlowRow(dom.flowLeases, [
+        appendFlowRow(dom.flowLeases, flowColumns.leases, [
           lease.id, lease.pod_id || lease.pod_uid, source, placement, device, lease.state,
           windowText, lease.slices, (lease.memory_mib || 0) + " MiB"
         ]);
@@ -908,7 +1082,7 @@
         const boundPod = item.pod_name
           ? item.pod_name + (item.pod_uid ? " · uid " + item.pod_uid.slice(0, 8) : "")
           : "—";
-        appendFlowRow(dom.flowReservations, [
+        appendFlowRow(dom.flowReservations, flowColumns.reservations, [
           item.request_id, item.pod_id, identity, placement,
           flowTime(item.start_millis) + " – " + flowTime(item.end_millis),
           flowTime(item.hold_start_millis), timing, item.state, boundPod
@@ -920,7 +1094,7 @@
       dom.flowNotificationsBlock.hidden = false;
       dom.flowNotificationsMeta.textContent = flowSectionMeta(notifications.length, counts.notifications || notifications.length, "notification(s)");
       for (const item of notifications) {
-        appendFlowRow(dom.flowNotifications, [
+        appendFlowRow(dom.flowNotifications, flowColumns.notifications, [
           item.id, item.kind, item.state, item.attempts || 0, flowTime(item.created_at_millis),
           flowTime(item.sent_at_millis), item.last_error || ""
         ]);
@@ -928,19 +1102,25 @@
     }
   }
 
-  function renderOverview(data) {
+  function renderOverview(data, generation) {
+    if (generation !== undefined && generation !== overviewGeneration) return;
     if (!data || typeof data !== "object") {
       resetOverview("Unavailable");
       setOverviewError(dom.overviewError, "Unexpected overview response from the server.");
       return;
     }
     renderAccess(normalizeAccess(data.access));
+    capabilities = normalizeCapabilities(data.capabilities);
+    applyCapabilities();
     const config = data.config && typeof data.config === "object" ? data.config : null;
     dom.overviewConfig.textContent = formatOverviewConfig(config);
+    dom.overviewInstance.textContent = formatOverviewInstance(data.version, data.started_at);
+    dom.overviewPersistence.textContent = formatOverviewPersistence(data.persistence, data.process_local);
     const revision = config && config.revision !== undefined ? config.revision : data.revision;
     dom.overviewRevision.textContent = revision !== undefined && revision !== null
       ? "Revision " + display(revision)
       : "—";
+    updateStaleState(revision);
 
     const health = data.health && typeof data.health === "object" ? data.health : {};
     renderStateBadge(dom.overviewHealth, health.status, "Unknown", "Healthy");
@@ -987,25 +1167,59 @@
     }
 
     setOverviewError(dom.overviewError, "");
-    renderFlow(data.flow);
+    renderFlow(data.flow, generation);
     dom.overviewRefreshed.textContent = "Updated " + formatClockUTC(new Date());
   }
 
+  function beginOverviewRequest(externalSignal) {
+    if (overviewController) {
+      overviewController.abort();
+    }
+    overviewController = new AbortController();
+    overviewGeneration += 1;
+    const controller = overviewController;
+    const generation = overviewGeneration;
+    let detach = null;
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        const onAbort = () => controller.abort();
+        externalSignal.addEventListener("abort", onAbort, { once: true });
+        detach = () => externalSignal.removeEventListener("abort", onAbort);
+      }
+    }
+    return { controller: controller, generation: generation, detach: detach };
+  }
+
+  async function requestOverview(externalSignal) {
+    const request = beginOverviewRequest(externalSignal);
+    try {
+      const data = await api("/admin/overview", { signal: request.controller.signal });
+      if (request.generation !== overviewGeneration) return null;
+      return { data: data, generation: request.generation };
+    } finally {
+      if (request.detach) request.detach();
+      if (overviewController === request.controller) {
+        overviewController = null;
+      }
+    }
+  }
+
   async function refreshOverview(signal) {
-    const options = {};
-    if (signal) options.signal = signal;
-    const data = await api("/admin/overview", options);
-    renderOverview(data);
-    return data;
+    const result = await requestOverview(signal);
+    if (!result) return null;
+    renderOverview(result.data, result.generation);
+    return result.data;
   }
 
   function riskyChangeReasons(result) {
     if (!serverState) return [];
     const reasons = [];
-    if (serverState.reconcile_enabled && result.values.reconcile_enabled === false) {
+    if (capabilities.canDisableGate && serverState.reconcile_enabled && result.values.reconcile_enabled === false) {
       reasons.push("disable the gate (declared-only fits will be admitted without measured free-memory checks)");
     }
-    if (Number(serverState.max_age_ms) !== 0 && result.values.max_age_ms === 0) {
+    if (capabilities.canZeroMaxAge && Number(serverState.max_age_ms) !== 0 && result.values.max_age_ms === 0) {
       reasons.push("set max sample age to 0 (telemetry age checks will be disabled)");
     }
     return reasons;
@@ -1049,11 +1263,15 @@
     touched.clear();
     dirty = false;
     dom.dirty.hidden = true;
+    configStale = false;
+    staleServerRevision = 0;
+    if (dom.configStale) dom.configStale.hidden = true;
   }
 
   function resetSessionView() {
     resetSettingsView();
     resetAccess();
+    resetCapabilities();
     resetOverview("Not loaded");
     clearAudit("Connect to load the audit log.");
     syncControls();
@@ -1079,7 +1297,8 @@
     }
     loadController = new AbortController();
     loadSeq += 1;
-    return { controller: loadController, seq: loadSeq };
+    configGeneration += 1;
+    return { controller: loadController, seq: loadSeq, generation: configGeneration };
   }
 
   async function loadConfig(options) {
@@ -1092,12 +1311,13 @@
     const hadDirty = dirty;
     const request = beginLoadController();
     const seq = request.seq;
+    const generation = request.generation;
     const signal = request.controller.signal;
     setStatus(fromConnect ? "Connecting..." : "Loading configuration...", "info");
 
     try {
       const raw = await api("/admin/config", { signal: signal });
-      if (seq !== loadSeq) return;
+      if (seq !== loadSeq || generation !== configGeneration) return;
       const state = normalizeState(raw);
       if (opts.persistToken) {
         storeToken(activeToken);
@@ -1117,7 +1337,7 @@
         }
         auditError = error;
       }
-      if (seq !== loadSeq) return;
+      if (seq !== loadSeq || generation !== configGeneration) return;
 
       let overviewError = null;
       try {
@@ -1132,7 +1352,7 @@
         resetOverview("Unavailable");
         setOverviewError(dom.overviewError, "Status refresh failed: " + errorText(error));
       }
-      if (seq !== loadSeq) return;
+      if (seq !== loadSeq || generation !== configGeneration) return;
 
       let message;
       if (source === "reload") {
@@ -1154,7 +1374,7 @@
       }
     } catch (error) {
       if (isAbortError(error)) return;
-      if (seq !== loadSeq) return;
+      if (seq !== loadSeq || generation !== configGeneration) return;
       if (error.status === 401) {
         handleUnauthorized();
         return;
@@ -1174,7 +1394,7 @@
       if (loadController === request.controller) {
         loadController = null;
       }
-      if (seq === loadSeq) {
+      if (seq === loadSeq && generation === configGeneration) {
         busy = "";
         syncControls();
         if (connected) {
@@ -1202,9 +1422,11 @@
 
     try {
       try {
-        const data = await api("/admin/overview", { signal: signal });
+        const result = await requestOverview(signal);
         if (statusController !== controller) return;
-        renderOverview(data);
+        if (result) {
+          renderOverview(result.data, result.generation);
+        }
       } catch (error) {
         if (isAbortError(error)) return;
         if (error.status === 401) {
@@ -1291,9 +1513,11 @@
     const controller = new AbortController();
     autoRefreshController = controller;
     try {
-      const data = await api("/admin/overview", { signal: controller.signal });
+      const result = await requestOverview(controller.signal);
       if (autoRefreshController !== controller || !connected || !activeToken || document.hidden) return;
-      renderOverview(data);
+      if (result) {
+        renderOverview(result.data, result.generation);
+      }
     } catch (error) {
       if (isAbortError(error)) return;
       if (error.status === 401) {
@@ -1366,10 +1590,22 @@
       setStatus("Read-only access: configuration editing is disabled.", "warn");
       return;
     }
+    if (configStale) {
+      setStatus(
+        "Configuration changed on the server (revision " + display(staleServerRevision) +
+        "). Select Reload before applying to avoid overwriting newer changes.",
+        "error"
+      );
+      return;
+    }
     const result = updateFormState(true);
     if (!result.valid) {
       setStatus("Fix the highlighted fields before applying.", "error");
       focusFirstInvalid(result.errors);
+      return;
+    }
+    if (!capabilities.canDisableGate && result.values.reconcile_enabled === false) {
+      setStatus("Strict freshness requires the gate to stay enabled on this listener.", "error");
       return;
     }
     if (!result.dirty || Object.keys(result.patch).length === 0) {
@@ -1391,6 +1627,11 @@
       headers["X-Audit-Reason"] = reason;
     }
 
+    if (configWriteController) configWriteController.abort();
+    const controller = new AbortController();
+    configWriteController = controller;
+    configGeneration += 1;
+    const generation = configGeneration;
     busy = "saving";
     syncControls();
     setStatus("Applying changes...", "info");
@@ -1398,8 +1639,10 @@
       const raw = await api("/admin/config", {
         method: "PUT",
         headers: headers,
-        body: JSON.stringify(result.patch)
+        body: JSON.stringify(result.patch),
+        signal: controller.signal
       });
+      if (generation !== configGeneration) return;
       const state = normalizeState(raw);
       connected = true;
       fillState(state);
@@ -1408,16 +1651,19 @@
       try {
         await refreshAudit();
       } catch (error) {
+        if (isAbortError(error)) return;
         if (error.status === 401) {
           handleUnauthorized();
           return;
         }
         auditError = error;
       }
+      if (generation !== configGeneration) return;
       let overviewError = null;
       try {
         await refreshOverview();
       } catch (error) {
+        if (isAbortError(error)) return;
         if (error.status === 401) {
           handleUnauthorized();
           return;
@@ -1426,6 +1672,7 @@
         resetOverview("Unavailable");
         setOverviewError(dom.overviewError, "Status refresh failed: " + errorText(error));
       }
+      if (generation !== configGeneration) return;
       if (auditError || overviewError) {
         const failures = [];
         if (auditError) failures.push("Audit refresh failed: " + errorText(auditError));
@@ -1435,6 +1682,8 @@
         setStatus("Applied. Revision " + state.revision + ".", "ok");
       }
     } catch (error) {
+      if (isAbortError(error)) return;
+      if (generation !== configGeneration) return;
       if (error.status === 401) {
         handleUnauthorized();
         return;
@@ -1449,8 +1698,13 @@
       }
       setStatus("Apply failed: " + errorText(error), "error");
     } finally {
-      busy = "";
-      syncControls();
+      if (configWriteController === controller) {
+        configWriteController = null;
+      }
+      if (generation === configGeneration) {
+        busy = "";
+        syncControls();
+      }
     }
   }
 
@@ -1462,6 +1716,9 @@
     dom.disconnect.addEventListener("click", disconnect);
     dom.token.addEventListener("input", syncControls);
     dom.reload.addEventListener("click", reload);
+    if (dom.reloadStale) {
+      dom.reloadStale.addEventListener("click", reload);
+    }
     dom.refreshStatus.addEventListener("click", refreshStatus);
     if (dom.autoRefresh) {
       dom.autoRefresh.addEventListener("change", () => {

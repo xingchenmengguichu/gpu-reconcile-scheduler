@@ -32,20 +32,41 @@ var claimGradeDataExtensions = map[string]bool{
 
 // approvedNativeResultArchives are the only checked-in locations that may
 // record claim_grade=true. Both owners run only on a clean native Linux host
-// after explicit approval and write the archive manifest with provenance:
+// after explicit approval and write the archive manifest with provenance,
+// approval, and a separate reviewer handoff:
 //   - run_native_linux.sh defaults to
 //     experiments/single-node/results/native-linux-<UTC timestamp>
 //   - run_native_closed_loop.sh defaults to
 //     experiments/single-node/results/native-closed-loop-<UTC>
 //
+// The approval scopes mirror NATIVE_LINUX_APPROVAL_SCOPE and
+// CLOSED_LOOP_APPROVAL_SCOPE in experiments/single-node/single_node.py.
 // Platform-limited, WSL2, Windows/WDDM, synthetic, kind, and legacy result
 // directories are deliberately not approved.
 var approvedNativeResultArchives = []struct {
 	directoryPrefix string
 	manifestSchema  string
+	approvalScope   string
 }{
-	{directoryPrefix: "native-linux-", manifestSchema: "native-linux-run/v1"},
-	{directoryPrefix: "native-closed-loop-", manifestSchema: "native-closed-loop-run/v1"},
+	{
+		directoryPrefix: "native-linux-",
+		manifestSchema:  "native-linux-run/v1",
+		approvalScope:   "native-linux-claim-grade",
+	},
+	{
+		directoryPrefix: "native-closed-loop-",
+		manifestSchema:  "native-closed-loop-run/v1",
+		approvalScope:   "native-linux-closed-loop",
+	},
+}
+
+func nativeArchiveApprovalScope(manifestSchema string) string {
+	for _, approved := range approvedNativeResultArchives {
+		if approved.manifestSchema == manifestSchema {
+			return approved.approvalScope
+		}
+	}
+	return ""
 }
 
 var (
@@ -362,6 +383,21 @@ func validateNativeArchiveManifest(root, archiveRoot, expectedSchema string) str
 	if message := validateNativeManifestProvenance(manifest["provenance"]); message != "" {
 		return message
 	}
+	expectedScope := nativeArchiveApprovalScope(expectedSchema)
+	if expectedScope == "" {
+		return fmt.Sprintf("native archive manifest schema %q has no approved approval scope", expectedSchema)
+	}
+	approval := manifest["approval"]
+	if message := validateNativeManifestApproval(approval, expectedScope); message != "" {
+		return message
+	}
+	var approvedBy any
+	if record, ok := approval.(map[string]any); ok {
+		approvedBy = record["approved_by"]
+	}
+	if message := validateNativeManifestReviewerHandoff(manifest["reviewer_handoff"], approvedBy); message != "" {
+		return message
+	}
 	return ""
 }
 
@@ -384,8 +420,8 @@ func validateNativeManifestProvenance(value any) string {
 		return fmt.Sprintf("native archive manifest provenance git_commit %q is not a commit hash", gitCommit)
 	}
 	trackedTree, _ := provenance["tracked_tree"].(string)
-	if trackedTree != "clean" && trackedTree != "dirty" {
-		return fmt.Sprintf("native archive manifest provenance tracked_tree %q must be clean or dirty", trackedTree)
+	if trackedTree != "clean" {
+		return fmt.Sprintf("native archive manifest provenance tracked_tree %q must be clean for claim-grade evidence", trackedTree)
 	}
 	scripts, ok := provenance["scripts"].(map[string]any)
 	if !ok || len(scripts) == 0 {
@@ -399,6 +435,53 @@ func validateNativeManifestProvenance(value any) string {
 		if !claimGradeNativeChecksumPattern.MatchString(digest) {
 			return fmt.Sprintf("native archive manifest provenance script %q digest %q is not a lowercase SHA-256 hex digest", scriptPath, digest)
 		}
+	}
+	return ""
+}
+
+func validateNativeManifestApproval(value any, expectedScope string) string {
+	approval, ok := value.(map[string]any)
+	if !ok {
+		return "native archive manifest approval is missing or not an object"
+	}
+	for _, field := range []string{"approved_by", "approval_reference", "approval_scope"} {
+		text, _ := approval[field].(string)
+		if strings.TrimSpace(text) == "" {
+			return fmt.Sprintf("native archive manifest approval field %s is missing", field)
+		}
+	}
+	scope, _ := approval["approval_scope"].(string)
+	if scope != expectedScope {
+		return fmt.Sprintf(
+			"native archive manifest approval scope %q does not match required scope %q",
+			scope,
+			expectedScope,
+		)
+	}
+	return ""
+}
+
+func validateNativeManifestReviewerHandoff(value any, approvedBy any) string {
+	handoff, ok := value.(map[string]any)
+	if !ok {
+		return "native archive manifest reviewer handoff is missing or not an object"
+	}
+	for _, field := range []string{"reviewer", "handoff_reference"} {
+		text, _ := handoff[field].(string)
+		if strings.TrimSpace(text) == "" {
+			return fmt.Sprintf("native archive manifest reviewer handoff field %s is missing", field)
+		}
+	}
+	selfAttestation, ok := handoff["self_attestation"].(bool)
+	if !ok || selfAttestation {
+		return "native archive manifest reviewer handoff must record self_attestation=false"
+	}
+	reviewer, _ := handoff["reviewer"].(string)
+	approver, _ := approvedBy.(string)
+	reviewer = strings.TrimSpace(reviewer)
+	approver = strings.TrimSpace(approver)
+	if approver != "" && strings.EqualFold(reviewer, approver) {
+		return "native archive manifest reviewer handoff must be separate from approved_by"
 	}
 	return ""
 }
@@ -428,8 +511,12 @@ func TestClaimGradeGuardRejectsArchivedTrueValues(t *testing.T) {
 	writeTestFile(t, root, "experiments/single-node/results/native-linux-bad/manifest.json",
 		[]byte(`{"schema":"native-linux-run/v1","status":"passed","claim_grade":true}`))
 	writeTestFile(t, root, "experiments/single-node/results/native-linux-good/manifest.json",
-		[]byte(`{"schema":"native-linux-run/v1","status":"passed","claim_grade":true,"provenance":{"git_commit":"0123456789abcdef0123456789abcdef01234567","tracked_tree":"clean","scripts":{"experiments/single-node/harness.py":"`+strings.Repeat("a", 64)+`"}}}`))
+		marshalTestManifest(t, validNativeArchiveManifest("native-linux-run/v1")))
 	writeTestFile(t, root, "experiments/single-node/results/native-linux-good/collect/metadata.json",
+		[]byte(`{"claim_grade": true}`))
+	writeTestFile(t, root, "experiments/single-node/results/native-closed-loop-good/manifest.json",
+		marshalTestManifest(t, validNativeArchiveManifest("native-closed-loop-run/v1")))
+	writeTestFile(t, root, "experiments/single-node/results/native-closed-loop-good/closed-loop/metadata.json",
 		[]byte(`{"claim_grade": true}`))
 	writeTestFile(t, root, "experiments/single-node/env/run_native_linux.sh",
 		[]byte(`"claim_grade": True`))
@@ -472,6 +559,149 @@ func TestClaimGradeGuardRejectsArchivedTrueValues(t *testing.T) {
 	}
 	if validated["experiments/single-node/results/native-linux-good"] != "" {
 		t.Errorf("approved native archive was rejected: %s", validated["experiments/single-node/results/native-linux-good"])
+	}
+	if validated["experiments/single-node/results/native-closed-loop-good"] != "" {
+		t.Errorf("approved closed-loop native archive was rejected: %s", validated["experiments/single-node/results/native-closed-loop-good"])
+	}
+}
+
+func validNativeArchiveManifest(schema string) map[string]any {
+	return map[string]any{
+		"schema":      schema,
+		"status":      "passed",
+		"claim_grade": true,
+		"provenance": map[string]any{
+			"git_commit":   "0123456789abcdef0123456789abcdef01234567",
+			"tracked_tree": "clean",
+			"scripts": map[string]any{
+				"experiments/single-node/harness.py": strings.Repeat("a", 64),
+			},
+		},
+		"approval": map[string]any{
+			"approved_by":        "owner-approver",
+			"approval_reference": "owner-approval-001",
+			"approval_scope":     nativeArchiveApprovalScope(schema),
+		},
+		"reviewer_handoff": map[string]any{
+			"reviewer":          "reviewer-name",
+			"handoff_reference": "handoff-001",
+			"self_attestation":  false,
+		},
+	}
+}
+
+func marshalTestManifest(t *testing.T, manifest map[string]any) []byte {
+	t.Helper()
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestNativeClaimGradeManifestRequiresCompleteEvidence(t *testing.T) {
+	cases := []struct {
+		name   string
+		schema string
+		mutate func(manifest map[string]any)
+		want   string
+	}{
+		{
+			name:   "dirty tracked tree",
+			schema: "native-linux-run/v1",
+			mutate: func(manifest map[string]any) {
+				manifest["provenance"].(map[string]any)["tracked_tree"] = "dirty"
+			},
+			want: "tracked_tree",
+		},
+		{
+			name:   "missing approval",
+			schema: "native-linux-run/v1",
+			mutate: func(manifest map[string]any) {
+				delete(manifest, "approval")
+			},
+			want: "approval",
+		},
+		{
+			name:   "incomplete approval",
+			schema: "native-linux-run/v1",
+			mutate: func(manifest map[string]any) {
+				delete(manifest["approval"].(map[string]any), "approval_reference")
+			},
+			want: "approval field approval_reference",
+		},
+		{
+			name:   "wrong approval scope",
+			schema: "native-linux-run/v1",
+			mutate: func(manifest map[string]any) {
+				manifest["approval"].(map[string]any)["approval_scope"] = "native-linux-closed-loop"
+			},
+			want: "approval scope",
+		},
+		{
+			name:   "missing reviewer handoff",
+			schema: "native-linux-run/v1",
+			mutate: func(manifest map[string]any) {
+				delete(manifest, "reviewer_handoff")
+			},
+			want: "reviewer handoff",
+		},
+		{
+			name:   "incomplete reviewer handoff",
+			schema: "native-linux-run/v1",
+			mutate: func(manifest map[string]any) {
+				delete(manifest["reviewer_handoff"].(map[string]any), "handoff_reference")
+			},
+			want: "reviewer handoff field handoff_reference",
+		},
+		{
+			name:   "self attested reviewer",
+			schema: "native-linux-run/v1",
+			mutate: func(manifest map[string]any) {
+				manifest["reviewer_handoff"].(map[string]any)["self_attestation"] = true
+			},
+			want: "self_attestation=false",
+		},
+		{
+			name:   "reviewer equals approved by case insensitive",
+			schema: "native-linux-run/v1",
+			mutate: func(manifest map[string]any) {
+				manifest["reviewer_handoff"].(map[string]any)["reviewer"] = "Owner-Approver"
+			},
+			want: "separate from approved_by",
+		},
+		{
+			name:   "closed loop wrong approval scope",
+			schema: "native-closed-loop-run/v1",
+			mutate: func(manifest map[string]any) {
+				manifest["approval"].(map[string]any)["approval_scope"] = "native-linux-claim-grade"
+			},
+			want: "approval scope",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			root := t.TempDir()
+			manifest := validNativeArchiveManifest(testCase.schema)
+			testCase.mutate(manifest)
+			archiveRoot := "experiments/single-node/results/native-linux-case"
+			if testCase.schema == "native-closed-loop-run/v1" {
+				archiveRoot = "experiments/single-node/results/native-closed-loop-case"
+			}
+			writeTestFile(
+				t,
+				root,
+				archiveRoot+"/manifest.json",
+				marshalTestManifest(t, manifest),
+			)
+			message := validateNativeArchiveManifest(root, archiveRoot, testCase.schema)
+			if message == "" {
+				t.Fatal("incomplete native archive manifest was accepted")
+			}
+			if !strings.Contains(message, testCase.want) {
+				t.Errorf("rejection %q does not contain %q", message, testCase.want)
+			}
+		})
 	}
 }
 

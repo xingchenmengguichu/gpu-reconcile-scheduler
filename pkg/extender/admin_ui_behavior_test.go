@@ -107,14 +107,19 @@ func TestAdminConfigIfMatchPrecondition(t *testing.T) {
 		t.Fatalf("GET ETag = %q, want %q", got, `"1"`)
 	}
 	for header, want := range map[string]string{
-		"Cache-Control":          "no-store",
-		"X-Content-Type-Options": "nosniff",
-		"X-Frame-Options":        "DENY",
-		"Referrer-Policy":        "no-referrer",
+		"Cache-Control":                "no-store",
+		"X-Content-Type-Options":       "nosniff",
+		"X-Frame-Options":              "DENY",
+		"Referrer-Policy":              "no-referrer",
+		"Permissions-Policy":           "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+		"Cross-Origin-Resource-Policy": "same-origin",
 	} {
 		if got := rec.Header().Get(header); got != want {
 			t.Errorf("GET admin header %s = %q, want %q", header, got, want)
 		}
+	}
+	if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Errorf("plain HTTP GET admin HSTS = %q, want empty", got)
 	}
 
 	rec = do(http.MethodPut, "/admin/config", `{"margin_mib":256}`, map[string]string{

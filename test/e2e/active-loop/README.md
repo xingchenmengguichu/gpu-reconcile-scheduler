@@ -19,10 +19,12 @@ snapshot. Both snapshot sources carry explicit `declared_free_mib` and
 `declared_source: static-capacity` with no synthetic allocator timestamp, so
 strict `-require-lease` evaluation has an explicit declared source without a
 measured fallback or fabricated allocator freshness. It validates the packaged
-Helm wiring, named credentials, webhook injection and denial, scheduling gate,
-lease lifecycle, admission restart durability, gate-controller recovery after a
-reserve without bind, bind-time unscheduled timeout, failure paths, and capacity
-return on one kind node with no GPU hardware.
+Helm wiring, named credentials, webhook injection and denial, gate-controller
+runtime readiness and metrics probes, scheduling gate, lease lifecycle,
+admission restart durability, gate-controller recovery after a reserve without
+bind, bind-time unscheduled timeout, finalizer-stuck terminating Pod capacity
+occupancy, failure paths, and capacity return on one kind node with no GPU
+hardware.
 
 This is synthetic functional evidence only. It is not claim-grade
 out-of-memory or GPU evidence, does not exercise real device release, and does
@@ -67,11 +69,12 @@ The packaged profile supplies:
   `callers.json` Secret;
 - the strict lease-aware extender with `-require-lease`, the admission lease
   URL, and the read-only reader token;
-- the lease-gate controller with `-unscheduled-timeout` and its webhook TLS
-  Secret, Service, and `MutatingWebhookConfiguration`; the webhook adds
-  `schedulerName: gpu-reconcile-scheduler` and the scheduling gate for matching
-  GPU Pods, denies GPU Pods that explicitly request another scheduler, and uses
-  namespace selection;
+- the lease-gate controller with `-unscheduled-timeout`, its metrics listener
+  (`/readyz`, `/metrics`, and the `lease_gate_controller_ready` gauge), its
+  webhook TLS Secret, Service, and `MutatingWebhookConfiguration`; the webhook
+  adds `schedulerName: gpu-reconcile-scheduler` and the scheduling gate for
+  matching GPU Pods, denies GPU Pods that explicitly request another scheduler,
+  and uses namespace selection;
 - the observer with separate evidence-observer and read-only reader
   credentials and its device-release snapshot path;
 - the collector and one shared telemetry snapshot volume mounted into
@@ -183,14 +186,14 @@ its `kind-active-loop-artifacts` bundle for 30 days.
 
 | Scenario | Behavior checked |
 |---|---|
-| `packaged_chart_install` | Helm install of the packaged `activeLoop` chart; admission journal/auth/max-live flags; strict extender; gate-controller node/card/webhook/unscheduled-timeout flags; observer role and separate credentials; collector image and shared telemetry volume; named Secrets; webhook Service/TLS/`MutatingWebhookConfiguration`; kind-only scheduler and telemetry fixture readiness; port-forward health |
+| `packaged_chart_install` | Helm install of the packaged `activeLoop` chart; admission journal/auth/max-live flags; strict extender; gate-controller node/card/webhook/unscheduled-timeout flags and metrics Service port; observer role and separate credentials; collector image and shared telemetry volume; named Secrets; webhook Service/TLS/`MutatingWebhookConfiguration`; kind-only scheduler and telemetry fixture readiness; port-forward health; gate-controller `/readyz` returns HTTP 200 and `/metrics` contains `lease_gate_controller_ready 1` |
 | `closed_loop_bind` | A gated GPU Pod becomes bound after the gate controller reserves, binds, and activates a lease, writes annotations, and removes the gate; owner `/status` and reader `/live-leases` report the active lease and Pod UID |
 | `strict_lease_rejection` | A direct extender `/extender/filter` request for a lease-less GPU Pod returns `lease_missing`; a real GPU Pod without a gate or lease stays Pending and unbound |
 | `evidence_rejections` | Owner, unauthenticated, read-only, missing, partial, and wrong-identity evidence is rejected with 401/403/409/400 without changing the active lease or admission revision |
 | `terminal_evidence_gate` | Pod deletion with an occupied device-release snapshot blocks terminal evidence (`device_release_unconfirmed`), keeps the lease active, and blocks a second Pod while retaining its gate; after release the lease terminalizes and capacity returns once |
 | `capacity_reuse` | A new gated Pod acquires a new active lease after the terminal transition, proving capacity reuse; the Pod is cleaned up to free the card |
 | `idempotent_duplicate_retry` | Direct reserve, bind, activate, and complete succeed; replaying the complete request ID returns `replayed: true` without a revision change; a duplicate new request ID returns 409 and leaves the revision unchanged |
-| `webhook_gate_injection` | Server-side dry run shows the mutating admission webhook injects the gate and `schedulerName: gpu-reconcile-scheduler` on a GPU Pod, leaves a CPU Pod unchanged, and denies a GPU Pod that explicitly requests `custom-scheduler`; an actual opted-in GPU Pod without a gate or schedulerName completes the closed loop |
+| `webhook_gate_injection` | Server-side dry run shows the mutating admission webhook injects the gate and `schedulerName: gpu-reconcile-scheduler` on a GPU Pod, leaves a CPU Pod unchanged, and denies a GPU Pod that explicitly requests `custom-scheduler`; the gate-controller `/metrics` endpoint records `lease_gate_controller_webhook_requests_total` after webhook requests; an actual opted-in GPU Pod without a gate or schedulerName completes the closed loop |
 | `restart_while_pods_exist` | Gate-controller and observer restarts preserve the bound Pod UID, schedulerName, lease annotations, active lease, and unique live-lease ID; the observer port-forward is refreshed |
 | `admission_outage_fail_closed` | Admission Service outage fails the extender closed with `lease_unavailable` and prioritize 503; a gated Pod keeps its gate without a lease and binds after recovery |
 | `succeeded_pod_complete` | A terminating GPU Pod using the in-cluster extender image reaches `Succeeded`; observer `/complete` reaches `released`, increments the complete action once, and removes the live lease |
@@ -202,6 +205,7 @@ its `kind-active-loop-artifacts` bundle for 30 days.
 | `observer_direct_pod_gone` | After Pod deletion and same-name replacement with a new UID, the observer confirms Pod-gone by direct API GET and UID comparison, keeps the old lease blocked without release evidence, terminalizes it after release, leaves the replacement Pod untouched, and its ServiceAccount can GET Pods |
 | `crash_after_reserve_before_bind` | Synthetic crash-after-reserve wiring: the gate controller is stopped after a Pod is gated, a pending reservation with the controller's create request ID is created directly, then the controller restarts, replays the same reservation, binds and activates that lease ID, annotates the Pod, removes the gate, schedules the Pod, and leaves exactly one lease for the Pod |
 | `bound_pending_unscheduled_timeout` | Synthetic bound-pending wiring: a reservation starts, the run waits beyond the unscheduled timeout, then binds a Pod UID to make the lease bound-pending; the Pod survives beyond a window after bind, the controller deletes it only after `pod_bound_millis` plus the configured timeout, and the pending lease still holds capacity until observer evidence-gated terminalization |
+| `finalizer_stuck_pod_keeps_lease` | A scheduled GPU Pod holds an active lease and then is deleted while carrying a finalizer so it stays `Running` with `metadata.deletionTimestamp`; even with a fresh free device-release snapshot the lease stays active and a second gated Pod cannot obtain the card capacity; after the finalizer is removed and the Pod is API-confirmed gone, the pre-gone snapshot still blocks release until a fresh release snapshot arrives, then the lease terminalizes and a new Pod acquires the returned capacity |
 
 Waits poll bounded Kubernetes, admission, and observer conditions and print
 targeted diagnostics on timeout; a failed condition fails the scenario rather

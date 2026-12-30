@@ -12,6 +12,7 @@
 {{- $webhookTimeoutSeconds := int ($webhook.timeoutSeconds | default 10) }}
 {{- $webhookCABundle := trim (toString ($webhook.caBundle | default "")) }}
 {{- $namespaceSelector := $webhook.namespaceSelector | default dict }}
+{{- $exemptNamespacesCSV := include "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces" (dict "exemptNamespaces" ($webhook.exemptNamespaces | default list)) }}
 {{- $objectSelector := $webhook.objectSelector | default dict }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
@@ -43,6 +44,10 @@ webhooks:
     namespaceSelector:
       {{- if $namespaceSelector }}
       {{- toYaml $namespaceSelector | nindent 6 }}
+      {{- else if $exemptNamespacesCSV }}
+      {{- $selectorValues := splitList "," (include "gpu-reconcile-scheduler.activeLoop.webhookNamespaceSelectorValues" (dict "watchedNamespace" $watchedNamespace "exemptNamespacesCSV" $exemptNamespacesCSV)) }}
+      {{- $selector := dict "matchExpressions" (list (dict "key" "kubernetes.io/metadata.name" "operator" "In" "values" $selectorValues)) }}
+      {{- toYaml $selector | nindent 6 }}
       {{- else }}
       matchLabels:
         kubernetes.io/metadata.name: {{ $watchedNamespace | quote }}

@@ -271,27 +271,8 @@
 {{- fail "activeLoop.leaseGateController.webhook.path must be /mutate; the lease-gate-controller webhook serves only /mutate" }}
 {{- end }}
 {{- $namespaceSelector := $webhook.namespaceSelector | default dict }}
-{{- if not (kindIs "map" $namespaceSelector) }}
-{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector must be a label selector map" }}
-{{- end }}
-{{- if $namespaceSelector }}
-{{- $selectorKeys := keys $namespaceSelector | sortAlpha }}
-{{- if ne (join "," $selectorKeys) "matchLabels" }}
-{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector supports only matchLabels selecting the watched namespace" }}
-{{- end }}
-{{- $selectorLabels := index $namespaceSelector "matchLabels" }}
-{{- if not (kindIs "map" $selectorLabels) }}
-{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchLabels must be a label map" }}
-{{- end }}
-{{- $labelKeys := keys $selectorLabels | sortAlpha }}
-{{- if ne (join "," $labelKeys) "kubernetes.io/metadata.name" }}
-{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchLabels must contain only kubernetes.io/metadata.name" }}
-{{- end }}
-{{- $selectedNamespace := trim (toString (index $selectorLabels "kubernetes.io/metadata.name")) }}
-{{- if ne $selectedNamespace $watchedNamespace }}
-{{- fail (printf "activeLoop.leaseGateController.webhook.namespaceSelector must select the watched namespace %q, not %q" $watchedNamespace $selectedNamespace) }}
-{{- end }}
-{{- end }}
+{{- $exemptNamespacesCSV := include "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces" (dict "exemptNamespaces" ($webhook.exemptNamespaces | default list)) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.validateWebhookNamespaceSelector" (dict "watchedNamespace" $watchedNamespace "namespaceSelector" $namespaceSelector "exemptNamespacesCSV" $exemptNamespacesCSV) }}
 {{- $webhookFailurePolicy := trim (toString ($webhook.failurePolicy | default "")) }}
 {{- if ne $webhookFailurePolicy "Fail" }}
 {{- fail "activeLoop requires activeLoop.leaseGateController.webhook.failurePolicy=Fail" }}
@@ -327,7 +308,6 @@
 {{- if not ($webhook.enforceSchedulerName | default false) }}
 {{- fail "activeLoop requires activeLoop.leaseGateController.webhook.enforceSchedulerName=true" }}
 {{- end }}
-{{- $_ := include "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces" (dict "exemptNamespaces" ($webhook.exemptNamespaces | default list)) }}
 {{- $_ := include "gpu-reconcile-scheduler.activeLoop.webhookExemptionLabel" (dict "value" ($webhook.exemptionLabel | default "")) }}
 
 {{- $unscheduledTimeout := trim (toString ($gate.unscheduledTimeout | default "")) }}
@@ -344,6 +324,9 @@
 {{- $observerSnapshot := trim (toString ($observer.deviceReleaseSnapshot | default "")) }}
 {{- if eq $observerSnapshot "" }}{{- $observerSnapshot = $snapshotPath }}{{- end }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.observer.deviceReleaseSnapshot" "value" $observerSnapshot) }}
+{{- if and (eq $observerSnapshot $snapshotPath) (ne $deviceReleaseSource $declaredSource) }}
+{{- fail (printf "activeLoop.observer.deviceReleaseSource %q conflicts with activeLoop.telemetry.declaredSource %q for the shared collector snapshot %q; set a distinct activeLoop.observer.deviceReleaseSnapshot when the observer uses a different source" $deviceReleaseSource $declaredSource $snapshotPath) }}
+{{- end }}
 {{- $deviceReleaseMaxAge := trim (toString ($observer.deviceReleaseMaxAge | default "")) }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.observer.deviceReleaseMaxAge" "value" $deviceReleaseMaxAge) }}
 {{- $observerInterval := trim (toString ($observer.interval | default "")) }}
@@ -374,7 +357,7 @@
 {{- fail "activeLoop.collector.source must be nvidia-smi or dcgm" }}
 {{- end }}
 {{- $collectorInterval := trim (toString ($collector.interval | default "")) }}
-{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.collector.interval" "value" $collectorInterval) }}
+{{- $_ := include "gpu-reconcile-scheduler.activeLoop.requireWholeSecondDuration" (dict "name" "activeLoop.collector.interval" "value" $collectorInterval) }}
 {{- $collectorForm := trim (toString ($collector.form | default "")) }}
 {{- if not (has $collectorForm (list "timeslice" "vgpu" "whole")) }}
 {{- fail "activeLoop.collector.form must be timeslice, vgpu, or whole" }}

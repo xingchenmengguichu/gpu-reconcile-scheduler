@@ -1096,12 +1096,15 @@ active_loop_webhook_path="$(render "${active_loop_req[@]}" \
   --set activeLoop.leaseGateController.webhook.path=/mutate)"
 active_loop_collector_changed="$(render "${active_loop_req[@]}" \
   --set activeLoop.collector.interval=10s)"
+active_loop_collector_interval_minutes="$(render "${active_loop_req[@]}" \
+  --set activeLoop.collector.interval=1m30s)"
 active_loop_exempt="$(render "${active_loop_req[@]}" \
   --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system, monitoring-system}')"
 active_loop_exempt_duplicate="$(render "${active_loop_req[@]}" \
   --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system, kube-system, monitoring-system}')"
 active_loop_observer_override="$(render "${active_loop_req[@]}" \
-  --set activeLoop.observer.deviceReleaseSource=allocator)"
+  --set activeLoop.observer.deviceReleaseSource=allocator \
+  --set activeLoop.observer.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/observer-snapshot.json)"
 active_loop_gate_metrics="$(render "${active_loop_req[@]}" \
   --set leaseGateController.metricsPort=9194)"
 if grep -q -- '-webhook-exempt-namespaces=' <<<"$active_loop"; then
@@ -1129,7 +1132,14 @@ fi
 if [[ "$active_loop_checksum" == "$changed_checksum" ]]; then
   fail "activeLoop collector checksum must change when collector values change"
 fi
-grep -Fq 'sleep 10s' <<<"$active_loop_collector_changed" || fail "activeLoop collector interval override missing from script"
+grep -Fq 'sleep 10' <<<"$active_loop_collector_changed" || fail "activeLoop collector interval override missing from script"
+if grep -Fq 'sleep 10s' <<<"$active_loop_collector_changed"; then
+  fail "activeLoop collector interval must render integer seconds"
+fi
+grep -Fq 'sleep 90' <<<"$active_loop_collector_interval_minutes" || fail "activeLoop 1m30s interval must render sleep 90"
+if grep -Fq 'sleep 1m30s' <<<"$active_loop_collector_interval_minutes"; then
+  fail "activeLoop 1m30s interval must not render the raw duration"
+fi
 grep -Fq -- '-metrics-addr=0.0.0.0:9194' <<<"$active_loop_gate_metrics" || fail "activeLoop gate metrics port override missing"
 grep -Fq 'prometheus.io/port: "9194"' <<<"$active_loop_gate_metrics" || fail "activeLoop gate metrics scrape annotation override missing"
 grep -Fq 'prometheus.io/path: "/metrics"' <<<"$active_loop_gate_metrics" || fail "activeLoop gate metrics scrape path missing"
@@ -1262,6 +1272,36 @@ for expected in \
   grep -Fq -- "$expected" <<<"$active_loop_selectors" || fail "activeLoop webhook selector fixture missing $expected"
 done
 
+cat >"$tmp/selector-expression-values.yaml" <<'EOF'
+activeLoop:
+  namespace: active-loop-ns
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values: ["active-loop-ns", "kube-system"]
+EOF
+active_loop_selector_expression="$(render "${active_loop_req[@]}" \
+  --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system}' \
+  -f "$tmp/selector-expression-values.yaml")"
+
+script_chart="$tmp/chart-script-variant"
+cp -R "$chart" "$script_chart"
+python - "$script_chart/templates/_helpers.tpl" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+data = path.read_bytes()
+old = b"# and observer. Failures are logged and retried on the next interval."
+new = b"# and observer. Failures are logged once and retried on the next interval."
+assert data.count(old) == 1, "collector script template line not found exactly once"
+path.write_bytes(data.replace(old, new, 1))
+PY
+active_loop_script_changed="$(helm template gpu-reconcile-scheduler "$script_chart" --kube-version 1.35.0 "${active_loop_req[@]}")"
+
 active_loop_dcgm="$(render "${active_loop_req[@]}" \
   --set activeLoop.collector.source=dcgm \
   --set activeLoop.collector.dcgmURL=http://dcgm.example:9400/metrics \
@@ -1314,6 +1354,10 @@ expect_active_loop_failure "allocator without declared file" "declaredFile" --se
 expect_active_loop_failure "invalid declared source" "declaredSource" --set activeLoop.telemetry.declaredSource=bogus
 expect_active_loop_failure "missing device release source" "deviceReleaseSource" --set activeLoop.telemetry.declaredSource= --set activeLoop.observer.deviceReleaseSource=
 expect_active_loop_failure "invalid device release source" "deviceReleaseSource" --set activeLoop.observer.deviceReleaseSource=bogus
+expect_active_loop_failure "observer source mismatch on shared snapshot" "deviceReleaseSnapshot" --set activeLoop.observer.deviceReleaseSource=allocator
+expect_active_loop_failure "observer source mismatch on explicit shared snapshot" "deviceReleaseSnapshot" --set activeLoop.observer.deviceReleaseSource=allocator --set activeLoop.observer.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/snapshot.json
+expect_active_loop_failure "sub-second collector interval" "activeLoop.collector.interval" --set activeLoop.collector.interval=500ms
+expect_active_loop_failure "fractional-second collector interval" "activeLoop.collector.interval" --set activeLoop.collector.interval=1500ms
 expect_active_loop_failure "non-list exempt namespaces" "exemptNamespaces" --set activeLoop.leaseGateController.webhook.exemptNamespaces=kube-system
 expect_active_loop_failure "invalid exempt namespace name" "exemptNamespaces" --set 'activeLoop.leaseGateController.webhook.exemptNamespaces[0]=Bad_NS'
 cat >"$tmp/invalid-exempt.yaml" <<'EOF'
@@ -1344,17 +1388,6 @@ activeLoop:
           gpu-reconcile/enroll: enabled
 EOF
 expect_active_loop_failure "unsupported namespace selector label" "namespaceSelector" -f "$tmp/active-loop-namespace-selector-label.yaml"
-cat >"$tmp/active-loop-namespace-selector-expression.yaml" <<'EOF'
-activeLoop:
-  leaseGateController:
-    webhook:
-      namespaceSelector:
-        matchExpressions:
-          - key: kubernetes.io/metadata.name
-            operator: In
-            values: ["default"]
-EOF
-expect_active_loop_failure "unsupported namespace selector matchExpressions" "namespaceSelector" -f "$tmp/active-loop-namespace-selector-expression.yaml"
 cat >"$tmp/active-loop-namespace-selector-other.yaml" <<'EOF'
 activeLoop:
   leaseGateController:
@@ -1364,6 +1397,114 @@ activeLoop:
           kubernetes.io/metadata.name: other-namespace
 EOF
 expect_active_loop_failure "namespace selector for unwatched namespace" "namespaceSelector" -f "$tmp/active-loop-namespace-selector-other.yaml"
+expect_active_loop_failure "namespace selector matchLabels with exemptNamespaces" "exemptNamespaces" \
+  -f "$tmp/active-loop-webhook.yaml" \
+  --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system}'
+cat >"$tmp/active-loop-namespace-selector-mixed.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: default
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values: ["default"]
+EOF
+expect_active_loop_failure "mixed namespace selector" "namespaceSelector" -f "$tmp/active-loop-namespace-selector-mixed.yaml"
+cat >"$tmp/active-loop-namespace-selector-key.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: gpu-reconcile/enroll
+            operator: In
+            values: ["default"]
+EOF
+expect_active_loop_failure "namespace selector matchExpressions invalid key" "key kubernetes.io/metadata.name" -f "$tmp/active-loop-namespace-selector-key.yaml"
+cat >"$tmp/active-loop-namespace-selector-operator.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: NotIn
+            values: ["default"]
+EOF
+expect_active_loop_failure "namespace selector matchExpressions invalid operator" "operator In" -f "$tmp/active-loop-namespace-selector-operator.yaml"
+cat >"$tmp/active-loop-namespace-selector-missing-watched.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values: ["kube-system"]
+EOF
+expect_active_loop_failure "namespace selector matchExpressions missing watched namespace" "watched namespace" -f "$tmp/active-loop-namespace-selector-missing-watched.yaml"
+cat >"$tmp/active-loop-namespace-selector-missing-exempt.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values: ["default"]
+EOF
+expect_active_loop_failure "namespace selector matchExpressions missing exempt namespace" "exempt namespace" \
+  -f "$tmp/active-loop-namespace-selector-missing-exempt.yaml" \
+  --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system}'
+cat >"$tmp/active-loop-namespace-selector-unlisted.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values: ["default", "kube-system", "other-namespace"]
+EOF
+expect_active_loop_failure "namespace selector matchExpressions unlisted namespace" "unlisted namespace" \
+  -f "$tmp/active-loop-namespace-selector-unlisted.yaml" \
+  --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system}'
+cat >"$tmp/active-loop-namespace-selector-empty.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values: []
+EOF
+expect_active_loop_failure "namespace selector matchExpressions empty values" "values must not be empty" -f "$tmp/active-loop-namespace-selector-empty.yaml"
+cat >"$tmp/active-loop-namespace-selector-repeat.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values: ["default", "default"]
+EOF
+expect_active_loop_failure "namespace selector matchExpressions repeated value" "repeat namespace" -f "$tmp/active-loop-namespace-selector-repeat.yaml"
+cat >"$tmp/active-loop-namespace-selector-invalid.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values: ["Bad_NS"]
+EOF
+expect_active_loop_failure "namespace selector matchExpressions invalid namespace" "valid Kubernetes namespace name" -f "$tmp/active-loop-namespace-selector-invalid.yaml"
 expect_active_loop_failure "enforceSchedulerName disabled" "enforceSchedulerName" --set activeLoop.leaseGateController.webhook.enforceSchedulerName=false
 expect_active_loop_failure "legacy admission mode enabled" "replaces admission.enabled" --set admission.enabled=true
 expect_active_loop_failure "unauthenticated admission" "allowUnauthenticated" --set admission.allowUnauthenticated=true
@@ -1382,10 +1523,14 @@ printf '%s\n' "$active_loop_custom" >"$tmp/active-loop-custom.yaml"
 printf '%s\n' "$active_loop_selectors" >"$tmp/active-loop-selectors.yaml"
 printf '%s\n' "$active_loop_collector_changed" >"$tmp/active-loop-collector-changed.yaml"
 printf '%s\n' "$active_loop_dcgm" >"$tmp/active-loop-dcgm.yaml"
+printf '%s\n' "$active_loop_selector_expression" >"$tmp/active-loop-selector-expression.yaml"
+printf '%s\n' "$active_loop_collector_interval_minutes" >"$tmp/active-loop-collector-interval-minutes.yaml"
+printf '%s\n' "$active_loop_script_changed" >"$tmp/active-loop-script-changed.yaml"
 check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml" "$tmp/active-loop.yaml" "$tmp/active-loop-dcgm.yaml"
 
 check_active_loop_render() {
   python - "$@" <<'PY' || fail "activeLoop rendered YAML assertions failed"
+import hashlib
 import re
 import sys
 
@@ -1484,7 +1629,16 @@ def collector_script(docs):
     raise AssertionError("collector ConfigMap script missing")
 
 
-default_path, exempt_path, override_path, allocator_path, custom_path, selectors_path, collector_changed_path = sys.argv[1:8]
+def assert_collector_checksum(docs, label):
+    script = collector_script(docs)
+    workload = by_component(docs, "DaemonSet", "collector")
+    checksum = workload["spec"]["template"]["metadata"]["annotations"]["checksum/collector-config"]
+    expected = hashlib.sha256(script.encode("utf-8")).hexdigest()
+    assert checksum == expected, f"{label} collector checksum does not match rendered collect.sh"
+    return checksum, script
+
+
+default_path, exempt_path, override_path, allocator_path, custom_path, selectors_path, collector_changed_path, selector_expression_path, collector_interval_minutes_path, script_changed_path = sys.argv[1:11]
 default_docs = load(default_path)
 components = ["admission", "extender", "lease-gate-controller", "observer"]
 images = []
@@ -1503,7 +1657,7 @@ assert_digest(container_of(collector)["image"])
 images.append(container_of(collector)["image"])
 assert len(set(images)) == 4, f"active-loop renders must use four digest-pinned images: {images}"
 assert_pod_security(collector, "collector")
-collector_checksum = collector["spec"]["template"]["metadata"]["annotations"]["checksum/collector-config"]
+collector_checksum, script = assert_collector_checksum(default_docs, "default")
 assert re.fullmatch(r"[0-9a-f]{64}", collector_checksum), collector_checksum
 
 admission = by_component(default_docs, "Deployment", "admission")
@@ -1512,7 +1666,7 @@ gate = by_component(default_docs, "Deployment", "lease-gate-controller")
 observer = by_component(default_docs, "Deployment", "observer")
 assert_probes(admission, "admission", "/readyz", "/healthz", "http")
 assert_probes(extender, "extender", "/readyz", "/healthz", "http")
-assert_probes(observer, "observer", "/healthz", "/healthz", "metrics")
+assert_probes(observer, "observer", "/readyz", "/healthz", "metrics")
 gate_container = container_of(gate)
 gate_annotations = gate["spec"]["template"]["metadata"]["annotations"]
 assert gate_annotations["prometheus.io/scrape"] == "true"
@@ -1591,19 +1745,31 @@ assert (
 assert volumes_by_name(admission)["telemetry"]["hostPath"]["path"] == "/var/lib/gpu-reconcile/telemetry"
 assert not any(doc.get("kind") == "Secret" for doc in default_docs)
 assert "dra-driver" not in yaml.safe_dump_all(default_docs)
-script = collector_script(default_docs)
 assert '-declared-source "static-capacity"' in script
 assert "nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id" in script
 assert "-push-url" not in script
+assert "\n  sleep 5\n" in script
 
 exempt_docs = load(exempt_path)
 exempt_gate = by_component(exempt_docs, "Deployment", "lease-gate-controller")
 assert flag_values(exempt_gate)["-webhook-exempt-namespaces"] == "kube-system,monitoring-system"
 assert "-webhook-exemption-label" not in flag_values(exempt_gate)
 assert flag_values(by_component(exempt_docs, "Deployment", "observer"))["-device-release-source"] == "static-capacity"
+exempt_webhook = next(doc for doc in exempt_docs if doc.get("kind") == "MutatingWebhookConfiguration")
+assert exempt_webhook["webhooks"][0]["namespaceSelector"] == {
+    "matchExpressions": [
+        {
+            "key": "kubernetes.io/metadata.name",
+            "operator": "In",
+            "values": ["default", "kube-system", "monitoring-system"],
+        }
+    ]
+}
 
 override_docs = load(override_path)
-assert flag_values(by_component(override_docs, "Deployment", "observer"))["-device-release-source"] == "allocator"
+override_observer_flags = flag_values(by_component(override_docs, "Deployment", "observer"))
+assert override_observer_flags["-device-release-source"] == "allocator"
+assert override_observer_flags["-device-release-snapshot"] == "/var/lib/gpu-reconcile/telemetry/observer-snapshot.json"
 assert '-declared-source "static-capacity"' in collector_script(override_docs)
 
 allocator_docs = load(allocator_path)
@@ -1639,11 +1805,35 @@ assert selector_entry["objectSelector"] == {
     "matchLabels": {"gpu-reconcile/webhook-inject": "true"}
 }
 
+selector_expression_docs = load(selector_expression_path)
+selector_expression_webhook = next(
+    doc for doc in selector_expression_docs if doc.get("kind") == "MutatingWebhookConfiguration"
+)
+assert selector_expression_webhook["webhooks"][0]["namespaceSelector"] == {
+    "matchExpressions": [
+        {
+            "key": "kubernetes.io/metadata.name",
+            "operator": "In",
+            "values": ["active-loop-ns", "kube-system"],
+        }
+    ]
+}
+
 collector_changed_docs = load(collector_changed_path)
-changed_collector = by_component(collector_changed_docs, "DaemonSet", "collector")
-changed_checksum = changed_collector["spec"]["template"]["metadata"]["annotations"]["checksum/collector-config"]
+changed_checksum, changed_script = assert_collector_checksum(collector_changed_docs, "collector values changed")
 assert changed_checksum != collector_checksum, "collector checksum must change with collector values"
-assert "sleep 10s" in collector_script(collector_changed_docs)
+assert "sleep 10\n" in changed_script
+assert "sleep 10s" not in changed_script
+
+collector_interval_minutes_docs = load(collector_interval_minutes_path)
+minutes_script = collector_script(collector_interval_minutes_docs)
+assert "sleep 90\n" in minutes_script
+assert "sleep 1m30s" not in minutes_script
+
+script_changed_docs = load(script_changed_path)
+script_changed_checksum, script_changed = assert_collector_checksum(script_changed_docs, "script template changed")
+assert script_changed != script, "script template change must alter the rendered collect.sh"
+assert script_changed_checksum != collector_checksum, "collector checksum must change when the script template changes"
 
 print("activeLoop: rendered field assertions passed")
 PY
@@ -1655,7 +1845,10 @@ check_active_loop_render \
   "$tmp/active-loop-allocator.yaml" \
   "$tmp/active-loop-custom.yaml" \
   "$tmp/active-loop-selectors.yaml" \
-  "$tmp/active-loop-collector-changed.yaml"
+  "$tmp/active-loop-collector-changed.yaml" \
+  "$tmp/active-loop-selector-expression.yaml" \
+  "$tmp/active-loop-collector-interval-minutes.yaml" \
+  "$tmp/active-loop-script-changed.yaml"
 
 # Retained admission PVC reuse: exercise Helm lookup against a fake Kubernetes API.
 # Server-side dry-run renders lookup results; existingClaim is the supported path,
@@ -1827,5 +2020,7 @@ grep -Fq 'claimName: ci-claim' <<<"$lookup_legacy_existing" || fail "legacy admi
 if grep -Fq 'kind: PersistentVolumeClaim' <<<"$lookup_legacy_existing"; then
   fail "legacy admission existingClaim render must not recreate the retained PVC"
 fi
+
+bash hack/verify-active-loop-observability.sh
 
 echo "chart: render fixtures passed"

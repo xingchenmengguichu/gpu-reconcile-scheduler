@@ -104,10 +104,11 @@ tests, generated paper numbers, the observability and dashboard static tests,
 the observability asset checks and Prometheus rule unit tests, provenance
 status/navigation locks, the kube-scheduler plugin module (untagged and `k8s`
 tag), DRA driver module, and etcd backend unit tests, shell syntax for all
-tracked shell scripts, image-reference pinning (`hack/verify-image-pins.sh`),
-release version synchronization (`hack/verify-chart-version.sh`), and
-lightweight naming, sensitive, link, and docs checks. Tool versions and Python
-dependencies are pinned. Historical experiment reproduction, real etcd
+tracked shell scripts, Helm chart render fixtures (`hack/verify-chart.sh`),
+image-reference pinning (`hack/verify-image-pins.sh`), release version
+synchronization (`hack/verify-chart-version.sh`), and lightweight naming,
+sensitive, link, and docs checks. Tool versions and Python dependencies are
+pinned. Historical experiment reproduction, real etcd
 integration, and the broader historical asset checks run in a non-required
 historical job.
 

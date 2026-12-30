@@ -37,11 +37,33 @@ import (
 
 const maxBodyBytes = 1 << 20
 
+const (
+	adminReadTimeout  = 10 * time.Second
+	adminWriteTimeout = 15 * time.Second
+)
+
+// newAdminServer builds the admin listener server with the shared timeouts.
+// Flow reads must leave a response margin below adminWriteTimeout; see flow.go.
+func newAdminServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       adminReadTimeout,
+		WriteTimeout:      adminWriteTimeout,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
 // Options configures Run.
 type Options struct {
 	Addr      string
 	MarginMiB int64
 	MaxAge    time.Duration
+	// BuildVersion is the build version reported in the read-only overview.
+	// Empty reports "unknown" so library callers do not depend on internal
+	// packages; command entry points inject the generated version.
+	BuildVersion string
 	// DeclaredMaxAgeMillis enables the opt-in declared-channel freshness check
 	// in reconcile.Gate. Zero (default) disables it and preserves legacy results.
 	DeclaredMaxAgeMillis int64
@@ -255,6 +277,9 @@ func run(opts Options) error {
 		return fmt.Errorf("extender: RequireFreshness requires reconcile_enabled=true in runtime state; refusing persisted disabled state")
 	}
 	handler := NewHandlerWithStore(gate, opts.Registry, store)
+	if opts.BuildVersion != "" {
+		handler.buildVersion = opts.BuildVersion
+	}
 	handler.requireFreshness = opts.RequireFreshness
 	handler.allowNoMaxAge = opts.AllowNoMaxAge
 	if err := handler.validateFreshnessState(store.Snapshot()); err != nil {
@@ -384,14 +409,7 @@ func run(opts Options) error {
 	var admin *http.Server
 	var adminListener net.Listener
 	if opts.AdminAddr != "" {
-		admin = &http.Server{
-			Addr:              opts.AdminAddr,
-			Handler:           adminHandler,
-			ReadHeaderTimeout: 5 * time.Second,
-			ReadTimeout:       10 * time.Second,
-			WriteTimeout:      10 * time.Second,
-			IdleTimeout:       60 * time.Second,
-		}
+		admin = newAdminServer(opts.AdminAddr, adminHandler)
 		listener, err := net.Listen("tcp", opts.AdminAddr)
 		if err != nil {
 			return fmt.Errorf("extender: listen admin %s: %w", opts.AdminAddr, err)
@@ -490,6 +508,7 @@ type Handler struct {
 	checker          feasibility.Checker
 	registry         *metrics.Registry
 	store            *runtimeconfig.Store
+	buildVersion     string
 	token            string
 	snapshotPath     string
 	snapshotDir      string
@@ -677,11 +696,12 @@ func NewHandlerWithStore(gate reconcile.Gate, registry *metrics.Registry, store 
 		store = created
 	}
 	handler := &Handler{
-		gate:     gate,
-		checker:  feasibility.Checker{},
-		registry: registry,
-		store:    store,
-		now:      func() int64 { return time.Now().UnixMilli() },
+		gate:         gate,
+		checker:      feasibility.Checker{},
+		registry:     registry,
+		store:        store,
+		buildVersion: "unknown",
+		now:          func() int64 { return time.Now().UnixMilli() },
 	}
 	handler.publishConfigMetrics(store.Snapshot())
 	return handler
