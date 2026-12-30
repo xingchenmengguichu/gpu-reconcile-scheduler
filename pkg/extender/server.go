@@ -1036,6 +1036,7 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 
 	pod := toPod(req.Pod)
 	if h.strictPreemptUnsupported(pod) {
+		h.recordPreemptionRejection("preempt")
 		writeJSON(w, protocol.PreemptResponse{
 			Order: []string{}, Feasible: false, Reason: ReasonLeasePreemptUnsupported,
 		})

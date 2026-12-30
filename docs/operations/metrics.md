@@ -25,6 +25,7 @@ If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme t
 | `feasibility_rejections_total` | counter | `reason`, `node`, `card` | Hard-constraint failures after the gate passes |
 | `telemetry_ingest_total` | counter | `result` | Admin telemetry push attempts (`ok` or `rejected`) |
 | `inventory_load_errors_total` | counter | none | Pod inventory read, parse, or age failures during standard preempt (meta victims still pass through) |
+| `extender_preemption_rejections_total` | counter | `method`, `reason` | Strict GPU preemption requests rejected fail-closed (`method` is `preempt` or `standard_preempt`, `reason` is `lease_preempt_unsupported`) |
 
 Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, `declared_memory`, and `form_policy` (strict card form enforcement).
 
@@ -74,6 +75,17 @@ These metrics describe one process. The file backend remains single-writer; the 
 | `reservation_controller_reconcile_total` | counter | `outcome` | Completed controller passes |
 
 The lease lifecycle controller (`cmd/lease-controller`) also publishes `lease_controller_reconcile_total{outcome}`, `lease_controller_actions_total{action,outcome}`, and `lease_controller_errors_total{operation}` on its `-metrics-addr`. These local controllers are single-host processes without leader election; metrics describe one process and do not imply HA.
+
+The lease gate controller (`cmd/lease-gate-controller`) exposes `/metrics`, `/healthz`, and `/readyz` on its optional `-metrics-addr` in controller-only, webhook-only, and combined modes.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `lease_gate_controller_ready` | gauge | none | 1 after the controller cache syncs or the webhook-only process is serving, 0 otherwise |
+| `lease_gate_controller_reconcile_total` | counter | `outcome` | Controller reconcile passes completed (`ok` or `error`) |
+| `lease_gate_controller_webhook_requests_total` | counter | `outcome` | Admission webhook requests (`allowed`, `denied`, or `invalid`) |
+| `lease_gate_controller_unscheduled_timeout_total` | counter | `lease_state` | Unscheduled Pods deleted after the lease timeout (`active` or `pending`) |
+
+The gate controller is single-replica and single-writer without leader election. Strict GPU preemption is not implemented by the closed loop: the lease-aware extender rejects strict GPU preemption fail-closed and increments `extender_preemption_rejections_total{method,reason}`.
 
 ## Core metrics
 

@@ -309,8 +309,14 @@ IDs and exponential retry backoff. `-admission-token-env` selects the token
 environment per role and `-admission-ca` is optional; credentials are never
 logged. `-kubeconfig` must be explicit; when empty it uses in-cluster config
 and never reads an implicit home kubeconfig. `-metrics-addr` exposes
-action/error counters. This is a local controller/test path, not a real-cluster
-conformance claim.
+action/error counters. In observer mode, a candidate Pod absence from the
+informer snapshot is confirmed with a direct Kubernetes API GET of the
+`namespace/name` identity from the live lease (or the previously observed pod
+identity). The returned Pod UID is compared with the lease-bound UID: a cache
+miss with the same UID keeps the Pod present, a recreated same-name Pod with a
+different UID confirms the original UID is gone, and an API error, identity
+mismatch, or conflicting lease annotation blocks release evidence. This is a
+local controller/test path, not a real-cluster conformance claim.
 
 The adapter conversion now copies the Kubernetes Pod UID into `model.Pod` and
 remote lease requests include optional `pod_uid`, `duration_millis`, `device_id`,
@@ -343,19 +349,41 @@ Pod or stale annotation keeps the gate and retries with bounded backoff. Before
 bind, activation, and gate removal the controller verifies that the live lease
 matches the Pod identity and request: Pod ID and UID, node, card, slices,
 memory, and state. Delete, terminal, and missing-UID Pods never create a new
-lease. The opt-in `-unscheduled-timeout` deletes only an unscheduled Pod that
-still holds a verified active lease, using UID and resourceVersion delete
-preconditions and leaving the lease for the normal observer evidence path;
-zero disables it and remains the default. The controller owns no lease ledger
-and submits no terminal evidence.
+lease. The opt-in `-unscheduled-timeout` deletes an unscheduled Pod that still
+holds a verified active or bound-pending lease (pending with the Pod UID and
+identity bound), using UID and resourceVersion delete preconditions and
+leaving the lease for the normal observer evidence path. A scheduled Pod,
+terminal Pod, unbound pending lease, or conflicting lease identity is not
+deleted. Each deletion increments
+`lease_gate_controller_unscheduled_timeout_total{lease_state}` and logs the
+`unscheduled_timeout` reason; zero disables the timeout and remains the
+default. The controller owns no lease ledger and submits no terminal evidence.
 
 The same binary can serve an optional mutating admission webhook for Pod
 CREATE when `-webhook-listen`, `-webhook-cert`, and `-webhook-key` are set. It
 decodes AdmissionReview and Pod objects strictly, rejecting duplicate keys and
-unknown fields, and returns a JSON patch that adds
-`gpu-reconcile/lease-bound` only to GPU Pods that do not already carry the
-gate; CPU Pods, DRA Pods, non-create requests, and non-Pod resources pass
-through unchanged. The webhook-only mode omits `-admission-url`.
+unknown fields. With `-webhook-scheduler-name` unset (the gate-only path) it
+adds `gpu-reconcile/lease-bound` only to GPU Pods that do not already carry
+the gate; CPU Pods, DRA Pods, non-create requests, and non-Pod resources pass
+through unchanged. With `-webhook-scheduler-name` set, matching GPU Pods get
+the gate and `schedulerName` set to the configured closed-loop scheduler;
+empty and `default-scheduler` values are treated as the default and rewritten.
+A GPU Pod that explicitly requests another scheduler is denied unless
+`-webhook-enforce-scheduler=false` or its labels match the explicitly
+configured `-webhook-exemption-label key=value`; exempt Pods pass through
+unchanged without enrollment. CPU and DRA Pods still pass through unchanged.
+The webhook-only mode omits `-admission-url`.
+
+`-metrics-addr` exposes `/metrics`, `/healthz`, and `/readyz` in
+controller-only, webhook-only, and combined modes. The registry reports
+`lease_gate_controller_ready`, `lease_gate_controller_reconcile_total{outcome}`,
+`lease_gate_controller_webhook_requests_total{outcome}` (when webhook metrics
+are enabled), and `lease_gate_controller_unscheduled_timeout_total{lease_state}`.
+The controller is a single replica and single writer without leader election
+or high availability; metrics and probes describe one process. Strict GPU
+preemption is rejected fail-closed by the lease-aware extender with
+`lease_preempt_unsupported` and counted by
+`extender_preemption_rejections_total{method,reason}`.
 
 The command is tested with `go test -race ./cmd/lease-gate-controller` in this
 module using a fake Kubernetes client, an `httptest` active admission handler,

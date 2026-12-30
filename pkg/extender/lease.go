@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -160,6 +161,19 @@ func (h *Handler) strictPreemptUnsupported(pod model.Pod) bool {
 		return false
 	}
 	return pod.Slices > 0 || pod.MemoryMiB > 0
+}
+
+// recordPreemptionRejection exposes strict GPU preemption policy rejections.
+// The response stays fail-closed; the counter carries the request path and the
+// stable reason code.
+func (h *Handler) recordPreemptionRejection(method string) {
+	if h == nil || h.registry == nil {
+		return
+	}
+	h.registry.Add("extender_preemption_rejections_total", metrics.Labels{
+		"method": method,
+		"reason": ReasonLeasePreemptUnsupported,
+	}, 1)
 }
 
 // effectiveLeaseCatalog overlays other live leases on each card snapshot with

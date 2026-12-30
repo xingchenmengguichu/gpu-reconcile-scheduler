@@ -57,6 +57,16 @@ func observerPodNamespace(podID string) string {
 	return namespace
 }
 
+func observerPodIdentityParts(podID string) (namespace, name string, ok bool) {
+	namespace, name, found := strings.Cut(strings.TrimSpace(podID), "/")
+	namespace = strings.TrimSpace(namespace)
+	name = strings.TrimSpace(name)
+	if !found || namespace == "" || name == "" || strings.Contains(name, "/") {
+		return "", "", false
+	}
+	return namespace, name, true
+}
+
 // observerAnnotationsConsistent treats Pod lease annotations as consistency
 // assertions. A completely absent annotation set is allowed and reports
 // present=false; a partial or mismatching set reports present=true, ok=false.
@@ -101,6 +111,10 @@ type observerReconciler struct {
 	agent      *leaseagent.Agent
 	registry   *metrics.Registry
 	namespace  string
+	// podLookup confirms candidate Pod absence with a direct API GET when the
+	// informer/list snapshot has no observation for the lease-bound Pod UID.
+	// Nil keeps the legacy snapshot-only behavior for callers without a client.
+	podLookup podGetter
 }
 
 func newObserverReconciler(client evidenceClient, liveLeases liveLeaseReader, releases deviceReleaseProbe, agent *leaseagent.Agent, registry *metrics.Registry) *observerReconciler {
@@ -274,9 +288,15 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 		}
 
 		pod, present := podsByUID[liveLease.PodUID]
-		effectivePodID := strings.TrimSpace(liveLease.PodID)
+		leasePodID := strings.TrimSpace(liveLease.PodID)
+		knownPodID := strings.TrimSpace(r.knownPodID[leaseID])
+		if leasePodID != "" && knownPodID != "" && leasePodID != knownPodID {
+			r.recordBlocked("observe", "identity_mismatch")
+			continue
+		}
+		effectivePodID := leasePodID
 		if effectivePodID == "" {
-			effectivePodID = r.knownPodID[leaseID]
+			effectivePodID = knownPodID
 		}
 		if present {
 			observedPodID := observerPodIdentity(pod)
@@ -295,6 +315,43 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 		}
 		if effectivePodID != "" {
 			r.knownPodID[leaseID] = effectivePodID
+		}
+
+		if !present && r.podLookup != nil {
+			namespace, name, ok := observerPodIdentityParts(effectivePodID)
+			if !ok {
+				r.recordBlocked("observe", "identity_mismatch")
+				continue
+			}
+			fetched, found, lookupErr := lookupObserverPod(ctx, r.podLookup, namespace, name)
+			if lookupErr != nil {
+				count(r.registry, "lease_controller_errors_total", metrics.Labels{"operation": "pod_lookup"})
+				slog.Warn("observer pod lookup failed", "lease", leaseID, "pod", effectivePodID, "error", lookupErr)
+				r.recordBlocked("observe", "pod_lookup_error")
+				continue
+			}
+			if found {
+				fetchedObs := observePod(fetched)
+				if fetchedObs.UID == liveLease.PodUID {
+					// The API still has the bound Pod even though the snapshot
+					// did not; a stale informer cache must not prove Pod-gone.
+					observedPodID := observerPodIdentity(fetchedObs)
+					if effectivePodID != "" && observedPodID != effectivePodID {
+						r.recordBlocked("observe", "identity_mismatch")
+						continue
+					}
+					if annPresent, annOK := observerAnnotationsConsistent(fetchedObs, liveLease); annPresent && !annOK {
+						r.recordBlocked("observe", "annotation_conflict")
+						continue
+					}
+					pod = fetchedObs
+					present = true
+				} else if strings.TrimSpace(fetchedObs.LeaseID) == liveLease.ID {
+					// A replacement Pod with the same name claims this lease.
+					r.recordBlocked("observe", "annotation_conflict")
+					continue
+				}
+			}
 		}
 
 		leaseGone := true

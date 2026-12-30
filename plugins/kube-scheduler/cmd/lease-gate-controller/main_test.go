@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 )
 
 func TestRunValidatesRequiredFlags(t *testing.T) {
@@ -32,6 +38,17 @@ func TestRunValidatesRequiredFlags(t *testing.T) {
 			"-webhook-listen", "127.0.0.1:0", "-webhook-cert", "cert.pem", "-webhook-key", "key.pem",
 			"-unscheduled-timeout=1s",
 		}, want: "requires controller mode"},
+		{name: "scheduler name without webhook", args: []string{
+			"-admission-url", "http://127.0.0.1:1", "-card", "card-a", "-webhook-scheduler-name", "gpu-reconcile-scheduler",
+		}, want: "-webhook-scheduler-name requires -webhook-listen"},
+		{name: "malformed exemption label", args: []string{
+			"-webhook-listen", "127.0.0.1:0", "-webhook-cert", "cert.pem", "-webhook-key", "key.pem",
+			"-webhook-scheduler-name", "gpu-reconcile-scheduler", "-webhook-exemption-label", "missing-value",
+		}, want: "key=value"},
+		{name: "exemption label without scheduler name", args: []string{
+			"-webhook-listen", "127.0.0.1:0", "-webhook-cert", "cert.pem", "-webhook-key", "key.pem",
+			"-webhook-exemption-label", "gpu-reconcile/scheduler-exempt=true",
+		}, want: "-webhook-exemption-label requires -webhook-scheduler-name"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,5 +73,75 @@ func TestConvertPodRejectsInvalidGPUAnnotations(t *testing.T) {
 	pod.Annotations["gpu-reconcile/slices"] = "-1"
 	if _, err := convertPod(pod); err == nil {
 		t.Fatal("convertPod accepted a negative slices annotation")
+	}
+}
+
+func TestGateControllerReadinessAndMetricsEndpoints(t *testing.T) {
+	registry := metrics.New()
+	tracker := newReadinessTracker(registry)
+	metricsMux := newGateMetricsMux(registry, tracker.isReady)
+	for _, path := range []string{"/healthz", "/metrics"} {
+		rec := httptest.NewRecorder()
+		metricsMux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	metricsMux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /readyz before reconcile status = %d, want 503", rec.Code)
+	}
+	tracker.set(true)
+	rec = httptest.NewRecorder()
+	metricsMux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /readyz after reconcile status = %d, want 200", rec.Code)
+	}
+	var out strings.Builder
+	if err := registry.WritePrometheus(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "lease_gate_controller_ready 1") {
+		t.Fatalf("metrics missing ready gauge:\n%s", out.String())
+	}
+
+	webhookMux := newWebhookMuxWithConfig(webhookConfig{})
+	for _, path := range []string{"/healthz", "/readyz"} {
+		webhookRec := httptest.NewRecorder()
+		webhookMux.ServeHTTP(webhookRec, httptest.NewRequest(http.MethodGet, path, nil))
+		if webhookRec.Code != http.StatusOK {
+			t.Fatalf("webhook GET %s status = %d, want 200", path, webhookRec.Code)
+		}
+	}
+}
+
+func TestStartGateMetricsServesProbesAndShutsDown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	registry := metrics.New()
+	tracker := newReadinessTracker(registry)
+	addr, errCh, err := startGateMetrics(ctx, "127.0.0.1:0", registry, tracker.isReady)
+	if err != nil {
+		t.Fatalf("startGateMetrics: %v", err)
+	}
+	tracker.set(true)
+	response, err := http.Get("http://" + addr.String() + "/readyz")
+	if err != nil {
+		t.Fatalf("GET /readyz: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET /readyz status = %d, want 200", response.StatusCode)
+	}
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("metrics server shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("metrics server did not stop after context cancellation")
 	}
 }
