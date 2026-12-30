@@ -1,28 +1,32 @@
 # Registry and release readiness checklist (owner-gated)
 
-> Status: v0.0.8 release publication and registry promotion are owner-gated and
-> pending; v0.0.7 remains the latest published GitHub Release without a registry
-> push; last updated: 2026-12-30.
+> Status: v0.0.8 published as a GitHub Release with signed assets and provenance;
+> the five matrix images were promoted to `ghcr.io` by the owner-gated workflow;
+> last updated: 2026-12-30.
 >
 > GitHub Release packaging, signing, and publication are active owner-gated
 > engineering work governed by [RELEASE.md](../../RELEASE.md). Registry
-> publication is a separate owner-gated workflow (`publish-images`). Do not tag,
-> publish a release, push an image, or publish to a registry without explicit
-> owner approval for that release and a target digest.
+> publication remains a separate owner-gated workflow (`publish-images`). The
+> verified assets, digests, and boundaries are recorded in the
+> [v0.0.8 release record](releases/v0.0.8.md).
 
 ## Current boundary
 
-`VERSION` 0.0.8 and the chart/values agree. The v0.0.8 GitHub Release and
-registry promotion are owner-gated and pending. v0.0.7 was published on
-2026-12-17 from main merge `658851c` with annotated tag `v0.0.7` (release
-workflow run 50057284912) as a GitHub Release without a registry push. There is
-still no published registry image.
+`VERSION` 0.0.8 and the chart/values agree. v0.0.8 was published as a GitHub
+Release from main commit `f6a6d57` with annotated tag `v0.0.8` (release workflow
+run `52701988779`) and its five matrix images were promoted to
+`ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler` by the separate owner-gated
+`publish-images` run `52720575620`. The verified archive/registry digests are in
+the [v0.0.8 release record](releases/v0.0.8.md). A digest-pinned deployment
+verification in a target cluster remains owner-gated; publication alone does not
+close that step.
 
 The chart already accepts digest-pinned references: top-level `image.digest`
 and the component `image.digest` fields render
 `<registry>/<repository>@<digest>` and `activeLoop` requires every active-loop
-image to be digest-pinned. The chart defaults remain tag-based until the owner
-approves registry publication and a digest-pinned deployment values file.
+image to be digest-pinned. The chart defaults remain tag-based; the verified
+digest values for the four active-loop images are recorded with the release
+artifact and the [v0.0.8 release record](releases/v0.0.8.md).
 
 The release image matrix has five images: `extender`, `lease-controller`,
 `lease-gate-controller`, `collector`, and `dra-driver`. The four active-loop
@@ -60,8 +64,9 @@ Registry publication is the separate manual `publish-images` workflow:
   every pushed digest, then signs each digest and attaches SPDX SBOM and SLSA
   provenance attestations with keyless cosign and verifies them. The workflow
   uploads `image-digests.tsv`, `published-digests.tsv`, the active-loop values
-  and metadata, and the generated provenance predicates. No image is published
-  yet.
+  and metadata, and the generated provenance predicates. The v0.0.8 run
+  published all five images and verified their digests, signatures, and
+  attestations.
 
 Packaging boundaries:
 
@@ -73,9 +78,8 @@ Packaging boundaries:
   to stdout and owns no persistent state. Run it from source with
   `go run ./plugins/partition`.
 - The collector image is built, scanned, and signed like the other matrix
-  images. It is not pushed unless the owner-gated `publish-images` workflow is
-  dispatched with `confirm_publish=publish` and approved; no image from this
-  repository is published yet.
+  images. In v0.0.8 it is published as `collector-0.0.8` by the owner-gated
+  `publish-images` workflow; later releases require the same explicit approval.
 
 ## Release sequence (owner-gated)
 
