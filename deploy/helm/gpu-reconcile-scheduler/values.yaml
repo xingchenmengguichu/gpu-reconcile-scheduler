@@ -7,6 +7,11 @@ registry: ghcr.io
 image:
   repository: xingchenmengguichu/gpu-reconcile-scheduler
   tag: 0.0.7
+  # Optional digest-pinned reference: when set, images render as
+  # <registry>/<repository>@<digest> and tag is ignored. A repository that
+  # already contains repository@sha256:<64 hex> is also accepted. activeLoop
+  # requires every component image to be digest-pinned.
+  digest: ""
   pullPolicy: IfNotPresent
 
 resources:
@@ -356,6 +361,7 @@ collector:
   image:
     repository: ""
     tag: ""
+    digest: ""
     pullPolicy: IfNotPresent
   interval: 5s
   form: timeslice
@@ -410,6 +416,7 @@ reservationController:
   image:
     repository: ""
     tag: ""
+    digest: ""
     pullPolicy: IfNotPresent
   namespace: default
   createWorkloads: false
@@ -486,6 +493,7 @@ leaseController:
   image:
     repository: ""
     tag: ""
+    digest: ""
     pullPolicy: IfNotPresent
   admissionURL: ""
   # Empty selects ADMISSION_TOKEN for owner and ADMISSION_OBSERVER_TOKEN for
@@ -536,6 +544,7 @@ placementController:
   image:
     repository: ""
     tag: ""
+    digest: ""
     pullPolicy: IfNotPresent
   admissionURL: ""
   admissionTokenEnv: ADMISSION_TOKEN
@@ -564,6 +573,172 @@ placementController:
     limits:
       cpu: 250m
       memory: 128Mi
+
+# Lease-gate controller and mutating Pod admission webhook used by the
+# activeLoop profile. It is not rendered on its own; activeLoop.enabled installs
+# it together with admission, extender, observer, and collector. The image must
+# be digest-pinned when activeLoop is enabled.
+leaseGateController:
+  image:
+    repository: ""
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
+# Opt-in supported installer for the complete active single-node closed loop:
+# active admission with named callers and a persistent journal, strict
+# lease-aware extender, lease-gate controller with webhook Service/TLS/selector,
+# observer role with separate read and evidence credentials, and collector
+# sharing one atomic telemetry snapshot volume. When enabled:
+# - image, leaseController.image, leaseGateController.image, and collector.image
+#   must be digest-pinned (repository@sha256:<64 lowercase hex>);
+# - auth.existingSecret (legacy shared-token admission), admission.enabled,
+#   admin.enabled, leaseController.enabled, collector.enabled, legacy
+#   reservation/placement controllers, networkPolicy, and top-level tls are
+#   rejected;
+# - all Secret contents and webhook TLS certificates are referenced from
+#   existing Secrets and never rendered as plaintext.
+# Single-replica, single-writer, no leader election, and no HA: Deployments use
+# Recreate, probes, and a maxUnavailable=0 PodDisruptionBudget to make that
+# boundary observable.
+activeLoop:
+  enabled: false
+  # Required single-node and single-card identity.
+  node: ""
+  card: ""
+  # Watched/enrolled namespace; empty uses the release namespace. The webhook
+  # namespaceSelector defaults to kubernetes.io/metadata.name=<this namespace>
+  # and the observer/lease-gate RoleBindings target it.
+  namespace: ""
+  # Scheduler assigned by the mutating webhook and required by the closed loop.
+  schedulerName: gpu-reconcile-scheduler
+  # Existing Secret contract; all keys are configurable below. The chart never
+  # renders this Secret or any token value.
+  #   callers.json    named callers JSON: an owner creator, an evidence_observer
+  #                   (observer), and a read_only reader (no shared token)
+  #   owner-token     creator bearer token for lease-gate-controller
+  #   observer-token  evidence_observer bearer token for the observer
+  #   reader-token    read_only bearer token for extender/observer reads
+  credentials:
+    existingSecret: ""
+    callersKey: callers.json
+    ownerTokenKey: owner-token
+    observerTokenKey: observer-token
+    readerTokenKey: reader-token
+    callersMountPath: /etc/gpu-reconcile/auth
+  # Shared atomic telemetry snapshot volume. The collector writes
+  # <mountPath>/<snapshotFile> atomically; admission, extender, and observer
+  # mount the same volume read-only. hostPath and existingClaim are mutually
+  # exclusive. hostPath requires the directory to be writable by UID/GID 65532.
+  telemetry:
+    hostPath: /var/lib/gpu-reconcile/telemetry
+    existingClaim: ""
+    mountPath: /var/lib/gpu-reconcile/telemetry
+    snapshotFile: snapshot.json
+    # Declared source written by the collector and expected by strict
+    # admission/extender and observer checks: static-capacity or allocator.
+    # static-capacity is an explicit immutable capacity declaration; allocator
+    # requires a declared view file.
+    declaredSource: static-capacity
+    maxAge: 30s
+    declaredMaxAgeMillis: 30000
+    evidenceMaxAge: 30s
+  admission:
+    marginMiB: 0
+    # Optional form policy: "" keeps the binary default; legacy or strict.
+    formPolicy: strict
+    requireSliceAccounting: false
+    # activeLoop sets one live lease per card; zero (unlimited) is rejected.
+    maxLiveLeasesPerCard: 1
+    idleAfter: 5m
+    retention: 24h
+    interval: 30s
+    operationTimeout: 5s
+    persistence:
+      existingClaim: ""
+      mountPath: /var/lib/gpu-reconcile/journal
+      journalPath: /var/lib/gpu-reconcile/journal/leases.json
+      auditLog: /var/lib/gpu-reconcile/journal/events.jsonl
+      auditMaxBytes: 104857600
+      auditBackups: 5
+      auditCompress: false
+      size: 1Gi
+      storageClassName: ""
+      keepOnUninstall: true
+  extender:
+    marginMiB: 0
+    # Empty maxAge / zero declaredMaxAgeMillis inherit activeLoop.telemetry.
+    maxAge: ""
+    declaredMaxAgeMillis: 0
+    formPolicy: ""
+    requireSliceAccounting: false
+    # Empty defaults to http://<fullname>-admission:8080.
+    leaseAdmissionURL: ""
+  leaseGateController:
+    # Must be positive; deletes an unscheduled Pod holding an active lease.
+    unscheduledTimeout: 5m
+    interval: 5s
+    resync: 30s
+    retryBase: 250ms
+    retryMax: 2s
+    webhook:
+      port: 9443
+      path: /mutate
+      failurePolicy: Fail
+      timeoutSeconds: 10
+      # Base64-inline CA bundle matching webhook.tls.existingSecret. Required:
+      # the API server verifies the Service TLS certificate with this bundle.
+      caBundle: ""
+      # Existing TLS Secret; contract: tls.crt/tls.key for
+      # <fullname>-lease-gate-controller.<namespace>.svc and the configured
+      # service DNS names. The chart mounts it read-only and never renders it.
+      tls:
+        existingSecret: ""
+        certKey: tls.crt
+        keyKey: tls.key
+        mountPath: /etc/webhook-tls
+      # Empty namespaceSelector defaults to matchLabels:
+      # kubernetes.io/metadata.name: <activeLoop namespace>.
+      namespaceSelector: {}
+      # Empty objectSelector matches every Pod in the selected namespaces.
+      objectSelector: {}
+      # Active-loop webhooks set schedulerName and deny conflicting GPU Pods
+      # unless a namespace exemption is listed.
+      enforceSchedulerName: true
+      exemptNamespaces: []
+  observer:
+    # Empty uses the shared telemetry snapshot path.
+    deviceReleaseSnapshot: ""
+    # Empty uses activeLoop.telemetry.declaredSource.
+    deviceReleaseSource: ""
+    deviceReleaseMaxAge: 30s
+    deviceReleaseBaselineUsedMiB: 0
+    deviceReleaseBaselineUsedSlices: 0
+    interval: 5s
+    resync: 30s
+    missingGrace: 5s
+  collector:
+    # nvidia-smi or dcgm.
+    source: nvidia-smi
+    interval: 5s
+    form: timeslice
+    sliceCount: 4
+    # Optional declared view mounted through collector.extraVolumes; required
+    # for declaredSource=allocator when collector.declaredFile is empty.
+    declaredFile: ""
+    dcgmURL: ""
+    dcgmTokenEnv: DCGM_HTTP_TOKEN
+    dcgmTokenExistingSecret: ""
+    dcgmTokenKey: token
+    dcgmCA: ""
+    dcgmTimeout: 10s
 
 # Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.
 extraVolumes: []

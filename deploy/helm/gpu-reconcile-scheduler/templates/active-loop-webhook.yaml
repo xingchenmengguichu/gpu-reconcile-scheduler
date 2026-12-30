@@ -1,0 +1,54 @@
+{{- if .Values.activeLoop.enabled }}
+{{- $active := .Values.activeLoop }}
+{{- $activeName := include "gpu-reconcile-scheduler.fullname" . }}
+{{- $gate := $active.leaseGateController | default dict }}
+{{- $webhook := $gate.webhook | default dict }}
+{{- $watchedNamespace := trim (toString ($active.namespace | default "")) }}
+{{- if eq $watchedNamespace "" }}{{- $watchedNamespace = .Release.Namespace }}{{- end }}
+{{- $gateName := printf "%s-lease-gate-controller" $activeName }}
+{{- $webhookPort := int ($webhook.port | default 9443) }}
+{{- $webhookPath := trim (toString ($webhook.path | default "/mutate")) }}
+{{- $webhookFailurePolicy := trim (toString ($webhook.failurePolicy | default "Fail")) }}
+{{- $webhookTimeoutSeconds := int ($webhook.timeoutSeconds | default 10) }}
+{{- $webhookCABundle := trim (toString ($webhook.caBundle | default "")) }}
+{{- $namespaceSelector := $webhook.namespaceSelector | default dict }}
+{{- $objectSelector := $webhook.objectSelector | default dict }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ $activeName }}-lease-gate-webhook
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lease-gate-controller
+webhooks:
+  - name: lease-gate.{{ $activeName }}.gpu-reconcile.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: {{ $webhookFailurePolicy }}
+    reinvocationPolicy: Never
+    timeoutSeconds: {{ $webhookTimeoutSeconds }}
+    clientConfig:
+      caBundle: {{ $webhookCABundle }}
+      service:
+        name: {{ $gateName }}
+        namespace: {{ .Release.Namespace }}
+        path: {{ $webhookPath }}
+        port: {{ $webhookPort }}
+    rules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+        scope: Namespaced
+    namespaceSelector:
+      {{- if $namespaceSelector }}
+      {{- toYaml $namespaceSelector | nindent 6 }}
+      {{- else }}
+      matchLabels:
+        kubernetes.io/metadata.name: {{ $watchedNamespace | quote }}
+      {{- end }}
+    {{- if $objectSelector }}
+    objectSelector:
+      {{- toYaml $objectSelector | nindent 6 }}
+    {{- end }}
+{{- end }}

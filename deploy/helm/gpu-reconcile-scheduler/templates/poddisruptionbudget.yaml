@@ -1,3 +1,4 @@
+{{- if not .Values.activeLoop.enabled }}
 {{- $etcdEnabled := and .Values.admission.enabled .Values.admission.etcd.enabled }}
 {{- $etcdReplicas := 0 }}
 {{- if $etcdEnabled }}{{- $etcdReplicas = int .Values.admission.etcd.replicas }}{{- end }}
@@ -32,4 +33,5 @@ spec:
   selector:
     matchLabels:
       {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+{{- end }}
 {{- end }}

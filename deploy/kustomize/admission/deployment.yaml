@@ -1,3 +1,8 @@
+# Legacy admission-only render sample. This manifest wires the historical
+# shared-token environment (ADMISSION_AUTH_TOKEN); the current active serve
+# binary rejects shared-token auth. Use the Helm chart activeLoop profile for
+# the supported closed loop, or overlay/dev-admission-hardened for a
+# named-caller admission sample.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

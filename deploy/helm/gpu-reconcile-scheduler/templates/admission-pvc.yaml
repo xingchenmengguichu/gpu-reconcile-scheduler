@@ -1,3 +1,4 @@
+{{- if not .Values.activeLoop.enabled }}
 {{- if and .Values.admission.enabled (not .Values.admission.etcd.enabled) (not .Values.admission.persistence.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -19,4 +20,5 @@ spec:
   resources:
     requests:
       storage: {{ .Values.admission.persistence.size }}
+{{- end }}
 {{- end }}

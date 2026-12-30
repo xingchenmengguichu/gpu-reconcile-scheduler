@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Render the kustomize base and overlays without a cluster and check the
-# admission deployment contract: single replica, Recreate rollout, journal and
-# audit PVC paths, trusted snapshot mount, auth Secret wiring, and component
-# labels. Requires kubectl; missing kubectl fails explicitly.
+# Render the legacy admission-only kustomize base and overlays without a
+# cluster and check the admission deployment contract: single replica, Recreate
+# rollout, journal and audit PVC paths, trusted snapshot mount, auth Secret
+# wiring, and component labels. The shared-token overlay is a legacy render
+# sample; the supported active-loop installer is the Helm chart activeLoop
+# profile, not kustomize. Requires kubectl; missing kubectl fails explicitly.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -101,6 +103,28 @@ grep -q -- '-tls-key=/etc/gpu-reconcile/tls/tls.key' <<<"$hardened" || fail "har
 grep -q 'secretName: gpu-reconcile-scheduler-admission-tls' <<<"$hardened" || fail "hardened overlay TLS secret missing"
 grep -q 'scheme: HTTPS' <<<"$hardened" || fail "hardened overlay probe scheme missing"
 grep -q 'prometheus.io/scheme: https' <<<"$hardened" || fail "hardened overlay Prometheus scheme annotation missing"
+
+# Kustomize is explicitly a legacy admission-only sample; the supported
+# active-loop installer is the Helm chart activeLoop profile.
+kustomize_readme="$(cat deploy/kustomize/admission/README.md)"
+for expected in \
+  'legacy, admission-only' \
+  'supported active-loop installer' \
+  'Helm chart `activeLoop` profile' \
+  'rejects shared-token authentication' \
+  'closed-loop installation claim'; do
+  grep -Fq -- "$expected" <<<"$kustomize_readme" || fail "kustomize README missing boundary statement: $expected"
+done
+legacy_renders="$base$dev$admin_overlay$admission$hardened"
+for forbidden in \
+  'kind: MutatingWebhookConfiguration' \
+  'lease-gate-controller' \
+  'app.kubernetes.io/component: observer' \
+  'activeLoop'; do
+  if grep -Fq "$forbidden" <<<"$legacy_renders"; then
+    fail "legacy kustomize renders must not include active-loop resource $forbidden"
+  fi
+done
 
 tmp="$(mktemp -d ./.kustomize-fixture.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT

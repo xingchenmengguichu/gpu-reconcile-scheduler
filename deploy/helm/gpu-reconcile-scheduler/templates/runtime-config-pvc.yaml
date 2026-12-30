@@ -1,3 +1,4 @@
+{{- if not .Values.activeLoop.enabled }}
 {{- if and .Values.admin.enabled .Values.admin.runtimeConfigFile (not .Values.admin.runtimeConfig.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -19,4 +20,5 @@ spec:
   resources:
     requests:
       storage: {{ .Values.admin.runtimeConfig.size }}
+{{- end }}
 {{- end }}

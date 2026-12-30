@@ -1,0 +1,171 @@
+{{- if .Values.activeLoop.enabled }}
+{{- $active := .Values.activeLoop }}
+{{- $activeName := include "gpu-reconcile-scheduler.fullname" . }}
+{{- $credentials := $active.credentials | default dict }}
+{{- $telemetry := $active.telemetry | default dict }}
+{{- $extender := $active.extender | default dict }}
+{{- $telemetryMountPath := trim (toString ($telemetry.mountPath | default "")) }}
+{{- $snapshotFile := trim (toString ($telemetry.snapshotFile | default "")) }}
+{{- $snapshotPath := printf "%s/%s" $telemetryMountPath $snapshotFile }}
+{{- $telemetryHostPath := trim (toString ($telemetry.hostPath | default "")) }}
+{{- $telemetryClaim := trim (toString ($telemetry.existingClaim | default "")) }}
+{{- $declaredSource := trim (toString ($telemetry.declaredSource | default "")) }}
+{{- $telemetryMaxAge := trim (toString ($telemetry.maxAge | default "")) }}
+{{- $declaredMaxAgeRaw := $telemetry.declaredMaxAgeMillis }}
+{{- $declaredMaxAgeMillis := int64 $declaredMaxAgeRaw }}
+{{- $extenderMaxAge := trim (toString ($extender.maxAge | default "")) }}
+{{- if eq $extenderMaxAge "" }}{{- $extenderMaxAge = $telemetryMaxAge }}{{- end }}
+{{- $extenderDeclaredMaxAgeMillis := int64 ($extender.declaredMaxAgeMillis | default 0) }}
+{{- if eq $extenderDeclaredMaxAgeMillis 0 }}{{- $extenderDeclaredMaxAgeMillis = $declaredMaxAgeMillis }}{{- end }}
+{{- $extenderMargin := int64 ($extender.marginMiB | default 0) }}
+{{- $extenderFormPolicy := trim (toString ($extender.formPolicy | default "")) }}
+{{- $extenderRequireSliceAccounting := $extender.requireSliceAccounting | default false }}
+{{- $rootImage := include "gpu-reconcile-scheduler.image" . }}
+{{- $leaseAdmissionURL := trim (toString ($extender.leaseAdmissionURL | default "")) }}
+{{- if eq $leaseAdmissionURL "" }}{{- $leaseAdmissionURL = printf "http://%s-admission:8080" $activeName }}{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $activeName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extender
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $activeName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extender
+spec:
+  replicas: 1
+  # Single-node active loop: one extender replica, stop before start.
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: extender
+  template:
+    metadata:
+      labels:
+        {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: extender
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: {{ $activeName }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: extender
+          image: {{ $rootImage }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - -addr=:8080
+            - -telemetry-snapshot={{ $snapshotPath }}
+            - -margin-mib={{ $extenderMargin }}
+            - -max-age={{ $extenderMaxAge }}
+            - -declared-max-age-millis={{ $extenderDeclaredMaxAgeMillis }}
+            - -require-freshness=true
+            - -require-telemetry=true
+            - -require-lease
+            - -require-declared-source=true
+            - -expected-declared-source={{ $declaredSource }}
+            - -lease-admission-url={{ $leaseAdmissionURL }}
+            - -lease-token-env=ADMISSION_LEASE_TOKEN
+            {{- if $extenderFormPolicy }}
+            - -form-policy={{ $extenderFormPolicy }}
+            {{- end }}
+            {{- if $extenderRequireSliceAccounting }}
+            - -require-slice-accounting=true
+            {{- end }}
+          env:
+            - name: ADMISSION_LEASE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ trim (toString ($credentials.existingSecret | default "")) }}
+                  key: {{ trim (toString ($credentials.readerTokenKey | default "reader-token")) }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: telemetry
+              mountPath: {{ $telemetryMountPath }}
+              readOnly: true
+      volumes:
+        - name: telemetry
+          {{- if $telemetryClaim }}
+          persistentVolumeClaim:
+            claimName: {{ $telemetryClaim }}
+          {{- else }}
+          hostPath:
+            path: {{ $telemetryHostPath }}
+            type: DirectoryOrCreate
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $activeName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extender
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: extender
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $activeName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extender
+spec:
+  # Single-replica deployment boundary; no overlapping extender instance.
+  maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: extender
+{{- end }}
