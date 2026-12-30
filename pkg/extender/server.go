@@ -60,6 +60,10 @@ type Options struct {
 	Addr      string
 	MarginMiB int64
 	MaxAge    time.Duration
+	// BuildVersion is the build version reported in the read-only overview.
+	// Empty reports "unknown" so library callers do not depend on internal
+	// packages; command entry points inject the generated version.
+	BuildVersion string
 	// DeclaredMaxAgeMillis enables the opt-in declared-channel freshness check
 	// in reconcile.Gate. Zero (default) disables it and preserves legacy results.
 	DeclaredMaxAgeMillis int64
@@ -273,6 +277,9 @@ func run(opts Options) error {
 		return fmt.Errorf("extender: RequireFreshness requires reconcile_enabled=true in runtime state; refusing persisted disabled state")
 	}
 	handler := NewHandlerWithStore(gate, opts.Registry, store)
+	if opts.BuildVersion != "" {
+		handler.buildVersion = opts.BuildVersion
+	}
 	handler.requireFreshness = opts.RequireFreshness
 	handler.allowNoMaxAge = opts.AllowNoMaxAge
 	if err := handler.validateFreshnessState(store.Snapshot()); err != nil {
@@ -501,6 +508,7 @@ type Handler struct {
 	checker          feasibility.Checker
 	registry         *metrics.Registry
 	store            *runtimeconfig.Store
+	buildVersion     string
 	token            string
 	snapshotPath     string
 	snapshotDir      string
@@ -688,11 +696,12 @@ func NewHandlerWithStore(gate reconcile.Gate, registry *metrics.Registry, store 
 		store = created
 	}
 	handler := &Handler{
-		gate:     gate,
-		checker:  feasibility.Checker{},
-		registry: registry,
-		store:    store,
-		now:      func() int64 { return time.Now().UnixMilli() },
+		gate:         gate,
+		checker:      feasibility.Checker{},
+		registry:     registry,
+		store:        store,
+		buildVersion: "unknown",
+		now:          func() int64 { return time.Now().UnixMilli() },
 	}
 	handler.publishConfigMetrics(store.Snapshot())
 	return handler

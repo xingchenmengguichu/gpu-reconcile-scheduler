@@ -16,7 +16,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/runtimeconfig"
@@ -278,7 +277,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 	overview := overviewResponse{
 		Config:         state,
 		Revision:       state.Revision,
-		Version:        version.Version,
+		Version:        h.buildVersion,
 		StartedAt:      processStartedAt.Format(time.RFC3339),
 		ProcessLocal:   processLocal,
 		Persistence:    persistence,

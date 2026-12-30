@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
@@ -185,6 +184,7 @@ func TestAdminOverviewStatus(t *testing.T) {
 	const adminToken = "admin-overview-token-should-not-leak"
 	now := time.Now().UnixMilli()
 	h := NewHandler(reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 10_000}, nil)
+	h.buildVersion = "test-version"
 	dir := t.TempDir()
 	h.snapshotPath = filepath.Join(dir, "snapshot.json")
 	if err := telemetry.WriteFile(h.snapshotPath, telemetry.Snapshot{
@@ -234,8 +234,8 @@ func TestAdminOverviewStatus(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["version"] != version.Version {
-		t.Fatalf("version = %v, want %q", body["version"], version.Version)
+	if body["version"] != "test-version" {
+		t.Fatalf("version = %v, want %q", body["version"], "test-version")
 	}
 	startedAt, ok := body["started_at"].(string)
 	if !ok || startedAt == "" {
