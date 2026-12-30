@@ -8,11 +8,13 @@ and the matching page under `evidence/`.
 > **Active scope (2026-12-30):** the evidence classes and claim levels are
 > defined by the matrix in [`docs/scope.md`](../docs/scope.md#evidence-boundary).
 > `single-node/` is the only real-GPU protocol; `active-contract-model` and
-> `active-loop` are deterministic active checks; the kind active-loop smoke under
-> `test/e2e/active-loop/` is functional wiring; WSL2 platform-limited output is
-> `claim_grade=false`; and native Linux outputs remain owner-gated. All other
-> experiment directories are frozen historical records. Required CI runs the
-> active package tests and single-node harness tests plus the provenance
+> `active-loop` are deterministic active checks; `active-faults` is a
+> deterministic active failure matrix; `active-load` is loopback timing and
+> soak only; the kind active-loop smoke under `test/e2e/active-loop/` is
+> functional wiring; WSL2 platform-limited output is `claim_grade=false`; and
+> native Linux outputs remain owner-gated. All other experiment directories are
+> frozen historical records. Required CI runs the active package tests (including
+> the short active load run) and single-node harness tests plus the provenance
 > status/navigation locks; frozen experiment byte-reproduction runs in the
 > non-required historical job.
 
@@ -29,20 +31,26 @@ and the matching page under `evidence/`.
 | `owner-gated` | Harness/protocol exists but execution needs an approved environment. | Not run in this repository. |
 | `active` | The single-node thesis protocol and harness. | Required CI runs the harness unit tests; raw outputs are recorded after a workstation run. |
 | `active-functional` | Deterministic synthetic closed-loop experiment over production admission, lease, journal, extender, and leaseagent code. | Required CI runs the package test; the test replays and verifies the checked-in CSV and summary. |
+| `active-fault` | Deterministic production lease and admission failure matrix with pinned CSV and summary beside the runner. | Required CI runs the package test; the test replays and verifies the checked-in hash pins. |
 | `functional-wiring` | Synthetic kind or gated component smoke of the closed loop, for example `test/e2e/active-loop/run.sh`. | Optional workflow artifact/manifest only; no GPU, not claim-grade, and not paper input. |
 
 New deterministic experiment directories must contain frozen CSV output(s),
 byte-identical repeat output(s), and clean `artifactmeta/v1` sidecars. Older
 frozen artifacts are not retroactively annotated; their missing or historical
 sidecars are classified explicitly by `test/provenance`. `active-loop/` is a
-synthetic functional experiment whose outputs sit beside its runner and are
-verified byte-for-byte by its package test; it is not a claim-grade dataset.
+synthetic functional experiment and `active-faults/` is a deterministic failure
+matrix whose outputs sit beside their runners and are verified byte-for-byte by
+their package tests; neither is a claim-grade dataset. `active-load/` records
+loopback timing and host metadata per run, verifies structural invariants in its
+package test, and is excluded from byte reproduction.
 
 ## Inventory
 
 | Experiment | Runner / command | Frozen outputs | Reproduce script | Evidence | Class |
 |---|---|---|---|---|---|
 | [active-contract-model](active-contract-model/README.md) | `go run ./experiments/active-contract-model --output <dir>` | CSV + repeat | pre-registered active check | [README](active-contract-model/README.md) | active |
+| [active-faults](active-faults/README.md) | `go run ./experiments/active-faults` | CSV + summary | `go test ./experiments/active-faults` | [README](active-faults/README.md) | active-fault |
+| [active-load](active-load/README.md) | `go run ./experiments/active-load` | CSV + summary per run | `go test ./experiments/active-load` | [README](active-load/README.md) | timing |
 | [active-loop](active-loop/README.md) | `go run ./experiments/active-loop` | CSV + summary | `go test ./experiments/active-loop` | [README](active-loop/README.md) | active-functional |
 | [admission-load](admission-load/README.md) | `go run ./experiments/admission-load` | two timing runs | excluded | [admission-load.md](../evidence/admission-load.md) | timing |
 | [admission-restart](admission-restart/README.md) | `go run ./experiments/admission-restart` | two timing runs | excluded | [admission-restart.md](../evidence/admission-restart.md) | timing |

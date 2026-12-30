@@ -211,6 +211,8 @@
 
 - `experiments/README.md`
 - `experiments/active-contract-model/README.md`
+- `experiments/active-faults/README.md`
+- `experiments/active-load/README.md`
 - `experiments/active-loop/README.md`
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`

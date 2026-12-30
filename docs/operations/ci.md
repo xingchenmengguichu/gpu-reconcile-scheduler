@@ -40,7 +40,11 @@ tests also require every root module package to be either active or listed in
 verification silently. `hack/verify-fuzz.sh` reads `hack/fuzz-targets.txt` and
 runs every active fuzz target for a bounded time; the required build job uses a
 three-second smoke per target, while the scheduled `fuzz-nightly` workflow
-overrides `FUZZTIME` for a longer run.
+overrides `FUZZTIME` for a longer run. The `load-active` Make target runs the
+short active loopback load smoke in the required build job, and
+`load-active-soak` runs the longer soak in the scheduled `nightly` workflow.
+The active load output is timing and loopback evidence only; it has no absolute
+latency pass threshold.
 
 The gate does not run a test itself. It reads `needs.<job>.result`; a job that
 prints `continue-on-error` green still counts as success at the gate, so the
@@ -50,7 +54,7 @@ workflow avoids `continue-on-error` for correctness checks.
 
 | Workflow | Job | Trigger | Normal skip condition | Intentional | In `ci gate` |
 |---|---|---|---|---|---|
-| `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none; runs root `golangci-lint`, `hack/verify-active.sh`, the active fuzz smoke through `hack/verify-fuzz.sh`, `hack/demo.sh`, the local loopback smoke, the single-node experiment tests and environment runner self-tests, the observability and dashboard static tests, `hack/verify-observability.sh` (including promtool rule unit tests), and the active evidence check | - | yes |
+| `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none; runs root `golangci-lint`, `hack/verify-active.sh`, the short active load run through `make load-active`, the active fuzz smoke through `hack/verify-fuzz.sh`, `hack/demo.sh`, the local loopback smoke, the single-node experiment tests and environment runner self-tests, the observability and dashboard static tests, `hack/verify-observability.sh` (including promtool rule unit tests), and the active evidence check | - | yes |
 | `ci` | `modules and provenance` | same as `ci` | none; runs `test/provenance`, the kube-scheduler plugin module (untagged and `k8s` tag), DRA driver module, and etcd backend unit checks with the race detector, plus nested-module `golangci-lint` for the kube-scheduler plugin, DRA driver, and etcd backend | - | yes |
 | `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs (ADR 0028 and active-loop artifacts), action-pin guard and self-test, strict MkDocs build, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
 | `ci` | `main pull request source guard` | inside `repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
@@ -64,7 +68,7 @@ guards`, `image matrix build and smoke`, `dco sign-off`, and
 | `active-loop-e2e` | `kind active single-node closed loop` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no workflow run when the path filter does not match; repeats the packaged chart e2e from the required `kind active-loop chart` job on matching paths and the weekly schedule; synthetic telemetry/device-release functional wiring only, not claim-grade OOM | intentional duplicate | no |
 | `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` / `kind DRA combined admission/controller` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match; needs Docker and kind; the combined job runs `test/e2e/dra/combined.sh` with synthetic devices and uploads its transcript | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
-| `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
+| `nightly` | `demo and evidence numbers` / `active load soak` | schedule, dispatch | no run on pull requests | intentional; the longer `make load-active-soak` run uploads CSV, summary, and log artifacts | no |
 | `fuzz-nightly` | `active fuzz targets` | schedule, dispatch | no run on pull requests | intentional; longer `hack/verify-fuzz.sh` run with uploaded log/corpora | no |
 | `observability-live` | `observability live smoke` | push to `main`/`dev` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match | intentional | no |
 | `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional path-filtered duplicate; the required `modules and provenance` job repeats the module checks | no |

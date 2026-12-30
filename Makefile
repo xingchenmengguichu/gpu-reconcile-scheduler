@@ -3,7 +3,9 @@ VERSION := $(shell cat VERSION)
 GO ?= go
 PYTHON ?= $(shell if python3 -c 'import sys' >/dev/null 2>&1; then echo python3; else echo python; fi)
 
-.PHONY: all build test race lint fmt fmt-check vet verify verify-active verify-historical verify-all verify-assets verify-plugins evidence-repro shell-check fuzz-smoke demo smoke-local test-single-node docs docs-check images helm observability clean version version-check
+.PHONY: all build test race lint fmt fmt-check vet verify verify-active verify-historical verify-all verify-assets verify-plugins evidence-repro shell-check fuzz-smoke demo smoke-local test-single-node load-active load-active-soak docs docs-check images helm observability clean version version-check
+
+ACTIVE_LOAD_OUT ?= artifacts/active-load
 
 all: verify
 
@@ -36,6 +38,7 @@ verify: verify-active
 
 verify-active: shell-check
 	bash hack/verify-active.sh
+	$(MAKE) load-active
 	bash hack/demo.sh
 	bash hack/verify-naming.sh
 	bash hack/verify-sensitive.sh
@@ -82,6 +85,13 @@ shell-check:
 
 fuzz-smoke:
 	bash hack/verify-fuzz.sh
+
+load-active:
+	@staging="$$(mktemp -d)"; trap 'rm -rf "$$staging"' EXIT; \
+	$(GO) run ./experiments/active-load -workers 4 -operations 16 -trials 1 -seed 20261230 -cards 2 -out "$$staging/active-load.csv" -summary "$$staging/summary.txt"
+
+load-active-soak:
+	$(GO) run ./experiments/active-load -workers 16 -operations 512 -trials 3 -seed 20261230 -cards 4 -out $(ACTIVE_LOAD_OUT)/active-load.csv -summary $(ACTIVE_LOAD_OUT)/summary.txt
 
 # Nested modules declare Go 1.26; run this target with a toolchain that
 # satisfies it. CI runs the same checks in ci.yml.
