@@ -1,0 +1,5 @@
+collector:
+  image:
+    repository: docker.io/library/busybox
+    tag: "1.36"
+    digest: ""

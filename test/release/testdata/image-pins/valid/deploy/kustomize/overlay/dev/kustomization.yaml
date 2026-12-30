@@ -1,0 +1,3 @@
+images:
+  - name: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler
+    newTag: dev

@@ -221,6 +221,16 @@ func TestActiveLoopScriptUsesPackagedChartAndStrictScenarios(t *testing.T) {
 		"claim_grade",
 		"synthetic functional evidence only",
 		"not claim-grade",
+		"ensure_namespace_owned",
+		"record_resource_ownership",
+		"cleanup_owned_resources",
+		"wait_for_telemetry_snapshot",
+		"wait_for_observer_blocked_increase",
+		"wait_for_pod_scheduled",
+		"wait_for_pod_lease_ready",
+		"crash_after_reserve_before_bind",
+		"bound_pending_unscheduled_timeout",
+		"pod_bound_millis",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("test/e2e/active-loop/run.sh is missing %q", want)
@@ -260,6 +270,8 @@ func TestActiveLoopScriptUsesPackagedChartAndStrictScenarios(t *testing.T) {
 		"collector_fixture_telemetry",
 		"unsatisfiable_unscheduled_timeout",
 		"observer_direct_pod_gone",
+		"crash_after_reserve_before_bind",
+		"bound_pending_unscheduled_timeout",
 	}
 	seen := make(map[string]bool, len(expected.Scenarios))
 	for _, scenario := range expected.Scenarios {
@@ -488,9 +500,45 @@ func TestActiveLoopManifestVerifierAndREADME(t *testing.T) {
 		"observer_direct_pod_gone",
 		"persistent_journal",
 		"collector_fixture_telemetry",
+		"crash_after_reserve_before_bind",
+		"bound_pending_unscheduled_timeout",
+		"ensure_namespace_owned",
+		"pre-existing namespace",
+		"test_cleanup.sh",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("test/e2e/active-loop/README.md is missing %q", want)
+		}
+	}
+}
+
+// TestActiveLoopCleanupOwnershipTestFixture guards the ownership helpers and
+// the fake-kubectl script test that proves pre-existing resources are kept.
+func TestActiveLoopCleanupOwnershipTestFixture(t *testing.T) {
+	lifecycle := readFixtureFile(t, "test/e2e/active-loop/lifecycle.sh")
+	for _, want := range []string{
+		"ensure_namespace_owned()",
+		"record_resource_ownership()",
+		"cleanup_owned_resources()",
+		"namespace_created=0",
+		"namespace_created=1",
+		"preserving pre-existing namespace",
+		"persistentvolumeclaim",
+		"persistentvolume",
+	} {
+		if !strings.Contains(lifecycle, want) {
+			t.Errorf("test/e2e/active-loop/lifecycle.sh is missing %q", want)
+		}
+	}
+	test := readFixtureFile(t, "test/e2e/active-loop/test_cleanup.sh")
+	for _, want := range []string{
+		"fakebin/kubectl",
+		"pre-existing namespace is detected and preserved",
+		"pre-existing namespace and unowned cluster resources are preserved",
+		"KEEP_RESOURCES preserves all resources",
+	} {
+		if !strings.Contains(test, want) {
+			t.Errorf("test/e2e/active-loop/test_cleanup.sh is missing %q", want)
 		}
 	}
 }

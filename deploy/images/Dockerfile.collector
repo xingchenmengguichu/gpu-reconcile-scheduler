@@ -18,9 +18,9 @@ LABEL org.opencontainers.image.title="gpu-reconcile-scheduler collector" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.source="https://github.com/xingchenmengguichu/gpu-reconcile-scheduler" \
       org.opencontainers.image.licenses="Apache-2.0"
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+# Reuse the builder toolchain image's CA bundle instead of installing it at
+# build time, so the runtime stage never depends on a mutable package index.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/gpu-reconcile-scheduler /usr/local/bin/gpu-reconcile-scheduler
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/gpu-reconcile-scheduler"]

@@ -26,8 +26,9 @@
 #   - Evidence rejections, terminal evidence gating, capacity reuse, idempotent
 #     complete retries, gate/observer restarts, admission outage fail-closed
 #     behavior, Succeeded Pod completion, observer hydration, direct Pod-gone
-#     confirmation with UID comparison, persistent journal retention, and the
-#     collector/fixture telemetry source are checked.
+#     confirmation with UID comparison, synthetic crash-after-reserve recovery,
+#     synthetic bind-time bound-pending timeout, persistent journal retention,
+#     and the collector/fixture telemetry source are checked.
 #
 # Requirements: docker, kind, kubectl, helm, curl, python3, base64, openssl.
 # Images are built locally or, when SKIP_IMAGE_BUILD=1, loaded from references
@@ -59,6 +60,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# shellcheck source=test/e2e/active-loop/lifecycle.sh
+source "$root/test/e2e/active-loop/lifecycle.sh"
 VERSION="${VERSION:-$(tr -d '[:space:]' < "$root/VERSION")}"
 REGISTRY="${REGISTRY:-ghcr.io}"
 REPOSITORY="${REPOSITORY:-xingchenmengguichu/gpu-reconcile-scheduler}"
@@ -171,6 +174,11 @@ mkdir -p "$tmp"
 created_cluster=0
 namespace_created=0
 helm_installed=0
+scheduler_clusterrole_created=0
+scheduler_clusterrolebinding_created=0
+scheduler_builtin_clusterrolebinding_created=0
+journal_pv_created=0
+journal_pvc_created=0
 pf_pids=()
 PF_PORT=""
 debug_dumped=0
@@ -548,16 +556,9 @@ cleanup() {
     done
     echo "cleanup: port-forwards stopped" >&2
   fi
-  if [ "$namespace_created" = "1" ] && [ "$KEEP_RESOURCES" != "1" ]; then
-    if [ "$helm_installed" = "1" ]; then
-      echo "cleanup: uninstalling Helm release $RELEASE_NAME" >&2
-      timeout -k 5 135 helm uninstall "$RELEASE_NAME" --namespace "$NAMESPACE" --wait --timeout 90s >/dev/null 2>&1 || true
-    fi
-    echo "cleanup: removing cluster-scoped resources and namespace" >&2
-    timeout -k 5 30 kubectl delete clusterrole "${NAMESPACE}-scheduler" --ignore-not-found --request-timeout=20s >/dev/null 2>&1 || true
-    timeout -k 5 30 kubectl delete clusterrolebinding "${NAMESPACE}-scheduler" "${NAMESPACE}-scheduler-builtin" --ignore-not-found --request-timeout=20s >/dev/null 2>&1 || true
-    timeout -k 5 30 kubectl delete persistentvolume "${NAMESPACE}-journal-pv" --ignore-not-found --request-timeout=20s >/dev/null 2>&1 || true
-    timeout -k 5 30 kubectl -n "$NAMESPACE" delete namespace "$NAMESPACE" --ignore-not-found --wait=false --request-timeout=20s >/dev/null 2>&1 || true
+  if [ "$KEEP_RESOURCES" != "1" ]; then
+    echo "cleanup: removing owned resources" >&2
+    cleanup_owned_resources
   fi
   if [ "$created_cluster" = "1" ] && [ "$KEEP_CLUSTER" != "1" ] && [ "$KEEP_RESOURCES" != "1" ]; then
     echo "cleanup: deleting kind cluster $CLUSTER_NAME" >&2
@@ -698,8 +699,9 @@ for spec in \
 done
 
 echo "== preparing namespace, shared host paths, credentials, and webhook TLS =="
-kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
-namespace_created=1
+if ! ensure_namespace_owned "$NAMESPACE"; then
+  die "could not create namespace $NAMESPACE"
+fi
 if ! docker exec "$node_name" sh -c "mkdir -p '$JOURNAL_HOST_PATH' '$TELEMETRY_HOST_PATH' && chmod 0777 '$JOURNAL_HOST_PATH' '$TELEMETRY_HOST_PATH'"; then
   die "could not prepare hostPath directories on kind node $node_name"
 fi
@@ -742,6 +744,8 @@ manifest = {
 }
 Path(target).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY
+record_resource_ownership journal_pv_created persistentvolume "$JOURNAL_PV_NAME"
+record_resource_ownership journal_pvc_created persistentvolumeclaim active-loop-journal -n "$NAMESPACE"
 if ! kubectl apply -f "$tmp/journal-pv.yaml"; then
   die "could not create the persistent journal volume and claim"
 fi
@@ -1033,19 +1037,107 @@ wait_for_chart_workloads() {
   return 1
 }
 
-wait_for_snapshot_file() {
-  local attempt
-  for attempt in $(seq 1 60); do
-    if docker exec "$node_name" test -s "$TELEMETRY_HOST_PATH/snapshot.json" >/dev/null 2>&1; then
+telemetry_fixture_diagnostics() {
+  echo "=== telemetry fixture diagnostics ===" >&2
+  kubectl -n "$NAMESPACE" get deployment active-loop-telemetry-feed -o yaml >&2 2>&1 || true
+  kubectl -n "$NAMESPACE" describe pods -l app=active-loop-telemetry-feed >&2 2>&1 || true
+  kubectl -n "$NAMESPACE" logs deployment/active-loop-telemetry-feed --all-containers --tail=100 >&2 2>&1 || true
+  docker exec "$node_name" sh -c "ls -la '$TELEMETRY_HOST_PATH' 2>&1; echo '--- snapshot ---'; head -c 2000 '$TELEMETRY_HOST_PATH/snapshot.json' 2>&1; echo" >&2 2>&1 || true
+}
+
+wait_for_telemetry_snapshot() {
+  local timeout_seconds="${1:-120}"
+  local deadline=$((SECONDS + timeout_seconds)) snapshot
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    snapshot="$(docker exec "$node_name" cat "$TELEMETRY_HOST_PATH/snapshot.json" 2>/dev/null || true)"
+    if [ -n "$snapshot" ] && SNAPSHOT_JSON="$snapshot" CARD_ID="$CARD_ID" NODE_NAME="$node_name" python3 - <<'PY' 2>/dev/null
+import json
+import os
+import time
+
+snapshot = json.loads(os.environ["SNAPSHOT_JSON"])
+cards = snapshot.get("cards", [])
+if len(cards) != 1:
+    raise SystemExit(1)
+card = cards[0]
+if card.get("id") != os.environ["CARD_ID"] or card.get("node") != os.environ["NODE_NAME"]:
+    raise SystemExit(1)
+if not card.get("uuid") or not card.get("pci_address"):
+    raise SystemExit(1)
+if card.get("declared_source") != "static-capacity":
+    raise SystemExit(1)
+if card.get("declared_free_mib") != 24576 or card.get("free_mib") != 24576:
+    raise SystemExit(1)
+if int(card.get("declared_sampled_at_millis") or 0) != 0:
+    raise SystemExit(1)
+sampled = int(card.get("sampled_at_millis") or snapshot.get("sampled_at_millis") or 0)
+now_ms = int(time.time() * 1000)
+if sampled <= 0 or now_ms - sampled > 60000:
+    raise SystemExit(1)
+PY
+    then
       return 0
     fi
     sleep 1
   done
+  echo "e2e: telemetry fixture snapshot was not fresh and valid within ${timeout_seconds}s" >&2
+  telemetry_fixture_diagnostics
   return 1
 }
 
 deployment_json() {
   kubectl -n "$NAMESPACE" get deployment "$1" -o json
+}
+
+gate_unscheduled_timeout_millis() {
+  local payload
+  payload="$(deployment_json "$GATE_DEPLOYMENT")"
+  DEPLOYMENT_JSON="$payload" python3 - <<'PY'
+import json
+import os
+import re
+
+deployment = json.loads(os.environ["DEPLOYMENT_JSON"])
+tokens = []
+for container in deployment.get("spec", {}).get("template", {}).get("spec", {}).get("containers", []) or []:
+    for key in ("command", "args"):
+        tokens.extend(str(value) for value in container.get(key) or [])
+raw = ""
+for index, token in enumerate(tokens):
+    if token.startswith("-unscheduled-timeout="):
+        raw = token.split("=", 1)[1]
+        break
+    if token == "-unscheduled-timeout" and index + 1 < len(tokens):
+        raw = tokens[index + 1]
+        break
+if not raw:
+    raise SystemExit("gate controller deployment has no -unscheduled-timeout flag")
+units = {"ns": 1e-6, "us": 1e-3, "µs": 1e-3, "ms": 1.0, "s": 1000.0, "m": 60000.0, "h": 3600000.0}
+total = 0.0
+consumed = 0
+for match in re.finditer(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)", raw):
+    if match.start() != consumed:
+        raise SystemExit(f"invalid -unscheduled-timeout duration: {raw!r}")
+    consumed = match.end()
+    total += float(match.group(1)) * units[match.group(2)]
+if consumed != len(raw) or total <= 0:
+    raise SystemExit(f"invalid -unscheduled-timeout duration: {raw!r}")
+print(int(total))
+PY
+}
+
+wait_until_epoch_millis() {
+  local target_ms="$1" timeout_seconds="${2:-120}"
+  local deadline=$((SECONDS + timeout_seconds)) now_ms
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    now_ms="$(python3 -c 'import time; print(int(time.time() * 1000))')"
+    if [ "$now_ms" -ge "$target_ms" ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: did not reach epoch millis $target_ms within ${timeout_seconds}s (now=$now_ms)" >&2
+  return 1
 }
 
 echo "== scenario: packaged_chart_install =="
@@ -1054,10 +1146,11 @@ begin_scenario "packaged_chart_install" "Helm activeLoop install, named secrets,
 render_manifest telemetry-feed.yaml telemetry-feed.yaml
 kubectl apply -f "$tmp/telemetry-feed.yaml" >/dev/null
 if ! kubectl -n "$NAMESPACE" rollout status deployment/active-loop-telemetry-feed --timeout=180s; then
+  telemetry_fixture_diagnostics
   die "telemetry fixture feed did not become ready"
 fi
-if ! wait_for_snapshot_file; then
-  die "telemetry fixture feed did not write the shared snapshot file"
+if ! wait_for_telemetry_snapshot 120; then
+  die "telemetry fixture feed did not write a fresh valid snapshot"
 fi
 pass_check
 
@@ -1393,6 +1486,9 @@ fi
 
 echo "== deploying kind-only second kube-scheduler fixture =="
 render_manifest scheduler-rbac.yaml scheduler-rbac.yaml
+record_resource_ownership scheduler_clusterrole_created clusterrole "${NAMESPACE}-scheduler"
+record_resource_ownership scheduler_clusterrolebinding_created clusterrolebinding "${NAMESPACE}-scheduler"
+record_resource_ownership scheduler_builtin_clusterrolebinding_created clusterrolebinding "${NAMESPACE}-scheduler-builtin"
 kubectl apply -f "$tmp/scheduler-rbac.yaml" >/dev/null
 kubectl -n "$NAMESPACE" apply -f - >/dev/null <<'EOF'
 apiVersion: v1
@@ -1552,6 +1648,10 @@ PY
     fi
     sleep 2
   done
+  echo "e2e: lease $lease_id did not reach state $wanted within ${timeout_seconds}s (last=${lease_state:-none})" >&2
+  if [ -n "${status:-}" ]; then
+    printf 'last admission status: %s\n' "$status" >&2
+  fi
   return 1
 }
 
@@ -1575,6 +1675,10 @@ PY
     fi
     sleep 2
   done
+  echo "e2e: lease $lease_id is still live after ${timeout_seconds}s" >&2
+  if [ -n "${live:-}" ]; then
+    printf 'last live-leases response: %s\n' "$live" >&2
+  fi
   return 1
 }
 
@@ -1587,6 +1691,154 @@ wait_for_pod_absent() {
     fi
     sleep 2
   done
+  echo "e2e: pod $pod_name still exists after ${timeout_seconds}s" >&2
+  pod_diagnostics "$pod_name"
+  return 1
+}
+
+pod_diagnostics() {
+  local pod_name="$1"
+  echo "=== diagnostics for pod/$pod_name ===" >&2
+  kubectl -n "$NAMESPACE" get pod "$pod_name" -o yaml >&2 2>&1 || true
+  kubectl -n "$NAMESPACE" describe pod "$pod_name" >&2 2>&1 || true
+  kubectl -n "$NAMESPACE" get events --field-selector "involvedObject.name=$pod_name" --sort-by=.lastTimestamp >&2 2>&1 || true
+}
+
+deployment_diagnostics() {
+  local deployment="$1"
+  echo "=== diagnostics for deployment/$deployment ===" >&2
+  kubectl -n "$NAMESPACE" get deployment "$deployment" -o yaml >&2 2>&1 || true
+  kubectl -n "$NAMESPACE" describe deployment "$deployment" >&2 2>&1 || true
+  kubectl -n "$NAMESPACE" logs "deployment/$deployment" --all-containers --tail=200 >&2 2>&1 || true
+}
+
+wait_for_deployment_rollout() {
+  local deployment="$1" timeout_seconds="${2:-180}"
+  if ! kubectl -n "$NAMESPACE" rollout status "deployment/$deployment" --timeout="${timeout_seconds}s" >/dev/null; then
+    echo "e2e: deployment $deployment did not become ready within ${timeout_seconds}s" >&2
+    deployment_diagnostics "$deployment"
+    return 1
+  fi
+}
+
+wait_for_pods_label_absent() {
+  local selector="$1" timeout_seconds="${2:-120}"
+  local deadline=$((SECONDS + timeout_seconds)) remaining
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    remaining="$(kubectl -n "$NAMESPACE" get pods -l "$selector" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null || true)"
+    if [ -z "$remaining" ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: pods with selector $selector are still present after ${timeout_seconds}s: $remaining" >&2
+  kubectl -n "$NAMESPACE" get pods -l "$selector" -o wide >&2 2>&1 || true
+  return 1
+}
+
+wait_for_pod_scheduled() {
+  local pod_name="$1" timeout_seconds="${2:-120}"
+  local deadline=$((SECONDS + timeout_seconds)) snapshot
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    snapshot="$(kubectl -n "$NAMESPACE" get pod "$pod_name" -o json 2>/dev/null || true)"
+    if [ -n "$snapshot" ] && printf '%s' "$snapshot" | python3 -c '
+import json
+import sys
+try:
+    pod = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+conditions = pod.get("status", {}).get("conditions") or []
+if any(item.get("type") == "PodScheduled" and item.get("status") == "True" for item in conditions):
+    raise SystemExit(0)
+raise SystemExit(1)
+'; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: pod/$pod_name did not reach PodScheduled=True within ${timeout_seconds}s" >&2
+  pod_diagnostics "$pod_name"
+  return 1
+}
+
+wait_for_pod_uid() {
+  local pod_name="$1" timeout_seconds="${2:-60}"
+  local deadline=$((SECONDS + timeout_seconds)) uid
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    uid="$(kubectl -n "$NAMESPACE" get pod "$pod_name" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
+    if [ -n "$uid" ] && [ "$uid" != "null" ]; then
+      printf '%s' "$uid"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: pod/$pod_name did not get a UID within ${timeout_seconds}s" >&2
+  pod_diagnostics "$pod_name"
+  return 1
+}
+
+wait_for_replacement_pod_uid() {
+  local pod_name="$1" old_uid="$2" timeout_seconds="${3:-60}"
+  local deadline=$((SECONDS + timeout_seconds)) uid
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    uid="$(kubectl -n "$NAMESPACE" get pod "$pod_name" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
+    if [ -n "$uid" ] && [ "$uid" != "null" ] && [ "$uid" != "$old_uid" ]; then
+      printf '%s' "$uid"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: pod/$pod_name did not receive a UID distinct from $old_uid within ${timeout_seconds}s" >&2
+  pod_diagnostics "$pod_name"
+  return 1
+}
+
+wait_for_pod_lease_ready() {
+  local pod_name="$1" timeout_seconds="${2:-120}"
+  local deadline=$((SECONDS + timeout_seconds)) snapshot lease_id
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    snapshot="$(kubectl -n "$NAMESPACE" get pod "$pod_name" -o json 2>/dev/null || true)"
+    lease_id="$(printf '%s' "$snapshot" | python3 -c '
+import json
+import sys
+try:
+    pod = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+annotations = pod.get("metadata", {}).get("annotations") or {}
+lease_id = str(annotations.get("gpu-reconcile/lease-id") or "").strip()
+gates = pod.get("spec", {}).get("schedulingGates") or []
+if lease_id and not gates:
+    print(lease_id)
+    raise SystemExit(0)
+raise SystemExit(1)
+' 2>/dev/null || true)"
+    if [ -n "$lease_id" ]; then
+      printf '%s' "$lease_id"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: pod/$pod_name did not receive a lease annotation and clear the scheduling gate within ${timeout_seconds}s" >&2
+  pod_diagnostics "$pod_name"
+  return 1
+}
+
+wait_for_observer_blocked_increase() {
+  local action="$1" reason="$2" baseline="$3" timeout_seconds="${4:-120}"
+  local selector="lease_controller_evidence_blocked_total{action=\"$action\",reason=\"$reason\"}"
+  local deadline=$((SECONDS + timeout_seconds)) current
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    current="$(observer_metric_value "$selector")"
+    if [ "${current:-0}" -gt "$baseline" ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: observer metric $selector did not increase above $baseline within ${timeout_seconds}s (last=${current:-unknown})" >&2
+  fetch_observer_metrics >&2 2>&1 || true
+  kubectl -n "$NAMESPACE" logs "deployment/${OBSERVER_DEPLOYMENT}" --all-containers --tail=200 >&2 2>&1 || true
   return 1
 }
 
@@ -1865,19 +2117,11 @@ end_scenario
 
 echo "== scenario: terminal_evidence_gate =="
 begin_scenario "terminal_evidence_gate" "Pod deletion blocks evidence, keeps the gate, and returns capacity after device release"
+blocked_baseline="$(observer_metric_value 'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}')"
 delete_pod_wait gpu-bound
 pass_check
 
-blocked_seen=0
-for _ in $(seq 1 60); do
-  observer_metrics="$(curl -fsS "http://127.0.0.1:$observer_port/metrics" 2>/dev/null || true)"
-  if grep -Fq 'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}' <<<"$observer_metrics"; then
-    blocked_seen=1
-    break
-  fi
-  sleep 2
-done
-if [ "$blocked_seen" != "1" ]; then
+if ! wait_for_observer_blocked_increase abort device_release_unconfirmed "$blocked_baseline" 120; then
   die "observer did not report blocked terminal evidence after Pod deletion"
 fi
 pass_check
@@ -3079,6 +3323,9 @@ then
 fi
 pass_check
 
+if ! wait_for_telemetry_snapshot 60; then
+  die "telemetry fixture snapshot is not fresh or valid for the collector fixture scenario"
+fi
 snapshot_json="$(docker exec "$node_name" cat "$TELEMETRY_HOST_PATH/snapshot.json")"
 if ! SNAPSHOT_JSON="$snapshot_json" CARD_ID="$CARD_ID" NODE_NAME="$node_name" python3 - <<'PY'
 import json
@@ -3139,6 +3386,7 @@ end_scenario
 echo "== scenario: unsatisfiable_unscheduled_timeout =="
 begin_scenario "unsatisfiable_unscheduled_timeout" "unsatisfiable Pod triggers unscheduled timeout, evidence-gated release, and capacity reuse"
 release_blocked_snapshot
+unsat_blocked_baseline="$(observer_metric_value 'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}')"
 cat >"$tmp/pod-unsatisfiable.yaml" <<EOF
 apiVersion: v1
 kind: Pod
@@ -3200,16 +3448,7 @@ then
   fail_check "unscheduled timeout leased capacity before evidence-gated release"
 fi
 pass_check
-blocked_seen=0
-for _ in $(seq 1 60); do
-  observer_metrics="$(curl -fsS "http://127.0.0.1:$observer_port/metrics" 2>/dev/null || true)"
-  if grep -Fq 'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}' <<<"$observer_metrics"; then
-    blocked_seen=1
-    break
-  fi
-  sleep 2
-done
-if [ "$blocked_seen" != "1" ]; then
+if ! wait_for_observer_blocked_increase abort device_release_unconfirmed "$unsat_blocked_baseline" 120; then
   die "observer did not block unscheduled-timeout release without device release evidence"
 fi
 pass_check
@@ -3304,38 +3543,21 @@ spec:
           nvidia.com/gpu: "1"
 EOF
 kubectl -n "$NAMESPACE" apply -f "$tmp/pod-direct.yaml" >/dev/null
-if ! kubectl -n "$NAMESPACE" wait --for=condition=PodScheduled pod/gpu-direct --timeout=120s >/dev/null; then
+if ! wait_for_pod_scheduled gpu-direct 120; then
   die "gpu-direct was not scheduled"
 fi
 pass_check
-direct_lease_id=""
-for _ in $(seq 1 60); do
-  direct_lease_id="$(kubectl -n "$NAMESPACE" get pod gpu-direct -o jsonpath="{.metadata.annotations['gpu-reconcile/lease-id']}" 2>/dev/null || true)"
-  if [ -n "$direct_lease_id" ]; then
-    break
-  fi
-  sleep 1
-done
-if [ -z "$direct_lease_id" ]; then
-  die "gpu-direct has no lease annotation"
+if ! direct_lease_id="$(wait_for_pod_lease_ready gpu-direct 120)"; then
+  die "gpu-direct does not have a lease annotation and cleared scheduling gate"
 fi
 pass_check
-direct_old_uid="$(kubectl -n "$NAMESPACE" get pod gpu-direct -o jsonpath='{.metadata.uid}')"
-if [ -z "$direct_old_uid" ]; then
+if ! direct_old_uid="$(wait_for_pod_uid gpu-direct 60)"; then
   die "gpu-direct has no original Pod UID"
 fi
+direct_blocked_baseline="$(observer_metric_value 'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}')"
 delete_pod_wait gpu-direct
 pass_check
-blocked_seen=0
-for _ in $(seq 1 60); do
-  observer_metrics="$(curl -fsS "http://127.0.0.1:$observer_port/metrics" 2>/dev/null || true)"
-  if grep -Fq 'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}' <<<"$observer_metrics"; then
-    blocked_seen=1
-    break
-  fi
-  sleep 2
-done
-if [ "$blocked_seen" != "1" ]; then
+if ! wait_for_observer_blocked_increase abort device_release_unconfirmed "$direct_blocked_baseline" 120; then
   die "observer did not record blocked release after direct Pod deletion"
 fi
 pass_check
@@ -3360,9 +3582,8 @@ spec:
           nvidia.com/gpu: "1"
 EOF
 kubectl -n "$NAMESPACE" apply -f "$tmp/pod-direct-replacement.yaml" >/dev/null
-direct_new_uid="$(kubectl -n "$NAMESPACE" get pod gpu-direct -o jsonpath='{.metadata.uid}')"
-if [ -z "$direct_new_uid" ] || [ "$direct_new_uid" = "$direct_old_uid" ]; then
-  die "replacement gpu-direct Pod did not receive a distinct UID (old=$direct_old_uid new=$direct_new_uid)"
+if ! direct_new_uid="$(wait_for_replacement_pod_uid gpu-direct "$direct_old_uid" 60)"; then
+  die "replacement gpu-direct Pod did not receive a distinct UID from $direct_old_uid"
 fi
 pass_check
 if [ -n "$(kubectl -n "$NAMESPACE" get pod gpu-direct -o jsonpath="{.metadata.annotations['gpu-reconcile/lease-id']}" 2>/dev/null || true)" ]; then
@@ -3393,6 +3614,314 @@ if [ -z "$observer_sa" ]; then
 fi
 can_get="$(kubectl auth can-i get pods -n "$NAMESPACE" --as="system:serviceaccount:${NAMESPACE}:${observer_sa}" 2>/dev/null || true)"
 assert_eq "observer service account can GET pods for direct Pod-gone confirmation" "$can_get" "yes"
+end_scenario
+
+echo "== scenario: crash_after_reserve_before_bind =="
+begin_scenario "crash_after_reserve_before_bind" "synthetic gate controller crash after direct reserve is replayed before bind and scheduling"
+release_blocked_snapshot
+
+if ! kubectl -n "$NAMESPACE" scale "deployment/${GATE_DEPLOYMENT}" --replicas=0 >/dev/null; then
+  die "could not scale down the gate controller to simulate a crash after reserve"
+fi
+if ! wait_for_pods_label_absent "app.kubernetes.io/component=lease-gate-controller" 120; then
+  die "gate controller Pods did not terminate after scale down"
+fi
+pass_check
+
+cat >"$tmp/pod-crash-reserve.yaml" <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-crash-reserve
+  annotations:
+    gpu-reconcile/memory-mib: "1024"
+spec:
+  schedulerName: gpu-reconcile-scheduler
+  restartPolicy: Never
+  schedulingGates:
+    - name: gpu-reconcile/lease-bound
+  containers:
+    - name: app
+      image: $WORKLOAD_IMAGE
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
+EOF
+kubectl -n "$NAMESPACE" apply -f "$tmp/pod-crash-reserve.yaml" >/dev/null
+if ! crash_pod_uid="$(wait_for_pod_uid gpu-crash-reserve 60)"; then
+  die "gpu-crash-reserve has no Pod UID"
+fi
+crash_gates="$(kubectl -n "$NAMESPACE" get pod gpu-crash-reserve -o jsonpath='{range .spec.schedulingGates[*]}{.name}{"\n"}{end}' 2>/dev/null || true)"
+crash_annotation="$(kubectl -n "$NAMESPACE" get pod gpu-crash-reserve -o jsonpath="{.metadata.annotations['gpu-reconcile/lease-id']}" 2>/dev/null || true)"
+if [ -n "$crash_annotation" ] || ! grep -Fq 'gpu-reconcile/lease-bound' <<<"$crash_gates"; then
+  die "gpu-crash-reserve was unexpectedly enrolled while the gate controller was stopped"
+fi
+pass_check
+
+crash_request_id="$(python3 - "$crash_pod_uid" "$node_name" "$CARD_ID" <<'PY'
+import hashlib
+import sys
+
+uid, node, card = sys.argv[1:4]
+digest = hashlib.sha256(("lease-gate\x00" + uid + "\x00" + node + "\x00" + card).encode()).hexdigest()
+print("lease-gate-" + digest[:32])
+PY
+)"
+cat >"$tmp/crash-reserve.json" <<EOF
+{"pod":{"id":"$NAMESPACE/gpu-crash-reserve","slices":1,"memory_mib":1024},"card_id":"$CARD_ID","node":"$node_name","request_id":"$crash_request_id"}
+EOF
+crash_reserve_code="$(admission_api_post /reserve "$owner_token" "$tmp/crash-reserve.json" "$tmp/crash-reserve.out")"
+assert_eq "synthetic paused reserve accepted" "$crash_reserve_code" "200"
+crash_lease_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["lease"]["id"])' "$tmp/crash-reserve.out")"
+if ! python3 - "$(admission_status)" "$(admission_live_leases)" "$crash_lease_id" "$crash_pod_uid" <<'PY'
+import json
+import sys
+
+status = json.loads(sys.argv[1])
+live = json.loads(sys.argv[2])
+lease_id, pod_uid = sys.argv[3:5]
+matches = [lease for lease in status.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1:
+    raise SystemExit(f"expected one reserved lease {lease_id!r}, found {matches}")
+lease = matches[0]
+if lease.get("state") != "pending" or lease.get("pod_uid"):
+    raise SystemExit(f"reserved lease is not unbound pending: {lease}")
+live_matches = [lease for lease in live.get("leases", []) if lease.get("id") == lease_id]
+if len(live_matches) != 1 or live_matches[0].get("state") != "pending" or live_matches[0].get("pod_uid"):
+    raise SystemExit(f"live-leases does not show the unbound pending reservation: {live_matches}")
+PY
+then
+  fail_check "reserved lease is not pending and unbound before gate controller recovery"
+fi
+pass_check
+
+if ! kubectl -n "$NAMESPACE" scale "deployment/${GATE_DEPLOYMENT}" --replicas=1 >/dev/null; then
+  die "could not scale the gate controller back up"
+fi
+if ! wait_for_deployment_rollout "$GATE_DEPLOYMENT" 180; then
+  die "gate controller did not become ready after restart"
+fi
+pass_check
+
+if ! wait_for_pod_scheduled gpu-crash-reserve 180; then
+  die "gpu-crash-reserve was not scheduled after gate controller recovery"
+fi
+pass_check
+if ! crash_recovered_lease_id="$(wait_for_pod_lease_ready gpu-crash-reserve 120)"; then
+  die "gpu-crash-reserve has no recovered lease annotation and cleared scheduling gate"
+fi
+assert_eq "recovered gate controller reused the reserved pending lease" "$crash_recovered_lease_id" "$crash_lease_id"
+crash_pod_uid_after="$(kubectl -n "$NAMESPACE" get pod gpu-crash-reserve -o jsonpath='{.metadata.uid}')"
+assert_eq "gpu-crash-reserve kept its Pod UID across recovery" "$crash_pod_uid_after" "$crash_pod_uid"
+if ! python3 - "$(admission_status)" "$crash_lease_id" "$crash_pod_uid" "$NAMESPACE/gpu-crash-reserve" "$node_name" "$CARD_ID" <<'PY'
+import json
+import sys
+
+status = json.loads(sys.argv[1])
+lease_id, pod_uid, pod_id, node_name, card_id = sys.argv[2:7]
+matches = [lease for lease in status.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1:
+    raise SystemExit(f"expected one recovered lease {lease_id!r}, found {matches}")
+lease = matches[0]
+if lease.get("state") != "active" or lease.get("pod_uid") != pod_uid:
+    raise SystemExit(f"recovered lease is not active for the Pod: {lease}")
+if lease.get("pod_id") != pod_id or lease.get("node") != node_name or lease.get("card_id") != card_id:
+    raise SystemExit(f"recovered lease identity changed: {lease}")
+if lease.get("slices") != 1 or lease.get("memory_mib") != 1024:
+    raise SystemExit(f"recovered lease commitment changed: {lease}")
+pod_leases = [item for item in status.get("leases", []) if item.get("pod_id") == pod_id]
+if len(pod_leases) != 1:
+    raise SystemExit(f"recovery created duplicate leases for {pod_id}: {pod_leases}")
+PY
+then
+  fail_check "recovered lease is not active with a single lease identity for the Pod"
+fi
+pass_check
+
+crash_blocked_baseline="$(observer_metric_value 'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}')"
+delete_pod_wait gpu-crash-reserve
+if ! wait_for_observer_blocked_increase abort device_release_unconfirmed "$crash_blocked_baseline" 120; then
+  die "observer did not record blocked evidence after the recovered Pod was deleted"
+fi
+pass_check
+release_free_snapshot
+if ! wait_for_live_lease_absent "$crash_lease_id" 120; then
+  die "recovered lease did not terminalize after cleanup"
+fi
+pass_check
+end_scenario
+
+echo "== scenario: bound_pending_unscheduled_timeout =="
+begin_scenario "bound_pending_unscheduled_timeout" "synthetic bound-pending lease timeout is measured from the Pod bind time, not the reservation start"
+release_blocked_snapshot
+bound_blocked_baseline="$(observer_metric_value 'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}')"
+if ! bound_timeout_millis="$(gate_unscheduled_timeout_millis)"; then
+  die "could not read the gate controller unscheduled timeout"
+fi
+if ! [[ "$bound_timeout_millis" =~ ^[0-9]+$ ]] || [ "$bound_timeout_millis" -le 0 ]; then
+  die "invalid gate controller unscheduled timeout milliseconds: $bound_timeout_millis"
+fi
+bound_timeout_seconds=$(( (bound_timeout_millis + 999) / 1000 ))
+
+cat >"$tmp/pod-bound-pending-timeout.yaml" <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-bound-pending-timeout
+  annotations:
+    gpu-reconcile/memory-mib: "1024"
+spec:
+  schedulerName: gpu-reconcile-scheduler
+  restartPolicy: Never
+  nodeSelector:
+    gpu-reconcile.io/unschedulable: "true"
+  containers:
+    - name: app
+      image: $WORKLOAD_IMAGE
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
+EOF
+kubectl -n "$NAMESPACE" apply -f "$tmp/pod-bound-pending-timeout.yaml" >/dev/null
+if ! bound_pending_pod_uid="$(wait_for_pod_uid gpu-bound-pending-timeout 60)"; then
+  die "gpu-bound-pending-timeout has no Pod UID"
+fi
+cat >"$tmp/bound-pending-start.json" <<EOF
+{"pod":{"id":"$NAMESPACE/gpu-bound-pending-timeout","slices":1,"memory_mib":1024},"card_id":"$CARD_ID","node":"$node_name","request_id":"bound-pending-start"}
+EOF
+bound_pending_reserve_code="$(admission_api_post /reserve "$owner_token" "$tmp/bound-pending-start.json" "$tmp/bound-pending-start.out")"
+assert_eq "bound-pending reservation accepted" "$bound_pending_reserve_code" "200"
+bound_pending_lease_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["lease"]["id"])' "$tmp/bound-pending-start.out")"
+bound_pending_start_millis="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["lease"]["start_millis"]))' "$tmp/bound-pending-start.out")"
+
+bound_pending_bind_after_ms=$((bound_pending_start_millis + bound_timeout_millis + 2000))
+if ! wait_until_epoch_millis "$bound_pending_bind_after_ms" "$((bound_timeout_seconds + 15))"; then
+  die "could not wait beyond the reservation-start timeout before binding the lease"
+fi
+pass_check
+if ! kubectl -n "$NAMESPACE" get pod gpu-bound-pending-timeout >/dev/null 2>&1; then
+  die "gpu-bound-pending-timeout was deleted before the lease was bound"
+fi
+pass_check
+
+cat >"$tmp/bound-pending-bind.json" <<EOF
+{"lease_id":"$bound_pending_lease_id","pod_uid":"$bound_pending_pod_uid","request_id":"bound-pending-bind"}
+EOF
+bound_pending_bind_code="$(admission_api_post /bind "$owner_token" "$tmp/bound-pending-bind.json" "$tmp/bound-pending-bind.out")"
+assert_eq "bound-pending bind accepted" "$bound_pending_bind_code" "200"
+if ! bound_pending_bound_millis="$(python3 - "$tmp/bound-pending-bind.out" "$bound_pending_start_millis" "$bound_timeout_millis" "$bound_pending_pod_uid" <<'PY'
+import json
+import pathlib
+import sys
+
+response = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+start_millis = int(sys.argv[2])
+timeout_millis = int(sys.argv[3])
+pod_uid = sys.argv[4]
+lease = response.get("lease", {})
+if lease.get("state") != "pending" or lease.get("pod_uid") != pod_uid:
+    raise SystemExit(f"bind response is not pending for the Pod: {response}")
+bound_millis = int(lease.get("pod_bound_millis") or 0)
+if bound_millis <= 0 or bound_millis < start_millis + timeout_millis:
+    raise SystemExit(
+        f"bind time {bound_millis} is not beyond reservation start {start_millis} + timeout {timeout_millis}"
+    )
+print(bound_millis)
+PY
+)"; then
+  fail_check "bound-pending bind response does not show a bind time beyond the reservation-start timeout"
+fi
+pass_check
+
+bound_pending_persist_seconds=5
+for _ in $(seq 1 "$bound_pending_persist_seconds"); do
+  if ! kubectl -n "$NAMESPACE" get pod gpu-bound-pending-timeout >/dev/null 2>&1; then
+    die "gpu-bound-pending-timeout was deleted before the bind-time unscheduled timeout elapsed"
+  fi
+  sleep 1
+done
+if ! python3 - "$(admission_live_leases)" "$bound_pending_lease_id" "$bound_pending_pod_uid" "$bound_pending_bound_millis" <<'PY'
+import json
+import sys
+
+live = json.loads(sys.argv[1])
+lease_id, pod_uid, bound_millis = sys.argv[2:5]
+matches = [lease for lease in live.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1:
+    raise SystemExit(f"expected one live bound-pending lease {lease_id!r}, found {matches}")
+lease = matches[0]
+if lease.get("state") != "pending" or lease.get("pod_uid") != pod_uid:
+    raise SystemExit(f"bound-pending lease changed before bind-time timeout: {lease}")
+if int(lease.get("pod_bound_millis") or 0) != int(bound_millis):
+    raise SystemExit(f"live lease lost pod_bound_millis {bound_millis}: {lease}")
+PY
+then
+  fail_check "bound-pending lease is not live with pod_bound_millis after the persistence window"
+fi
+pass_check
+
+if ! wait_for_pod_absent gpu-bound-pending-timeout "$((bound_timeout_seconds + 30))"; then
+  die "gate controller did not delete gpu-bound-pending-timeout after the bind-time unscheduled timeout"
+fi
+pass_check
+bound_pending_deleted_observed_ms="$(python3 -c 'import time; print(int(time.time() * 1000))')"
+if ! python3 - "$bound_pending_bound_millis" "$bound_timeout_millis" "$bound_pending_deleted_observed_ms" <<'PY'
+import sys
+
+bound_millis = int(sys.argv[1])
+timeout_millis = int(sys.argv[2])
+observed_millis = int(sys.argv[3])
+if observed_millis + 1500 < bound_millis + timeout_millis:
+    raise SystemExit(
+        f"Pod deletion was observed at {observed_millis}, before bind time {bound_millis} + timeout {timeout_millis}"
+    )
+PY
+then
+  fail_check "bound-pending Pod was deleted before pod_bound_millis + unscheduled_timeout"
+fi
+pass_check
+if ! python3 - "$(admission_live_leases)" "$bound_pending_lease_id" "$bound_pending_pod_uid" "$bound_pending_bound_millis" <<'PY'
+import json
+import sys
+
+live = json.loads(sys.argv[1])
+lease_id, pod_uid, bound_millis = sys.argv[2:5]
+matches = [lease for lease in live.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1:
+    raise SystemExit(f"expected bound-pending lease {lease_id!r} to stay live after timeout: {matches}")
+lease = matches[0]
+if lease.get("state") != "pending" or lease.get("pod_uid") != pod_uid:
+    raise SystemExit(f"timed-out bound-pending lease changed state: {lease}")
+if int(lease.get("pod_bound_millis") or 0) != int(bound_millis):
+    raise SystemExit(f"timed-out lease lost pod_bound_millis {bound_millis}: {lease}")
+PY
+then
+  fail_check "timed-out bound-pending lease did not stay live pending until evidence"
+fi
+pass_check
+cat >"$tmp/bound-pending-blocked-reserve.json" <<EOF
+{"pod":{"id":"default/bound-pending-blocked","slices":1,"memory_mib":512},"card_id":"$CARD_ID","node":"$node_name","request_id":"bound-pending-blocked"}
+EOF
+bound_pending_blocked_code="$(admission_api_post /reserve "$owner_token" "$tmp/bound-pending-blocked-reserve.json" "$tmp/bound-pending-blocked-reserve.out")"
+assert_eq "timed-out bound-pending lease still occupies capacity" "$bound_pending_blocked_code" "409"
+if ! wait_for_observer_blocked_increase abort device_release_unconfirmed "$bound_blocked_baseline" 120; then
+  die "observer did not record blocked evidence for the timed-out bound-pending lease"
+fi
+pass_check
+release_free_snapshot
+bound_pending_terminal="$(wait_for_lease_state "$bound_pending_lease_id" terminal 180 || true)"
+if [ -z "$bound_pending_terminal" ]; then
+  die "timed-out bound-pending lease did not terminalize after release evidence"
+fi
+pass_check
+if ! wait_for_live_lease_absent "$bound_pending_lease_id" 60; then
+  die "bound-pending lease is still live after terminal evidence"
+fi
+pass_check
 end_scenario
 
 write_scenario_manifest

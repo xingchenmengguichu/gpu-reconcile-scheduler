@@ -222,3 +222,54 @@ func TestPublishWorkflowIsOwnerGatedAndDefaultPathsDoNotPush(t *testing.T) {
 		t.Error("release-dry-run.yml does not generate SBOMs for the full matrix")
 	}
 }
+
+// TestImagePinsCoverDockerfileFrontendsAndBuildManifests guards the Dockerfile
+// frontend pins, the collector CA bundle copy without a mutable package index,
+// and the expanded image pin guard coverage.
+func TestImagePinsCoverDockerfileFrontendsAndBuildManifests(t *testing.T) {
+	pinnedSyntax := regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	for _, path := range []string{
+		"deploy/images/Dockerfile.extender",
+		"deploy/images/Dockerfile.partition",
+		"deploy/images/Dockerfile.collector",
+		"deploy/images/Dockerfile.lease-controller",
+		"deploy/images/Dockerfile.lease-gate-controller",
+		"experiments/single-node/Dockerfile.baseline",
+		"experiments/single-node/Dockerfile.probe",
+	} {
+		source := readFixtureFile(t, path)
+		for _, line := range strings.Split(source, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "# syntax=") {
+				continue
+			}
+			reference := strings.TrimSpace(strings.TrimPrefix(trimmed, "# syntax="))
+			if !pinnedSyntax.MatchString(reference) {
+				t.Errorf("%s has an unpinned syntax frontend: %q", path, trimmed)
+			}
+		}
+	}
+	collector := readFixtureFile(t, "deploy/images/Dockerfile.collector")
+	if strings.Contains(collector, "apt-get") {
+		t.Error("collector Dockerfile must not run apt-get against a mutable package index")
+	}
+	if !strings.Contains(collector, "COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt") {
+		t.Error("collector Dockerfile must copy the CA bundle from the pinned builder stage")
+	}
+	guard := readFixtureFile(t, "hack/verify-image-pins.sh")
+	for _, want := range []string{
+		"--root",
+		"--self-test",
+		"deploy/images/Dockerfile.*",
+		"experiments/single-node/Dockerfile.*",
+		"deploy/helm/gpu-reconcile-scheduler",
+		"deploy/kustomize",
+		"SYNTAX_RE",
+		"scan_kustomization_images",
+		"validate_image_block",
+	} {
+		if !strings.Contains(guard, want) {
+			t.Errorf("hack/verify-image-pins.sh is missing %q", want)
+		}
+	}
+}

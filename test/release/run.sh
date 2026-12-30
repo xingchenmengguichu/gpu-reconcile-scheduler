@@ -73,6 +73,27 @@ for dockerfile in \
   grep -Fq 'org.opencontainers.image.revision="${REVISION}"' "$dockerfile" ||
     fail "$dockerfile is missing the OCI revision label"
 done
+if grep -Fq 'apt-get install' deploy/images/Dockerfile.collector; then
+  fail "collector Dockerfile still installs packages from a mutable package index"
+fi
+grep -Fq 'COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt' \
+  deploy/images/Dockerfile.collector ||
+  fail "collector Dockerfile does not copy CA certificates from the pinned builder"
+
+bash hack/verify-image-pins.sh --self-test >/dev/null ||
+  fail "image pin guard self-test failed"
+fixtures_root="test/release/testdata/image-pins"
+bash hack/verify-image-pins.sh --root "$fixtures_root/valid" >/dev/null ||
+  fail "valid image pin fixture was rejected"
+for fixture in invalid-syntax invalid-experiment invalid-chart invalid-kustomize invalid-digest; do
+  if bash hack/verify-image-pins.sh --root "$fixtures_root/$fixture" >/dev/null 2>&1; then
+    fail "image pin fixture $fixture was accepted"
+  fi
+done
+
+if ! bash test/e2e/active-loop/test_cleanup.sh >/dev/null; then
+  fail "active-loop cleanup ownership test failed"
+fi
 
 fake_docker="$tmp/fake-docker"
 cat >"$fake_docker" <<'SH'

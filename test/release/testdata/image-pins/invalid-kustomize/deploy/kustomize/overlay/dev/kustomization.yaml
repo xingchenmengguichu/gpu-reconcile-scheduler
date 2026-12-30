@@ -1,0 +1,3 @@
+images:
+  - name: docker.io/library/busybox
+    newTag: "1.36"
