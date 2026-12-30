@@ -58,6 +58,25 @@ device-release observations. This mode remains one node, one GPU, non-DRA, and
 does not change the default gate-only behavior or the native Linux claim-grade
 boundary.
 
+[ADR 0029](adr/0029-deployable-active-loop.md) makes the active loop
+deployable. Active engineering scope includes active-loop image build
+(`extender`, `lease-controller`, `lease-gate-controller`, and `collector`),
+Helm `activeLoop` packaging and deployment, and packaged build/Helm/kind
+functional verification. Helm `activeLoop` is the supported installer with
+named callers, a persistent admission journal, the strict lease-aware
+extender, the lease-gate controller and webhook with TLS, an independent
+observer with separate reader and evidence-observer credentials, and a
+collector sharing one atomic telemetry snapshot volume. Deployment accepts
+digest references (`repository@sha256:...`). Kustomize remains a legacy
+admission-only sample and is not a closed-loop installation claim. Registry
+publishing and supply-chain certification remain owner-gated and are not
+claimed; DRA, MIG, multi-node, and HA remain frozen. The prepared native
+closed-loop harness targets the same contracts with a declared
+`static-capacity` source (allocator state requires explicit allocator
+identity), a persistent journal path, one live lease per card, webhook
+scheduler enrollment, and a collector-owned shared snapshot; it remains
+owner-gated and unrun.
+
 Required CI runs root `golangci-lint`, validates the active package list in
 `hack/active-packages.txt` (every entry must exist and contain Go files, and a
 new entry is picked up by `hack/verify-active.sh`), the active loopback smoke,
@@ -81,10 +100,12 @@ not deleted until a separate cleanup decision.
 |---|---|---|
 | Policy experiments | fairness ledger, CUSUM and trust gates, topology scoring | Orthogonal policy questions; the ledger has a negative wiring result |
 | Batch scheduling | gang placement, preemption planning, reservations and holds, notifications | A second product built above the active contract |
-| Production control plane | operator console, MCP server, runtime configuration UI, HA etcd, audit backup | Not needed to validate the thesis claim on one node |
-| Device integrations | DRA fixture driver, partition planner, provider profile, device ownership maps | Synthetic device paths do not test the active single-node claim |
-| Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | The legacy adapter/reservation paths remain outside the default single-node claim; the `lease-gate-controller` and observer role implement the opt-in ADR 0027 closed loop and are covered by the required module checks |
-| Release operations | registry images, supply-chain hardening, multi-mode Helm and Kustomize parity | Deployment maturity after the core and evidence are settled |
+| Production control plane | operator console, MCP server, runtime configuration UI, audit backup | Not needed to validate the thesis claim on one node |
+| Device integrations | DRA fixture driver, partition planner, provider profile, device ownership maps, MIG | DRA and MIG device paths do not test the active single-node claim |
+| Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | The legacy adapter and reservation paths remain outside the default single-node claim; the `lease-gate-controller` and observer role implement the opt-in ADR 0027/0028/0029 closed loop and are covered by the required module checks |
+| Multi-node and high availability | multi-node scheduling, HA etcd, leader election, failover | ADR 0029 keeps the deployable loop single-node, single-writer, and non-HA; no multi-node or HA claim |
+| Kustomize closed-loop deployment | `deploy/kustomize` overlays | Legacy admission-only sample, not a closed-loop installation claim; Helm `activeLoop` is the supported installer |
+| Registry publishing and supply-chain certification | registry pushes, publication claims for signing/attestation, security certification | Owner-gated until separately approved and executed; active-loop image build, Helm `activeLoop` packaging/deployment, and packaged kind functional verification are active engineering scope per ADR 0029 |
 
 ## Active documents
 
@@ -93,15 +114,18 @@ Only these files define current claims and status:
 - `README.md` and `README.zh-CN.md`: entry point and shortest path to the claim.
 - `docs/architecture/first-principles.md`: problem and failure model.
 - `docs/architecture/formal-contract.md`: contract, assumptions, and limits.
-- `experiments/README.md`, `experiments/active-loop/README.md`, and
-  `test/e2e/active-loop/README.md`: experiment inventory and functional-wiring
-  boundaries.
+- `experiments/README.md`, `experiments/active-loop/README.md`,
+  `experiments/active-load/README.md`, `experiments/active-faults/README.md`,
+  and `test/e2e/active-loop/README.md`: experiment inventory, loopback load
+  boundary, failure-matrix boundary, and functional-wiring boundaries.
 - `experiments/single-node/README.md` and `RESULTS.md`: preregistered
   single-node protocol, including the native closed-loop deployment phase, and
   the first collect run.
-- `docs/adr/0027-active-single-node-closed-loop.md` and
-  `docs/adr/0028-closed-loop-evidence-and-recovery.md`: opt-in closed-loop
-  architecture, ordered evidence, recovery, and strict-path boundary.
+- `docs/adr/0027-active-single-node-closed-loop.md`,
+  `docs/adr/0028-closed-loop-evidence-and-recovery.md`, and
+  `docs/adr/0029-deployable-active-loop.md`: opt-in closed-loop
+  architecture, ordered evidence, recovery, strict-path boundary, and
+  deployable active-loop packaging and verification scope.
 - `paper/main.tex`: thesis argument and results.
 
 Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages
@@ -113,23 +137,29 @@ claims. One status page replaces the previous parallel status tables.
 Each evidence class has a distinct claim level. This matrix is the canonical
 boundary; the experiment READMEs and paper point here.
 
-| Evidence class | Command and artifacts | What it establishes | Claim grade and limits |
-|---|---|---|---|
-| Deterministic core and bounded model | `bash hack/verify-active.sh`, `go test ./experiments/active-contract-model`, `make demo` | C1-C3 rules, production conformance and refinement witnesses, fuzz/concurrency checks, loopback active path, reference simulation | Contract-level only. The bounded model is a finite abstract check plus refinement tests, not a proof; simulation is not empirical evidence |
-| Deterministic synthetic active loop | `go test ./experiments/active-loop`; CSV and summary pinned beside the runner | Production admission, lease, and journal accounting with a fake clock, synthetic scheduler driver, and synthetic observer/device-release source | Functional wiring and accounting only. Not claim-grade out-of-memory evidence; no wall-clock, scheduler, kubelet, driver, or GPU claim |
-| Kind functional wiring | `bash test/e2e/active-loop/run.sh`; optional `.github/workflows/active-loop-e2e.yml` | Real kube-scheduler, lease-aware extender, lease-gate controller, independent observer, and active admission wiring on one kind node with synthetic telemetry and device-release snapshots | Functional wiring only. No GPU, no real device release, not claim-grade out-of-memory evidence, and not paper input |
-| WSL2 platform-limited | `python3 experiments/single-node/harness.py lease --output-dir <platform-limited path>`; frozen `platform-limited/wsl2-20261229` with external pins | Lease reserve, bind-before-activate, evidence-gated release, and capacity accounting on WSL2; k3s smoke stage status in the frozen archive | `claim_grade=false`, `evidence_scope=platform-limited-wsl2`. Not active evidence, not in `results/` or `manifest_pins`, and no active paper numbers. The 2026-12-29 archive did not keep raw preflight or k3s smoke logs, so those stages are not independently auditable; future WSL/native runs archive sanitized transcripts |
-| Native Linux owner-gated | `bash experiments/single-node/env/run_native_linux.sh` (collect, cluster) and `bash experiments/single-node/env/run_native_closed_loop.sh` (production closed-loop deployment) | Claim-grade measured-gate and evidence-gated lease protocol, and the pre-registered production closed-loop deployment phase, only on a native Linux single-GPU host | Requires fresh `SHA256SUMS` registration and external pin after a completed run. No native Linux run has completed: V1 and touch probes are negative platform results; collect, cluster, and closed-loop phases remain unrun. WSL2 and Windows outputs never qualify |
+| Evidence class | Artifact | Command | Digest | Owner | Claim class | What it establishes | Limits |
+|---|---|---|---|---|---|---|---|
+| Deterministic core and bounded model | `experiments/active-contract-model/data/active-contract-model.csv`; `experiments/active-contract-model/data/summary.txt` | `bash hack/verify-active.sh`; `go test ./experiments/active-contract-model`; `make demo` | `active-contract-model.csv=7524d44bf47a05fe3a4cd381c39f6d6c51fbf21f3198c0004e454222cd4a16f8` | required CI | contract-level | C1-C3 rules, production conformance and refinement witnesses, fuzz/concurrency checks, loopback active path, reference simulation | The bounded model is a finite abstract check plus refinement tests, not a proof; simulation is not empirical evidence |
+| Deterministic synthetic active loop | `experiments/active-loop/active-loop.csv`; `experiments/active-loop/summary.txt` | `go test ./experiments/active-loop`; `go run ./experiments/active-loop` | `active-loop.csv=b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803` | required CI | synthetic-functional | Production admission, lease, and journal accounting with a fake clock, synthetic scheduler driver, and synthetic observer/device-release source | Functional wiring and accounting only. Not claim-grade out-of-memory evidence; no wall-clock, scheduler, kubelet, driver, or GPU claim |
+| Kind functional wiring | `test/e2e/active-loop/run.sh`; `.github/workflows/active-loop-e2e.yml`; required `ci` job `kind active-loop chart` | `bash test/e2e/active-loop/run.sh` | not pinned (runtime scenario manifest retains commit and image digests) | required CI workflow | functional-wiring | Packaged Helm `activeLoop` chart with admission persistent journal, strict extender, lease-gate controller webhook, observer, collector, and shared telemetry fixture on one kind node with synthetic telemetry and device-release snapshots | Functional wiring only. No GPU, no real device release, not claim-grade out-of-memory evidence, and not paper input |
+| Deterministic active failure matrix | `experiments/active-faults/active-faults.csv`; `experiments/active-faults/summary.txt` | `go test ./experiments/active-faults` | `active-faults.csv=65b21c8f2e07be8cae7c748072c8cc7c616b1d0a0b23acd47a9d5aaf19dde77a`; `summary.txt=d784f89f38785d9d8995e3a81d7ea891d4d91ffe9511ad496bda785b72a775ed` | required CI | deterministic-fault | Production active lease and admission fail-closed behavior for read-only journal directory, truncated or corrupt journal tail, busy writer lock, clock rollback, backup/restore, compaction, and restart recovery | Local deterministic fault injection only. No GPU, real crash, power loss, filesystem failure, scheduler, kubelet, or claim-grade claim |
+| Active loopback load and soak | runtime-generated CSV/summary under the output directory (not pinned) | `make load-active`; `make load-active-soak`; `go test ./experiments/active-load` | not pinned (timing and host metadata vary) | required CI smoke and nightly soak | timing-loopback | Concurrent production active admission HTTP traffic over a real file journal with compaction, restart, lease ID bounds, and descriptive latency, throughput, journal, memory, and descriptor metrics | Timing and loopback only. Host-dependent, no absolute latency threshold, no GPU, scheduler, kubelet, driver, or claim-grade claim |
+| Active-loop packaging and deployment | `deploy/helm/gpu-reconcile-scheduler/values.yaml`; `hack/build-images.sh`; `hack/verify-chart.sh`; `.github/workflows/active-loop-e2e.yml` | `bash hack/build-images.sh --list`; `bash hack/verify-chart.sh`; `bash test/e2e/active-loop/run.sh` | not pinned (image digests and the packaged kind manifest are retained with commit and image digests) | required CI | active-engineering | Active-loop image build (`extender`, `lease-controller`, `lease-gate-controller`, `collector`), Helm `activeLoop` packaging, and packaged deployment verification are active engineering scope per ADR 0029 | Packaging and render/CI checks only; the kind run uses synthetic telemetry and device release, is not claim-grade evidence, and registry publishing plus supply-chain certification remain owner-gated |
+| WSL2 platform-limited | `experiments/single-node/platform-limited/wsl2-20261229/SHA256SUMS`; `experiments/single-node/platform-limited/wsl2-20261229/manifest.json` | `python3 experiments/single-node/harness.py lease --output-dir <platform-limited path>`; `bash hack/verify-active-evidence.sh` | `SHA256SUMS=e15577e82323d143552a4ff4ab8550ba3016e2a361f057f5fb9b2580ad0a48c2`; `manifest.json=ff582a27118bc1e859f0686d603b93edc5aa51a216733396e39a21395307eeb5` | owner-gated archive pin | platform-limited (`claim_grade=false`) | Lease reserve, bind-before-activate, evidence-gated release, and capacity accounting on WSL2; k3s smoke stage status in the frozen archive | `evidence_scope=platform-limited-wsl2`. Not active evidence, not in `results/` or `manifest_pins`, and no active paper numbers. The 2026-12-29 archive did not keep raw preflight or k3s smoke logs, so those stages are not independently auditable; future WSL/native runs archive sanitized transcripts |
+| Native Linux owner-gated | none in-tree (unrun; output root is created only by an owner-gated run) | `bash experiments/single-node/env/run_native_linux.sh`; `bash experiments/single-node/env/run_native_closed_loop.sh`; `python3 experiments/single-node/harness.py closed-loop --output-dir <dir>`; `python3 experiments/single-node/render_results.py --closed-loop-handoff <dir>` | none (unrun) | owner-gated | native-linux claim-grade (unrun) | Claim-grade measured-gate and evidence-gated lease protocol, and the pre-registered production closed-loop deployment phase, only on a native Linux single-GPU host | Requires recorded `approved_by`, `approval_reference`, `approval_scope`, separate reviewer handoff, clean tracked and untracked non-ignored source, commit/tree/archive hash, and fresh `SHA256SUMS` registration plus external pin after a completed run. No native Linux run has completed: V1 and touch probes are negative platform results; collect, cluster, and closed-loop phases remain unrun. WSL2 and Windows outputs never qualify |
 
 The bounded active model is a finite abstract check, not a proof; its README
 maps each modeled rule to production functions and to `active_conformance_test.go`
 tests in `pkg/reconcile`, `pkg/lease`, and `pkg/admission`. The model is cited
 only together with those refinement tests and the single-node evidence boundary.
 A systems-venue publication gate requires the claim-grade native Linux
-single-GPU measured-gate and evidence-gated lease run plus real single-node
-closed-loop deployment validation with production components; deterministic
-synthetic, kind functional wiring, and platform-limited results do not satisfy
-that gate and remain owner-gated inputs.
+single-GPU measured-gate and evidence-gated lease run, deployable active-loop
+validation (packaged image build, Helm `activeLoop` install, and kind
+functional verification), plus real single-node closed-loop deployment
+validation with production components. Native claim-grade runs remain
+owner-gated and unrun, and packaged build/Helm/kind functional verification is
+active engineering scope; deterministic synthetic, kind functional wiring, and
+platform-limited results do not satisfy the claim-grade part of that gate.
 
 Single-node result directories are checked by pinned `SHA256SUMS` digests and
 an exact file-set rule; V1 decisions, cells, and summary are recomputed from

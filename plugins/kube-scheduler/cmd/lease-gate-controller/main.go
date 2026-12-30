@@ -3,7 +3,14 @@
 // a pending admission lease, binds the real Pod UID, activates the lease, writes
 // the lease identity annotations to the Pod, and removes the scheduling gate.
 // An optional mutating admission webhook in the same binary injects the gate on
-// Pod CREATE.
+// Pod CREATE and, when -webhook-scheduler-name is set, enrolls matching GPU
+// Pods into the configured closed-loop scheduler while rejecting GPU Pods that
+// explicitly request another scheduler unless an exemption label matches.
+//
+// The command is a single-replica, single-writer controller without leader
+// election or high availability. Strict GPU preemption is rejected by the
+// lease-aware extender; this controller never plans preemption. Metrics and
+// probes describe one process only.
 package main
 
 import (
@@ -13,16 +20,20 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -38,8 +49,13 @@ func main() {
 }
 
 func run(args []string) error {
+	return runWithOutput(args, os.Stdout)
+}
+
+func runWithOutput(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("lease-gate-controller", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	showVersion := fs.Bool("version", false, "print the build version and exit")
 	admissionURL := fs.String("admission-url", "", "admission service base URL (required for controller mode)")
 	tokenEnv := fs.String("admission-token-env", "ADMISSION_TOKEN", "environment variable holding the owner admission bearer token; empty means open mode")
 	admissionCA := fs.String("admission-ca", "", "optional PEM CA bundle for an https admission URL")
@@ -52,13 +68,24 @@ func run(args []string) error {
 	resync := fs.Duration("resync", 30*time.Second, "pod informer resync period")
 	retryBase := fs.Duration("retry-base", defaultRetryBase, "initial retry backoff for failed pod lease steps")
 	retryMax := fs.Duration("retry-max", defaultRetryMax, "maximum retry backoff")
-	unscheduledTimeout := fs.Duration("unscheduled-timeout", 0, "opt-in: delete an unscheduled Pod holding an active lease after this duration since lease activation; 0 disables")
+	unscheduledTimeout := fs.Duration("unscheduled-timeout", 0, "opt-in: delete an unscheduled Pod holding an active or bound-pending lease after this duration since lease activation or pod bind; 0 disables")
 	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
 	webhookListen := fs.String("webhook-listen", "", "optional listen address for the mutating Pod admission webhook; empty disables the webhook server")
 	webhookCert := fs.String("webhook-cert", "", "PEM certificate path for the webhook TLS listener")
 	webhookKey := fs.String("webhook-key", "", "PEM private key path for the webhook TLS listener")
+	webhookSchedulerName := fs.String("webhook-scheduler-name", "", "closed-loop schedulerName to assign to matching GPU Pods at admission; empty keeps the gate-only webhook path")
+	webhookEnforceScheduler := fs.Bool("webhook-enforce-scheduler", true, "when -webhook-scheduler-name is set, deny GPU Pods that explicitly request another scheduler unless an exemption label matches; false passes them through unchanged")
+	webhookExemptionLabel := fs.String("webhook-exemption-label", "", "optional key=value Pod label that exempts a matching GPU Pod from scheduler enforcement and enrollment; requires -webhook-scheduler-name")
+	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics, /healthz, and /readyz; single-replica process metrics only, with no leader election or high availability")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if *showVersion {
+		fmt.Fprintf(stdout, "lease-gate-controller %s\n", version.Version)
+		return nil
 	}
 	controllerEnabled := strings.TrimSpace(*admissionURL) != ""
 	webhookEnabled := strings.TrimSpace(*webhookListen) != ""
@@ -69,6 +96,17 @@ func run(args []string) error {
 		if strings.TrimSpace(*webhookCert) == "" || strings.TrimSpace(*webhookKey) == "" {
 			return errors.New("lease-gate-controller: -webhook-listen requires -webhook-cert and -webhook-key")
 		}
+	}
+	schedulerName := strings.TrimSpace(*webhookSchedulerName)
+	if schedulerName != "" && !webhookEnabled {
+		return errors.New("lease-gate-controller: -webhook-scheduler-name requires -webhook-listen")
+	}
+	exemptionKey, exemptionValue, exemptionSet, err := parseWebhookExemptionLabel(*webhookExemptionLabel)
+	if err != nil {
+		return err
+	}
+	if exemptionSet && schedulerName == "" {
+		return errors.New("lease-gate-controller: -webhook-exemption-label requires -webhook-scheduler-name")
 	}
 	if *unscheduledTimeout < 0 {
 		return errors.New("lease-gate-controller: -unscheduled-timeout must be >= 0")
@@ -110,30 +148,49 @@ func run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	registry := metrics.New()
+	readiness := newReadinessTracker(registry)
 	if controllerEnabled && *once {
 		passCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		controller := newController(kubeClient, directPodSource{client: kubeClient, namespace: *namespace}, leaseClient, *node, *card, *retryBase, *retryMax)
 		controller.namespace = *namespace
 		controller.unscheduledTimeout = *unscheduledTimeout
+		controller.registry = registry
 		return controller.ReconcileOnce(passCtx)
+	}
+	webhookCfg := webhookConfig{
+		SchedulerName:       schedulerName,
+		EnforceScheduler:    *webhookEnforceScheduler,
+		ExemptionLabelKey:   exemptionKey,
+		ExemptionLabelValue: exemptionValue,
+		Registry:            registry,
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	components := 0
+	if strings.TrimSpace(*metricsAddr) != "" {
+		components++
+		addr := strings.TrimSpace(*metricsAddr)
+		go func() {
+			errCh <- serveGateMetrics(runCtx, addr, registry, readiness.isReady)
+		}()
+	}
 	if webhookEnabled {
 		components++
 		listen, certFile, keyFile := *webhookListen, *webhookCert, *webhookKey
 		go func() {
-			errCh <- serveWebhook(runCtx, listen, certFile, keyFile)
+			errCh <- serveWebhookWithConfig(runCtx, listen, certFile, keyFile, webhookCfg)
 		}()
 	}
 	if controllerEnabled {
 		components++
 		go func() {
-			errCh <- runControllerLoop(runCtx, kubeClient, leaseClient, *namespace, *node, *card, *interval, *resync, *retryBase, *retryMax, *unscheduledTimeout)
+			errCh <- runControllerLoop(runCtx, kubeClient, leaseClient, *namespace, *node, *card, *interval, *resync, *retryBase, *retryMax, *unscheduledTimeout, registry, readiness)
 		}()
+	} else if webhookEnabled {
+		readiness.set(true)
 	}
 	if components == 0 {
 		return nil
@@ -150,7 +207,39 @@ func run(args []string) error {
 	}
 }
 
-func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, leaseClient admissionClient, namespace, node, card string, interval, resync, retryBase, retryMax, unscheduledTimeout time.Duration) error {
+type readinessTracker struct {
+	ready    atomic.Bool
+	registry *metrics.Registry
+}
+
+func newReadinessTracker(registry *metrics.Registry) *readinessTracker {
+	tracker := &readinessTracker{registry: registry}
+	tracker.set(false)
+	return tracker
+}
+
+func (t *readinessTracker) set(value bool) {
+	if t == nil {
+		return
+	}
+	t.ready.Store(value)
+	if t.registry != nil {
+		gauge := 0.0
+		if value {
+			gauge = 1
+		}
+		t.registry.Set("lease_gate_controller_ready", nil, gauge)
+	}
+}
+
+func (t *readinessTracker) isReady() bool {
+	if t == nil {
+		return false
+	}
+	return t.ready.Load()
+}
+
+func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, leaseClient admissionClient, namespace, node, card string, interval, resync, retryBase, retryMax, unscheduledTimeout time.Duration, registry *metrics.Registry, readiness *readinessTracker) error {
 	factory := informers.NewSharedInformerFactoryWithOptions(kubeClient, resync, informerOptions(namespace)...)
 	podInformer := factory.Core().V1().Pods().Informer()
 	trigger := make(chan struct{}, 1)
@@ -171,6 +260,8 @@ func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, lea
 	controller := newController(kubeClient, kubePodSource{lister: factory.Core().V1().Pods().Lister(), namespace: namespace}, leaseClient, node, card, retryBase, retryMax)
 	controller.namespace = namespace
 	controller.unscheduledTimeout = unscheduledTimeout
+	controller.registry = registry
+	readiness.set(true)
 	if err := controller.ReconcileOnce(ctx); err != nil {
 		slog.Warn("lease gate reconcile failed", "error", err)
 	}
@@ -197,7 +288,11 @@ func notify(trigger chan<- struct{}) {
 }
 
 func serveWebhook(ctx context.Context, addr, certFile, keyFile string) error {
-	_, errCh, err := startWebhook(ctx, addr, certFile, keyFile)
+	return serveWebhookWithConfig(ctx, addr, certFile, keyFile, webhookConfig{})
+}
+
+func serveWebhookWithConfig(ctx context.Context, addr, certFile, keyFile string, config webhookConfig) error {
+	_, errCh, err := startWebhookWithConfig(ctx, addr, certFile, keyFile, config)
 	if err != nil {
 		return err
 	}
@@ -205,6 +300,10 @@ func serveWebhook(ctx context.Context, addr, certFile, keyFile string) error {
 }
 
 func startWebhook(ctx context.Context, addr, certFile, keyFile string) (net.Addr, <-chan error, error) {
+	return startWebhookWithConfig(ctx, addr, certFile, keyFile, webhookConfig{})
+}
+
+func startWebhookWithConfig(ctx context.Context, addr, certFile, keyFile string, config webhookConfig) (net.Addr, <-chan error, error) {
 	certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
 		return nil, nil, fmt.Errorf("lease-gate-controller: load webhook TLS certificate: %w", err)
@@ -215,18 +314,18 @@ func startWebhook(ctx context.Context, addr, certFile, keyFile string) (net.Addr
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- serveWebhookListener(ctx, listener, certificate)
+		errCh <- serveWebhookListener(ctx, listener, certificate, config)
 	}()
 	return listener.Addr(), errCh, nil
 }
 
-func serveWebhookListener(ctx context.Context, listener net.Listener, certificate tls.Certificate) error {
+func serveWebhookListener(ctx context.Context, listener net.Listener, certificate tls.Certificate, config webhookConfig) error {
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{certificate},
 		MinVersion:   tls.VersionTLS12,
 	}
 	server := &http.Server{
-		Handler:           newWebhookMux(),
+		Handler:           newWebhookMuxWithConfig(config),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -245,6 +344,68 @@ func serveWebhookListener(ctx context.Context, listener net.Listener, certificat
 		return fmt.Errorf("lease-gate-controller: webhook server: %w", err)
 	}
 	return nil
+}
+
+func newGateMetricsMux(registry *metrics.Registry, ready func() bool) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		if registry != nil {
+			_ = registry.WritePrometheus(w)
+		}
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if ready != nil && !ready() {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	return mux
+}
+
+func serveGateMetrics(ctx context.Context, addr string, registry *metrics.Registry, ready func() bool) error {
+	_, errCh, err := startGateMetrics(ctx, addr, registry, ready)
+	if err != nil {
+		return err
+	}
+	return <-errCh
+}
+
+func startGateMetrics(ctx context.Context, addr string, registry *metrics.Registry, ready func() bool) (net.Addr, <-chan error, error) {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lease-gate-controller: listen %s: %w", addr, err)
+	}
+	server := &http.Server{
+		Handler:           newGateMetricsMux(registry, ready),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
+	go func() {
+		err := server.Serve(listener)
+		if errors.Is(err, http.ErrServerClosed) {
+			errCh <- nil
+			return
+		}
+		if err != nil {
+			errCh <- fmt.Errorf("lease-gate-controller: metrics server: %w", err)
+			return
+		}
+		errCh <- nil
+	}()
+	return listener.Addr(), errCh, nil
 }
 
 func buildAdmissionClient(rawURL, token, caFile string, timeout time.Duration) (*admissionclient.Client, error) {

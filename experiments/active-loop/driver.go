@@ -98,20 +98,20 @@ func (source *deterministicCardSource) Cards(nowMillis int64) ([]model.Card, err
 		return nil, fmt.Errorf("card source unavailable")
 	}
 	return []model.Card{{
-		ID:                      cardID,
-		Node:                    nodeID,
-		Form:                    model.FormTimeSlice,
-		SliceCount:              cardSliceCount,
-		UsedSlices:              0,
-		MeasuredUsedSlices:      0,
-		MeasuredSliceKnown:      true,
-		MemoryMiB:               cardMemoryMiB,
-		DeclaredFreeMiB:         cardMemoryMiB,
-		DeclaredKnown:           true,
-		DeclaredSampledAtMillis: nowMillis,
-		MeasuredFreeMiB:         cardMeasuredFreeMiB,
-		MeasuredUsedMiB:         cardMeasuredUsedMiB,
-		MeasuredAtMillis:        nowMillis + offset,
+		ID:                 cardID,
+		Node:               nodeID,
+		Form:               model.FormTimeSlice,
+		SliceCount:         cardSliceCount,
+		UsedSlices:         0,
+		MeasuredUsedSlices: 0,
+		MeasuredSliceKnown: true,
+		MemoryMiB:          cardMemoryMiB,
+		DeclaredFreeMiB:    cardMemoryMiB,
+		DeclaredKnown:      true,
+		DeclaredSource:     model.DeclaredSourceStaticCapacity,
+		MeasuredFreeMiB:    cardMeasuredFreeMiB,
+		MeasuredUsedMiB:    cardMeasuredUsedMiB,
+		MeasuredAtMillis:   nowMillis + offset,
 	}}, nil
 }
 

@@ -1,43 +1,55 @@
-# Kustomize admission deployment
+# Kustomize legacy admission sample
 
-This directory is the kustomize counterpart of the Helm chart's admission
-mode. It runs `gpu-reconcile-scheduler serve` with a single replica, a
-`Recreate` rollout, a ReadWriteOnce journal PVC, a mounted trusted snapshot,
-bearer auth, a bounded fsynced audit log, and 24h terminal-lease compaction.
+This directory is a **legacy, admission-only** Kustomize sample. It is not the
+supported active-loop installer: the Helm chart `activeLoop` profile installs
+the active single-node closed loop (admission, strict lease-aware extender,
+lease-gate controller with mutating webhook, observer, and collector) as
+described in [ADR 0029](../../../docs/adr/0029-deployable-active-loop.md).
+Kustomize renders none of those active-loop components and makes no
+closed-loop installation claim.
 
-It is a deployment skeleton, not a production install: the image tag is a
-placeholder, the repository does not publish registry images, and the service
-is single-writer with no leader election, distributed fencing, HA, or device
-enforcement.
+The admission base is a render sample for the historical single-writer
+`serve` shape: one replica, a `Recreate` rollout, a ReadWriteOnce journal PVC,
+a mounted trusted snapshot, bearer auth, a bounded fsynced audit log, and 24h
+terminal-lease compaction. The image tag is a placeholder and the repository
+does not publish registry images.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `kustomization.yaml` | Base resources for the admission service |
+| `kustomization.yaml` | Base resources for the legacy admission sample |
 | `deployment.yaml` | One-replica `serve` Deployment with Recreate and PVC mount |
 | `service.yaml` | ClusterIP Service on port 8080 |
 | `pvc.yaml` | ReadWriteOnce journal/audit PVC |
-| `../overlay/dev-admission/kustomization.yaml` | Namespace, `dev` image tag, dev label, shared-token Secret mode |
+| `../overlay/dev-admission/kustomization.yaml` | Namespace, `dev` image tag, dev label, legacy shared-token Secret sample |
 | `../overlay/dev-admission-hardened/kustomization.yaml` | Named-caller `-auth-config` Secret and TLS Secret, HTTPS probes, no shared-token env |
 
-The base Deployment expects two external objects in the target namespace:
+The legacy base Deployment expects these external objects in the target
+namespace:
 
-- Secret `gpu-reconcile-scheduler-admission-auth` with key `token` (bearer
-  token for the admission API);
+- Secret `gpu-reconcile-scheduler-admission-auth` with key `token` (the
+  historical shared-token sample);
 - ConfigMap `gpu-reconcile-scheduler-admission-snapshot` with key
   `snapshot.json` (the trusted telemetry snapshot shape produced by
   `gpu-reconcile-scheduler telemetry collect`).
 
+The current active `serve` binary rejects shared-token authentication. The
+shared-token base and `overlay/dev-admission` are retained only as a historical
+render sample and must not be used to claim an active or closed-loop
+deployment. Use the hardened overlay or Helm when deploying `serve` directly.
+
 The hardened overlay expects instead:
 
 - Secret `gpu-reconcile-scheduler-admission-auth-config` with key
-  `callers.json` (the `serve -auth-config` JSON with named callers/tenants);
+  `callers.json` (the `serve -auth-config` JSON with named callers/tenants; the
+  active path requires at least one creator and one `evidence_observer`
+  caller, and may include a `read_only` caller);
 - TLS Secret `gpu-reconcile-scheduler-admission-tls` with keys `tls.crt` and
   `tls.key`;
 - the same snapshot ConfigMap.
 
-## Deploy
+## Deploy (historical render sample)
 
 ```bash
 kubectl create namespace gpu-reconcile-system
@@ -77,21 +89,23 @@ bash hack/verify-kustomize.sh
   `/var/lib/gpu-reconcile/events.jsonl` on the same ReadWriteOnce PVC.
 - Rollouts use `Recreate` and one replica so old and new pods never overlap on
   the journal. Do not scale the Deployment up; a second writer on another host
-  is unsupported (G-26).
+  is unsupported.
 - Kustomize does not add the Helm `resource-policy: keep` annotation. Do not
   delete the PVC casually; snapshot or copy the journal and audit file before
   pruning/replacing it.
-- The base uses the single shared-token Secret mode and listens on HTTP.
-  Use `overlay/dev-admission-hardened` for named callers via `-auth-config` and
-  TLS on port 8080 (probes switch to HTTPS); or terminate TLS in front of the
-  Service. TLS certificates are mounted from the TLS Secret and are not
-  reloaded without a restart.
+- The base and `overlay/dev-admission` render the legacy shared-token mode and
+  listen on HTTP. They are kept for historical render checks only and are not
+  an active-loop installation path. `overlay/dev-admission-hardened` uses
+  named callers via `-auth-config` and TLS on port 8080 (probes switch to
+  HTTPS), or terminate TLS in front of the Service. TLS certificates are
+  mounted from the TLS Secret and are not reloaded without a restart.
 - The snapshot ConfigMap is static. Replace it with a projected volume,
   persistent volume, or sidecar update in environments where telemetry
   changes continuously; the service re-reads the file on every request.
-- Authenticated callers can use named identities through the hardened
-  overlay's `-auth-config`; the base uses the shared token from the Secret.
-  See [RFC 0002](../../../docs/rfcs/0002-admission-service-integration.md)
-  and [CLI](../../../docs/integrations/cli.md).
+- Kustomize has no lease-aware extender, lease-gate controller, webhook,
+  observer, collector, or shared telemetry volume. Use Helm `activeLoop` for
+  the supported closed loop, and see
+  [RFC 0002](../../../docs/rfcs/0002-admission-service-integration.md) and
+  [CLI](../../../docs/integrations/cli.md) for the admission API.
 - No high availability, device enforcement, or production readiness is
   claimed.

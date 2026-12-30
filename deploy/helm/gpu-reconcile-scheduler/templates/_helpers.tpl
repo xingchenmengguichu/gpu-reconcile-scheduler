@@ -28,6 +28,67 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- include "gpu-reconcile-scheduler.fullname" . -}}
 {{- end -}}
 
+{{- define "gpu-reconcile-scheduler.imageReference" -}}
+{{- $registry := trim (toString (.registry | default "")) -}}
+{{- $repository := trim (toString (.repository | default "")) -}}
+{{- $tag := trim (toString (.tag | default "")) -}}
+{{- $digest := trim (toString (.digest | default "")) -}}
+{{- $prefixRegistry := .prefixRegistry | default false -}}
+{{- if eq $repository "" -}}
+{{- fail "image.repository is required" -}}
+{{- end -}}
+{{- $hasDigest := contains "@" $repository -}}
+{{- if and $hasDigest $digest -}}
+{{- fail "image repository already contains a digest; leave image.digest empty" -}}
+{{- end -}}
+{{- if $hasDigest -}}
+{{- if not (regexMatch "^[^@]+@sha256:[0-9a-f]{64}$" $repository) -}}
+{{- fail (printf "image reference %q is malformed; expected repository@sha256:<64 lowercase hex>" $repository) -}}
+{{- end -}}
+{{- end -}}
+{{- $base := $repository -}}
+{{- if and $prefixRegistry $registry -}}
+{{- $first := first (splitList "/" $repository) -}}
+{{- if not (or (contains "." $first) (contains ":" $first) (eq $first "localhost")) -}}
+{{- $base = printf "%s/%s" $registry $repository -}}
+{{- end -}}
+{{- end -}}
+{{- if $hasDigest -}}
+{{- $base -}}
+{{- else if $digest -}}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" $digest) -}}
+{{- fail (printf "image digest %q is malformed; expected sha256:<64 lowercase hex>" $digest) -}}
+{{- end -}}
+{{- printf "%s@%s" $base $digest -}}
+{{- else if $tag -}}
+{{- printf "%s:%s" $base $tag -}}
+{{- else -}}
+{{- fail (printf "image %q needs tag or digest" $repository) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "gpu-reconcile-scheduler.image" -}}
-{{- printf "%s/%s:%s" .Values.registry .Values.image.repository .Values.image.tag -}}
+{{- include "gpu-reconcile-scheduler.imageReference" (dict "registry" .Values.registry "repository" .Values.image.repository "tag" .Values.image.tag "digest" (.Values.image.digest | default "") "prefixRegistry" true) -}}
+{{- end -}}
+
+{{- define "gpu-reconcile-scheduler.activeLoop.requireFileName" -}}
+{{- $value := trim (toString (.value | default "")) -}}
+{{- if or (eq $value "") (eq $value ".") (eq $value "..") (contains "/" $value) (contains "\\" $value) -}}
+{{- fail (printf "%s must be a single file name" .name) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" -}}
+{{- $value := trim (toString (.value | default "")) -}}
+{{- if or (eq $value "") (not (hasPrefix "/" $value)) (ne $value (clean $value)) -}}
+{{- fail (printf "%s must be a clean absolute path" .name) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" -}}
+{{- $value := trim (toString (.value | default "")) -}}
+{{- $pattern := "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$" -}}
+{{- if or (eq $value "") (hasPrefix "-" $value) (not (regexMatch $pattern $value)) (regexMatch "^0+(\\.0+)?(ns|us|ms|s|m|h)$" $value) -}}
+{{- fail (printf "%s must be a positive Go duration" .name) -}}
+{{- end -}}
 {{- end -}}

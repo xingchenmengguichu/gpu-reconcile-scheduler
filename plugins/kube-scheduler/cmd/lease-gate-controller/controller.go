@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	admission "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,6 +102,7 @@ type Controller struct {
 	retryMax           time.Duration
 	unscheduledTimeout time.Duration
 	now                func() time.Time
+	registry           *metrics.Registry
 	mu                 sync.Mutex
 	retries            map[string]*retryState
 }
@@ -123,6 +126,7 @@ func newController(client kubernetes.Interface, pods podSource, leaseAPI admissi
 		retryBase: retryBase,
 		retryMax:  retryMax,
 		now:       time.Now,
+		registry:  metrics.New(),
 		retries:   make(map[string]*retryState),
 	}
 }
@@ -135,10 +139,20 @@ type gatedPod struct {
 // ReconcileOnce processes every eligible gated GPU Pod that is due for an
 // attempt. Pod-level failures are joined and returned after all due Pods have
 // been considered; the scheduling gate stays in place for each failed Pod.
-func (c *Controller) ReconcileOnce(ctx context.Context) error {
+func (c *Controller) ReconcileOnce(ctx context.Context) (err error) {
 	if c == nil || c.client == nil || c.admission == nil || c.pods == nil {
 		return errors.New("lease-gate-controller: kube client, pod source, and admission client are required")
 	}
+	defer func() {
+		if c.registry == nil {
+			return
+		}
+		outcome := "ok"
+		if err != nil {
+			outcome = "error"
+		}
+		c.registry.Add("lease_gate_controller_reconcile_total", metrics.Labels{"outcome": outcome}, 1)
+	}()
 	if strings.TrimSpace(c.card) == "" {
 		return errors.New("lease-gate-controller: -card is required")
 	}
@@ -733,7 +747,10 @@ func (c *Controller) reconcileUnscheduledTimeouts(ctx context.Context, pods []*c
 					continue
 				}
 			} else {
-				if lease.State != model.LeaseActive || lease.PodUID != uid || lease.PodID != podIdentity(pod) {
+				if lease.PodUID != uid || lease.PodID != podIdentity(pod) {
+					continue
+				}
+				if lease.State != model.LeaseActive && lease.State != model.LeasePending {
 					continue
 				}
 			}
@@ -744,13 +761,13 @@ func (c *Controller) reconcileUnscheduledTimeouts(ctx context.Context, pods []*c
 			}
 			found = &leases[i]
 		}
-		if found == nil || found.State != model.LeaseActive {
+		if found == nil || (found.State != model.LeaseActive && found.State != model.LeasePending) {
 			continue
 		}
 		expectation := expectLeaseForPod(pod, request, node, card)
 		expectation.LeaseID = found.ID
 		expectation.RequirePodUID = true
-		expectation.AllowedStates = []model.LeaseState{model.LeaseActive}
+		expectation.AllowedStates = []model.LeaseState{model.LeaseActive, model.LeasePending}
 		if err := verifyLeaseSnapshot(leaseSnapshotFromLease(*found), expectation); err != nil {
 			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: %w", pod.Namespace, pod.Name, err))
 			continue
@@ -778,6 +795,19 @@ func (c *Controller) reconcileUnscheduledTimeouts(ctx context.Context, pods []*c
 			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout delete: %w", pod.Namespace, pod.Name, err))
 			continue
 		}
+		if c.registry != nil {
+			c.registry.Add("lease_gate_controller_unscheduled_timeout_total", metrics.Labels{
+				"lease_state": string(found.State),
+			}, 1)
+		}
+		slog.Warn("unscheduled pod reaped after lease timeout",
+			"namespace", pod.Namespace,
+			"pod", pod.Name,
+			"pod_uid", uid,
+			"lease", found.ID,
+			"lease_state", string(found.State),
+			"reason", "unscheduled_timeout",
+		)
 		c.clearRetry(uid)
 	}
 	return errorsOut

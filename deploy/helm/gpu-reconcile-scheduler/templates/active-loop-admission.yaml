@@ -1,0 +1,608 @@
+{{- if .Values.activeLoop.enabled }}
+{{- $active := .Values.activeLoop }}
+{{- $activeName := include "gpu-reconcile-scheduler.fullname" . }}
+{{- $credentials := $active.credentials | default dict }}
+{{- $telemetry := $active.telemetry | default dict }}
+{{- $admission := $active.admission | default dict }}
+{{- $persistence := $admission.persistence | default dict }}
+{{- $extender := $active.extender | default dict }}
+{{- $gate := $active.leaseGateController | default dict }}
+{{- $webhook := $gate.webhook | default dict }}
+{{- $webhookTLS := $webhook.tls | default dict }}
+{{- $observer := $active.observer | default dict }}
+{{- $collector := $active.collector | default dict }}
+{{- $watchedNamespace := trim (toString ($active.namespace | default "")) }}
+{{- if eq $watchedNamespace "" }}{{- $watchedNamespace = .Release.Namespace }}{{- end }}
+
+{{- if .Values.auth.existingSecret }}
+{{- fail "activeLoop rejects auth.existingSecret shared-token authentication; configure named callers in activeLoop.credentials.existingSecret" }}
+{{- end }}
+{{- if .Values.admission.allowUnauthenticated }}
+{{- fail "activeLoop requires named callers; admission.allowUnauthenticated is rejected" }}
+{{- end }}
+{{- if .Values.admission.etcd.enabled }}
+{{- fail "activeLoop requires a persistent local journal; admission.etcd.enabled is rejected" }}
+{{- end }}
+{{- if .Values.admission.enabled }}
+{{- fail "activeLoop replaces admission.enabled; set only activeLoop.enabled" }}
+{{- end }}
+{{- if .Values.admin.enabled }}
+{{- fail "admin.enabled is only supported in the legacy extender mode; activeLoop uses the shared telemetry volume" }}
+{{- end }}
+{{- if .Values.leaseController.enabled }}
+{{- fail "activeLoop renders the observer role itself; set leaseController.enabled=false and configure activeLoop.observer" }}
+{{- end }}
+{{- if .Values.collector.enabled }}
+{{- fail "activeLoop renders its own collector; set collector.enabled=false and configure activeLoop.collector" }}
+{{- end }}
+{{- if .Values.reservationController.enabled }}
+{{- fail "reservationController.enabled is not supported in activeLoop" }}
+{{- end }}
+{{- if .Values.placementController.enabled }}
+{{- fail "placementController.enabled is not supported in activeLoop" }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+{{- fail "networkPolicy.enabled is not supported in activeLoop; apply a policy selecting the activeLoop components separately" }}
+{{- end }}
+{{- if .Values.tls.enabled }}
+{{- fail "top-level tls.enabled is not supported in activeLoop; webhook TLS is configured under activeLoop.leaseGateController.webhook.tls" }}
+{{- end }}
+{{- if .Values.admission.authConfigSecret }}
+{{- fail "admission.authConfigSecret is not used by activeLoop; configure named callers in activeLoop.credentials.existingSecret" }}
+{{- end }}
+
+{{- $node := trim (toString ($active.node | default "")) }}
+{{- if eq $node "" }}
+{{- fail "activeLoop.node is required for the single-node active loop" }}
+{{- end }}
+{{- $card := trim (toString ($active.card | default "")) }}
+{{- if eq $card "" }}
+{{- fail "activeLoop.card is required for the single-node active loop" }}
+{{- end }}
+{{- $schedulerName := trim (toString ($active.schedulerName | default "")) }}
+{{- if eq $schedulerName "" }}
+{{- fail "activeLoop.schedulerName is required for the active loop" }}
+{{- end }}
+
+{{- $credentialsSecret := trim (toString ($credentials.existingSecret | default "")) }}
+{{- if eq $credentialsSecret "" }}
+{{- fail "activeLoop.credentials.existingSecret is required (named callers and separate owner/observer/reader token keys)" }}
+{{- end }}
+{{- $callersKey := trim (toString ($credentials.callersKey | default "callers.json")) }}
+{{- $ownerTokenKey := trim (toString ($credentials.ownerTokenKey | default "owner-token")) }}
+{{- $observerTokenKey := trim (toString ($credentials.observerTokenKey | default "observer-token")) }}
+{{- $readerTokenKey := trim (toString ($credentials.readerTokenKey | default "reader-token")) }}
+{{- range $name, $value := dict
+  "activeLoop.credentials.callersKey" $callersKey
+  "activeLoop.credentials.ownerTokenKey" $ownerTokenKey
+  "activeLoop.credentials.observerTokenKey" $observerTokenKey
+  "activeLoop.credentials.readerTokenKey" $readerTokenKey }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireFileName" (dict "name" $name "value" $value) }}
+{{- end }}
+{{- if ne (len (uniq (list $callersKey $ownerTokenKey $observerTokenKey $readerTokenKey))) 4 }}
+{{- fail "activeLoop credentials keys must be distinct for callers, owner, observer, and reader" }}
+{{- end }}
+{{- $callersMountPath := trim (toString ($credentials.callersMountPath | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.credentials.callersMountPath" "value" $callersMountPath) }}
+
+{{- $telemetryMountPath := trim (toString ($telemetry.mountPath | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.telemetry.mountPath" "value" $telemetryMountPath) }}
+{{- $snapshotFile := trim (toString ($telemetry.snapshotFile | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireFileName" (dict "name" "activeLoop.telemetry.snapshotFile" "value" $snapshotFile) }}
+{{- $snapshotPath := printf "%s/%s" $telemetryMountPath $snapshotFile }}
+{{- $telemetryHostPath := trim (toString ($telemetry.hostPath | default "")) }}
+{{- $telemetryClaim := trim (toString ($telemetry.existingClaim | default "")) }}
+{{- if and $telemetryHostPath $telemetryClaim }}
+{{- fail "activeLoop.telemetry.hostPath and activeLoop.telemetry.existingClaim are mutually exclusive" }}
+{{- end }}
+{{- if and (eq $telemetryHostPath "") (eq $telemetryClaim "") }}
+{{- fail "activeLoop telemetry input requires activeLoop.telemetry.hostPath or activeLoop.telemetry.existingClaim" }}
+{{- end }}
+{{- if $telemetryHostPath }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.telemetry.hostPath" "value" $telemetryHostPath) }}
+{{- end }}
+{{- $declaredSource := trim (toString ($telemetry.declaredSource | default "")) }}
+{{- if not (has $declaredSource (list "static-capacity" "allocator")) }}
+{{- fail "activeLoop.telemetry.declaredSource must be static-capacity or allocator" }}
+{{- end }}
+{{- $telemetryMaxAge := trim (toString ($telemetry.maxAge | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.telemetry.maxAge" "value" $telemetryMaxAge) }}
+{{- $evidenceMaxAge := trim (toString ($telemetry.evidenceMaxAge | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.telemetry.evidenceMaxAge" "value" $evidenceMaxAge) }}
+{{- $declaredMaxAgeRaw := $telemetry.declaredMaxAgeMillis }}
+{{- if or (kindIs "string" $declaredMaxAgeRaw) (kindIs "bool" $declaredMaxAgeRaw) }}
+{{- fail "activeLoop.telemetry.declaredMaxAgeMillis must be an integer" }}
+{{- end }}
+{{- $declaredMaxAgeMillis := int64 $declaredMaxAgeRaw }}
+{{- if lt $declaredMaxAgeMillis 1 }}
+{{- fail "activeLoop.telemetry.declaredMaxAgeMillis must be positive for the active loop" }}
+{{- end }}
+
+{{- $extenderMaxAge := trim (toString ($extender.maxAge | default "")) }}
+{{- if eq $extenderMaxAge "" }}{{- $extenderMaxAge = $telemetryMaxAge }}{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.extender.maxAge" "value" $extenderMaxAge) }}
+{{- $extenderDeclaredRaw := $extender.declaredMaxAgeMillis }}
+{{- if or (kindIs "string" $extenderDeclaredRaw) (kindIs "bool" $extenderDeclaredRaw) }}
+{{- fail "activeLoop.extender.declaredMaxAgeMillis must be an integer" }}
+{{- end }}
+{{- $extenderDeclaredMaxAgeMillis := int64 $extenderDeclaredRaw }}
+{{- if lt $extenderDeclaredMaxAgeMillis 0 }}
+{{- fail "activeLoop.extender.declaredMaxAgeMillis must be >= 0" }}
+{{- end }}
+{{- if eq $extenderDeclaredMaxAgeMillis 0 }}{{- $extenderDeclaredMaxAgeMillis = $declaredMaxAgeMillis }}{{- end }}
+{{- $extenderMarginRaw := $extender.marginMiB }}
+{{- if or (kindIs "string" $extenderMarginRaw) (kindIs "bool" $extenderMarginRaw) }}
+{{- fail "activeLoop.extender.marginMiB must be an integer" }}
+{{- end }}
+{{- $extenderMargin := int64 $extenderMarginRaw }}
+{{- if lt $extenderMargin 0 }}
+{{- fail "activeLoop.extender.marginMiB must be >= 0" }}
+{{- end }}
+{{- $extenderFormPolicy := trim (toString ($extender.formPolicy | default "")) }}
+{{- if and $extenderFormPolicy (not (has $extenderFormPolicy (list "legacy" "strict"))) }}
+{{- fail "activeLoop.extender.formPolicy must be legacy or strict" }}
+{{- end }}
+{{- $extenderRequireSliceAccounting := $extender.requireSliceAccounting | default false }}
+
+{{- $admissionMarginRaw := $admission.marginMiB }}
+{{- if or (kindIs "string" $admissionMarginRaw) (kindIs "bool" $admissionMarginRaw) }}
+{{- fail "activeLoop.admission.marginMiB must be an integer" }}
+{{- end }}
+{{- $admissionMargin := int64 $admissionMarginRaw }}
+{{- if lt $admissionMargin 0 }}
+{{- fail "activeLoop.admission.marginMiB must be >= 0" }}
+{{- end }}
+{{- $admissionFormPolicy := trim (toString ($admission.formPolicy | default "")) }}
+{{- if and $admissionFormPolicy (not (has $admissionFormPolicy (list "legacy" "strict"))) }}
+{{- fail "activeLoop.admission.formPolicy must be legacy or strict" }}
+{{- end }}
+{{- $admissionRequireSliceAccounting := $admission.requireSliceAccounting | default false }}
+{{- $maxLiveRaw := $admission.maxLiveLeasesPerCard }}
+{{- if or (kindIs "string" $maxLiveRaw) (kindIs "bool" $maxLiveRaw) }}
+{{- fail "activeLoop.admission.maxLiveLeasesPerCard must be an integer" }}
+{{- end }}
+{{- $maxLiveLeasesPerCard := int64 $maxLiveRaw }}
+{{- if ne $maxLiveLeasesPerCard 1 }}
+{{- fail "activeLoop requires activeLoop.admission.maxLiveLeasesPerCard=1" }}
+{{- end }}
+{{- $admissionIdleAfter := trim (toString ($admission.idleAfter | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.admission.idleAfter" "value" $admissionIdleAfter) }}
+{{- $admissionRetention := trim (toString ($admission.retention | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.admission.retention" "value" $admissionRetention) }}
+{{- $admissionInterval := trim (toString ($admission.interval | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.admission.interval" "value" $admissionInterval) }}
+{{- $admissionOperationTimeout := trim (toString ($admission.operationTimeout | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.admission.operationTimeout" "value" $admissionOperationTimeout) }}
+
+{{- $persistenceMountPath := trim (toString ($persistence.mountPath | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.admission.persistence.mountPath" "value" $persistenceMountPath) }}
+{{- $journalPath := trim (toString ($persistence.journalPath | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.admission.persistence.journalPath" "value" $journalPath) }}
+{{- if not (hasPrefix (printf "%s/" $persistenceMountPath) $journalPath) }}
+{{- fail "activeLoop.admission.persistence.journalPath must be under activeLoop.admission.persistence.mountPath" }}
+{{- end }}
+{{- $auditLog := trim (toString ($persistence.auditLog | default "")) }}
+{{- if $auditLog }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.admission.persistence.auditLog" "value" $auditLog) }}
+{{- if not (hasPrefix (printf "%s/" $persistenceMountPath) $auditLog) }}
+{{- fail "activeLoop.admission.persistence.auditLog must be under activeLoop.admission.persistence.mountPath" }}
+{{- end }}
+{{- if eq $auditLog $journalPath }}
+{{- fail "activeLoop.admission.persistence.auditLog must not equal journalPath" }}
+{{- end }}
+{{- if eq $auditLog (printf "%s.lock" $journalPath) }}
+{{- fail "activeLoop.admission.persistence.auditLog collides with the journal writer lock" }}
+{{- end }}
+{{- if eq $auditLog (printf "%s.restore-in-progress" $journalPath) }}
+{{- fail "activeLoop.admission.persistence.auditLog collides with the journal restore marker" }}
+{{- end }}
+{{- end }}
+{{- $persistenceClaim := trim (toString ($persistence.existingClaim | default "")) }}
+{{- $persistenceSize := trim (toString ($persistence.size | default "")) }}
+{{- if and (eq $persistenceClaim "") (eq $persistenceSize "") }}
+{{- fail "persistent storage is required: set activeLoop.admission.persistence.existingClaim or activeLoop.admission.persistence.size" }}
+{{- end }}
+{{- $auditMaxBytesRaw := $persistence.auditMaxBytes }}
+{{- if or (kindIs "string" $auditMaxBytesRaw) (kindIs "bool" $auditMaxBytesRaw) }}
+{{- fail "activeLoop.admission.persistence.auditMaxBytes must be an integer" }}
+{{- end }}
+{{- $auditMaxBytes := int64 $auditMaxBytesRaw }}
+{{- if lt $auditMaxBytes 0 }}
+{{- fail "activeLoop.admission.persistence.auditMaxBytes must be >= 0" }}
+{{- end }}
+{{- $auditBackupsRaw := $persistence.auditBackups }}
+{{- if or (kindIs "string" $auditBackupsRaw) (kindIs "bool" $auditBackupsRaw) }}
+{{- fail "activeLoop.admission.persistence.auditBackups must be an integer" }}
+{{- end }}
+{{- $auditBackups := int64 $auditBackupsRaw }}
+{{- if lt $auditBackups 0 }}
+{{- fail "activeLoop.admission.persistence.auditBackups must be >= 0" }}
+{{- end }}
+{{- if and (gt $auditMaxBytes 0) (lt $auditBackups 1) }}
+{{- fail "activeLoop.admission.persistence.auditBackups must be >= 1 when auditMaxBytes is positive" }}
+{{- end }}
+{{- if and $persistence.auditCompress (or (eq $auditLog "") (le $auditMaxBytes 0)) }}
+{{- fail "activeLoop.admission.persistence.auditCompress requires auditLog and auditMaxBytes > 0" }}
+{{- end }}
+{{- if or (eq $callersMountPath $persistenceMountPath) (hasPrefix (printf "%s/" $persistenceMountPath) $callersMountPath) (hasPrefix (printf "%s/" $callersMountPath) $persistenceMountPath) }}
+{{- fail "activeLoop.credentials.callersMountPath must not collide with activeLoop.admission.persistence.mountPath" }}
+{{- end }}
+{{- if or (eq $callersMountPath $telemetryMountPath) (hasPrefix (printf "%s/" $telemetryMountPath) $callersMountPath) (hasPrefix (printf "%s/" $callersMountPath) $telemetryMountPath) }}
+{{- fail "activeLoop.credentials.callersMountPath must not collide with activeLoop.telemetry.mountPath" }}
+{{- end }}
+{{- if or (eq $persistenceMountPath $telemetryMountPath) (hasPrefix (printf "%s/" $persistenceMountPath) $telemetryMountPath) (hasPrefix (printf "%s/" $telemetryMountPath) $persistenceMountPath) }}
+{{- fail "activeLoop.admission.persistence.mountPath must not collide with activeLoop.telemetry.mountPath" }}
+{{- end }}
+
+{{- $webhookPortRaw := $webhook.port }}
+{{- if or (kindIs "string" $webhookPortRaw) (kindIs "bool" $webhookPortRaw) }}
+{{- fail "activeLoop.leaseGateController.webhook.port must be an integer" }}
+{{- end }}
+{{- $webhookPort := int $webhookPortRaw }}
+{{- if or (lt $webhookPort 1) (gt $webhookPort 65535) }}
+{{- fail "activeLoop.leaseGateController.webhook.port must be between 1 and 65535" }}
+{{- end }}
+{{- $webhookPath := trim (toString ($webhook.path | default "")) }}
+{{- if or (eq $webhookPath "") (not (hasPrefix "/" $webhookPath)) }}
+{{- fail "activeLoop.leaseGateController.webhook.path must be an absolute HTTP path" }}
+{{- end }}
+{{- $webhookFailurePolicy := trim (toString ($webhook.failurePolicy | default "")) }}
+{{- if ne $webhookFailurePolicy "Fail" }}
+{{- fail "activeLoop requires activeLoop.leaseGateController.webhook.failurePolicy=Fail" }}
+{{- end }}
+{{- $webhookTimeoutRaw := $webhook.timeoutSeconds }}
+{{- if or (kindIs "string" $webhookTimeoutRaw) (kindIs "bool" $webhookTimeoutRaw) }}
+{{- fail "activeLoop.leaseGateController.webhook.timeoutSeconds must be an integer" }}
+{{- end }}
+{{- $webhookTimeoutSeconds := int $webhookTimeoutRaw }}
+{{- if or (lt $webhookTimeoutSeconds 1) (gt $webhookTimeoutSeconds 30) }}
+{{- fail "activeLoop.leaseGateController.webhook.timeoutSeconds must be between 1 and 30" }}
+{{- end }}
+{{- $webhookCABundle := trim (toString ($webhook.caBundle | default "")) }}
+{{- if eq $webhookCABundle "" }}
+{{- fail "activeLoop.leaseGateController.webhook.caBundle is required so the API server trusts the webhook TLS certificate" }}
+{{- end }}
+{{- if not (regexMatch "^[A-Za-z0-9+/]+={0,2}$" $webhookCABundle) }}
+{{- fail "activeLoop.leaseGateController.webhook.caBundle must be a single-line base64 CA bundle" }}
+{{- end }}
+{{- $webhookTLSSecret := trim (toString ($webhookTLS.existingSecret | default "")) }}
+{{- if eq $webhookTLSSecret "" }}
+{{- fail "activeLoop.leaseGateController.webhook.tls.existingSecret is required (keys tls.crt and tls.key for the webhook Service DNS names)" }}
+{{- end }}
+{{- $webhookCertKey := trim (toString ($webhookTLS.certKey | default "tls.crt")) }}
+{{- $webhookKeyKey := trim (toString ($webhookTLS.keyKey | default "tls.key")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireFileName" (dict "name" "activeLoop.leaseGateController.webhook.tls.certKey" "value" $webhookCertKey) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireFileName" (dict "name" "activeLoop.leaseGateController.webhook.tls.keyKey" "value" $webhookKeyKey) }}
+{{- if eq $webhookCertKey $webhookKeyKey }}
+{{- fail "activeLoop.leaseGateController.webhook.tls certKey and keyKey must be distinct files" }}
+{{- end }}
+{{- $webhookMountPath := trim (toString ($webhookTLS.mountPath | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.leaseGateController.webhook.tls.mountPath" "value" $webhookMountPath) }}
+{{- if not ($webhook.enforceSchedulerName | default false) }}
+{{- fail "activeLoop requires activeLoop.leaseGateController.webhook.enforceSchedulerName=true" }}
+{{- end }}
+{{- $exemptNamespaces := $webhook.exemptNamespaces | default list }}
+{{- if not (kindIs "slice" $exemptNamespaces) }}
+{{- fail "activeLoop.leaseGateController.webhook.exemptNamespaces must be a list" }}
+{{- end }}
+{{- range $namespace := $exemptNamespaces }}
+{{- $cleanNamespace := trim (toString $namespace) }}
+{{- if or (eq $cleanNamespace "") (contains "," $cleanNamespace) }}
+{{- fail "activeLoop.leaseGateController.webhook.exemptNamespaces entries must be non-empty namespace names without commas" }}
+{{- end }}
+{{- end }}
+
+{{- $unscheduledTimeout := trim (toString ($gate.unscheduledTimeout | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.leaseGateController.unscheduledTimeout" "value" $unscheduledTimeout) }}
+{{- $gateInterval := trim (toString ($gate.interval | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.leaseGateController.interval" "value" $gateInterval) }}
+{{- $gateResync := trim (toString ($gate.resync | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.leaseGateController.resync" "value" $gateResync) }}
+{{- $gateRetryBase := trim (toString ($gate.retryBase | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.leaseGateController.retryBase" "value" $gateRetryBase) }}
+{{- $gateRetryMax := trim (toString ($gate.retryMax | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.leaseGateController.retryMax" "value" $gateRetryMax) }}
+
+{{- $observerSnapshot := trim (toString ($observer.deviceReleaseSnapshot | default "")) }}
+{{- if eq $observerSnapshot "" }}{{- $observerSnapshot = $snapshotPath }}{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.observer.deviceReleaseSnapshot" "value" $observerSnapshot) }}
+{{- $deviceReleaseMaxAge := trim (toString ($observer.deviceReleaseMaxAge | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.observer.deviceReleaseMaxAge" "value" $deviceReleaseMaxAge) }}
+{{- $observerInterval := trim (toString ($observer.interval | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.observer.interval" "value" $observerInterval) }}
+{{- $observerResync := trim (toString ($observer.resync | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.observer.resync" "value" $observerResync) }}
+{{- $observerMissingGrace := trim (toString ($observer.missingGrace | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.observer.missingGrace" "value" $observerMissingGrace) }}
+{{- $baselineUsedMiBRaw := $observer.deviceReleaseBaselineUsedMiB }}
+{{- if or (kindIs "string" $baselineUsedMiBRaw) (kindIs "bool" $baselineUsedMiBRaw) }}
+{{- fail "activeLoop.observer.deviceReleaseBaselineUsedMiB must be an integer" }}
+{{- end }}
+{{- $baselineUsedMiB := int64 $baselineUsedMiBRaw }}
+{{- if lt $baselineUsedMiB 0 }}
+{{- fail "activeLoop.observer.deviceReleaseBaselineUsedMiB must be >= 0" }}
+{{- end }}
+{{- $baselineUsedSlicesRaw := $observer.deviceReleaseBaselineUsedSlices }}
+{{- if or (kindIs "string" $baselineUsedSlicesRaw) (kindIs "bool" $baselineUsedSlicesRaw) }}
+{{- fail "activeLoop.observer.deviceReleaseBaselineUsedSlices must be an integer" }}
+{{- end }}
+{{- $baselineUsedSlices := int64 $baselineUsedSlicesRaw }}
+{{- if lt $baselineUsedSlices 0 }}
+{{- fail "activeLoop.observer.deviceReleaseBaselineUsedSlices must be >= 0" }}
+{{- end }}
+
+{{- $collectorSource := trim (toString ($collector.source | default "")) }}
+{{- if not (has $collectorSource (list "nvidia-smi" "dcgm")) }}
+{{- fail "activeLoop.collector.source must be nvidia-smi or dcgm" }}
+{{- end }}
+{{- $collectorInterval := trim (toString ($collector.interval | default "")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.collector.interval" "value" $collectorInterval) }}
+{{- $collectorForm := trim (toString ($collector.form | default "")) }}
+{{- if not (has $collectorForm (list "timeslice" "vgpu" "whole")) }}
+{{- fail "activeLoop.collector.form must be timeslice, vgpu, or whole" }}
+{{- end }}
+{{- $sliceCountRaw := $collector.sliceCount }}
+{{- if or (kindIs "string" $sliceCountRaw) (kindIs "bool" $sliceCountRaw) }}
+{{- fail "activeLoop.collector.sliceCount must be an integer" }}
+{{- end }}
+{{- $collectorSliceCount := int $sliceCountRaw }}
+{{- if lt $collectorSliceCount 1 }}
+{{- fail "activeLoop.collector.sliceCount must be > 0" }}
+{{- end }}
+{{- $collectorDeclaredFile := trim (toString ($collector.declaredFile | default "")) }}
+{{- if eq $collectorDeclaredFile "" }}
+{{- $collectorDeclaredFile = trim (toString (.Values.collector.declaredFile | default "")) }}
+{{- end }}
+{{- if $collectorDeclaredFile }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.collector.declaredFile" "value" $collectorDeclaredFile) }}
+{{- end }}
+{{- if and (eq $declaredSource "allocator") (eq $collectorDeclaredFile "") }}
+{{- fail "activeLoop.telemetry.declaredSource=allocator requires activeLoop.collector.declaredFile" }}
+{{- end }}
+{{- $dcgmURL := trim (toString ($collector.dcgmURL | default "")) }}
+{{- $dcgmTokenEnv := trim (toString ($collector.dcgmTokenEnv | default "DCGM_HTTP_TOKEN")) }}
+{{- $dcgmTokenSecret := trim (toString ($collector.dcgmTokenExistingSecret | default "")) }}
+{{- $dcgmTokenKey := trim (toString ($collector.dcgmTokenKey | default "token")) }}
+{{- $dcgmCA := trim (toString ($collector.dcgmCA | default "")) }}
+{{- $dcgmTimeout := trim (toString ($collector.dcgmTimeout | default "")) }}
+{{- if eq $collectorSource "dcgm" }}
+{{- if or (eq $dcgmURL "") (not (regexMatch "^https?://" $dcgmURL)) }}
+{{- fail "activeLoop.collector.source=dcgm requires activeLoop.collector.dcgmURL using http or https" }}
+{{- end }}
+{{- if eq $dcgmTokenEnv "" }}
+{{- fail "activeLoop.collector.dcgmTokenEnv must not be empty for dcgm" }}
+{{- end }}
+{{- if $dcgmTokenSecret }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireFileName" (dict "name" "activeLoop.collector.dcgmTokenKey" "value" $dcgmTokenKey) }}
+{{- end }}
+{{- if $dcgmCA }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.collector.dcgmCA" "value" $dcgmCA) }}
+{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.collector.dcgmTimeout" "value" $dcgmTimeout) }}
+{{- end }}
+
+{{- $rootImage := include "gpu-reconcile-scheduler.image" . }}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $rootImage) }}
+{{- fail "activeLoop requires a digest-pinned image reference for admission/extender (set image.digest or use repository@sha256:...)" }}
+{{- end }}
+{{- $leaseControllerImageConfig := .Values.leaseController.image | default dict }}
+{{- if eq (trim (toString ($leaseControllerImageConfig.repository | default ""))) "" }}
+{{- fail "activeLoop requires leaseController.image.repository with a digest-pinned reference for the observer" }}
+{{- end }}
+{{- $observerImage := include "gpu-reconcile-scheduler.imageReference" (dict "registry" .Values.registry "repository" $leaseControllerImageConfig.repository "tag" ($leaseControllerImageConfig.tag | default "") "digest" ($leaseControllerImageConfig.digest | default "") "prefixRegistry" true) }}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $observerImage) }}
+{{- fail "activeLoop requires a digest-pinned leaseController.image reference for the observer" }}
+{{- end }}
+{{- $gateImageConfig := .Values.leaseGateController.image | default dict }}
+{{- if eq (trim (toString ($gateImageConfig.repository | default ""))) "" }}
+{{- fail "activeLoop requires leaseGateController.image.repository with a digest-pinned reference" }}
+{{- end }}
+{{- $gateImage := include "gpu-reconcile-scheduler.imageReference" (dict "registry" .Values.registry "repository" $gateImageConfig.repository "tag" ($gateImageConfig.tag | default "") "digest" ($gateImageConfig.digest | default "") "prefixRegistry" true) }}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $gateImage) }}
+{{- fail "activeLoop requires a digest-pinned leaseGateController.image reference" }}
+{{- end }}
+{{- $collectorImageConfig := .Values.collector.image | default dict }}
+{{- if eq (trim (toString ($collectorImageConfig.repository | default ""))) "" }}
+{{- fail "activeLoop requires collector.image.repository with a digest-pinned reference" }}
+{{- end }}
+{{- $collectorImage := include "gpu-reconcile-scheduler.imageReference" (dict "registry" "" "repository" $collectorImageConfig.repository "tag" ($collectorImageConfig.tag | default "") "digest" ($collectorImageConfig.digest | default "") "prefixRegistry" false) }}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $collectorImage) }}
+{{- fail "activeLoop requires a digest-pinned collector.image reference" }}
+{{- end }}
+
+{{- $admissionService := printf "%s-admission" $activeName }}
+{{- $admissionClaim := $persistenceClaim | default $admissionService }}
+{{- if not $persistenceClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $admissionService }}
+  {{- if $persistence.keepOnUninstall }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admission
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with $persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $persistenceSize }}
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $admissionService }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admission
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $admissionService }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admission
+spec:
+  replicas: 1
+  # Single-writer journal ownership: stop before start and never overlap pods.
+  # The active loop is single-node and has no leader election or HA.
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: admission
+  template:
+    metadata:
+      labels:
+        {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: admission
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: {{ $admissionService }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: admission
+          image: {{ $rootImage }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]
+          args:
+            - -addr=:8080
+            - -journal={{ $journalPath }}
+            - -telemetry-snapshot={{ $snapshotPath }}
+            - -margin-mib={{ $admissionMargin }}
+            - -max-age={{ $telemetryMaxAge }}
+            - -declared-max-age-millis={{ $declaredMaxAgeMillis }}
+            - -require-freshness=true
+            - -require-fresh-activation=true
+            - -require-terminal-evidence=true
+            - -evidence-max-age={{ $evidenceMaxAge }}
+            - -max-live-leases-per-card={{ $maxLiveLeasesPerCard }}
+            - -auth-config={{ $callersMountPath }}/{{ $callersKey }}
+            {{- if $admissionFormPolicy }}
+            - -form-policy={{ $admissionFormPolicy }}
+            {{- end }}
+            {{- if $admissionRequireSliceAccounting }}
+            - -require-slice-accounting=true
+            {{- end }}
+            - -idle-after={{ $admissionIdleAfter }}
+            - -retention={{ $admissionRetention }}
+            - -interval={{ $admissionInterval }}
+            - -operation-timeout={{ $admissionOperationTimeout }}
+            {{- if $auditLog }}
+            - -audit-log={{ $auditLog }}
+            {{- if gt $auditMaxBytes 0 }}
+            - -audit-max-bytes={{ $auditMaxBytes }}
+            - -audit-backups={{ $auditBackups }}
+            {{- if $persistence.auditCompress }}
+            - -audit-compress=true
+            {{- end }}
+            {{- end }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: admission-auth-config
+              mountPath: {{ $callersMountPath }}
+              readOnly: true
+            - name: admission-data
+              mountPath: {{ $persistenceMountPath }}
+            - name: telemetry
+              mountPath: {{ $telemetryMountPath }}
+              readOnly: true
+      volumes:
+        - name: admission-auth-config
+          secret:
+            secretName: {{ $credentialsSecret }}
+            items:
+              - key: {{ $callersKey }}
+                path: {{ $callersKey }}
+        - name: admission-data
+          persistentVolumeClaim:
+            claimName: {{ $admissionClaim }}
+        - name: telemetry
+          {{- if $telemetryClaim }}
+          persistentVolumeClaim:
+            claimName: {{ $telemetryClaim }}
+          {{- else }}
+          hostPath:
+            path: {{ $telemetryHostPath }}
+            type: DirectoryOrCreate
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $admissionService }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admission
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: admission
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $admissionService }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admission
+spec:
+  # No HA or leader election: block voluntary eviction instead of claiming
+  # availability by running a second writer.
+  maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: admission
+{{- end }}

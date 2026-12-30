@@ -2,8 +2,9 @@ name: release
 
 # Owner-gated release pipeline. Releases are currently paused: do not bump
 # VERSION, create a tag, publish a release, or push images without the owner's
-# explicit approval. Images are built and archived only; there is no registry
-# login, no docker push, and no packages write permission.
+# explicit approval. Images are built, archived, and signed only; there is no
+# registry login, no registry push, and no packages write permission. Registry
+# publishing is a separate owner-gated workflow (publish-images.yml).
 #
 # Jobs are split so permissions stay minimal: build has contents: read only,
 # sign has id-token: write for keyless cosign OIDC, and upload has
@@ -107,6 +108,11 @@ jobs:
             plugins/kube-scheduler/go.mod
             plugins/dra-driver/go.mod
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
@@ -117,15 +123,8 @@ jobs:
           version: "~> v2"
           args: check --config .github/goreleaser.yaml
 
-      - name: Build binaries with GoReleaser
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean --skip=publish --config .github/goreleaser.yaml
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GORELEASER_CURRENT_TAG: ${{ env.RELEASE_TAG }}
+      - name: Build release binaries (root CLI and lease controllers)
+        run: bash hack/build-binaries.sh
 
       - name: Package Helm chart
         run: |
@@ -153,7 +152,9 @@ jobs:
         run: bash hack/verify-release-sboms.sh
 
       - name: Generate checksums and release manifest
-        run: bash hack/verify-release-assets.sh --write-manifest
+        run: |
+          bash hack/verify-image-digests.sh
+          bash hack/verify-release-assets.sh --write-manifest
 
       - name: Verify release assets
         run: bash hack/verify-release-assets.sh
@@ -190,6 +191,11 @@ jobs:
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
 
       - name: Sign image archives and checksums (keyless, no registry push)
         run: |
@@ -280,6 +286,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/gpu-reconcile-scheduler-*.tgz
+            dist/image-digests.tsv
             dist/checksums.txt
             dist/checksums.txt.sigstore.json
             dist/release-manifest.txt

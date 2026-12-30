@@ -36,6 +36,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	slices := fs.Int("slice-count", 4, "slice count per card")
 	sampledAt := fs.Int64("sampled-at", 0, "sample timestamp in Unix milliseconds; defaults to the current time captured before reading input")
 	declaredFile := fs.String("declared-file", "", "optional allocator view: declared_free_mib and used_slices per card")
+	declaredSource := fs.String("declared-source", "", "explicit declared-channel source: static-capacity or allocator; empty preserves declared-file or legacy source")
 	dcgmURL := fs.String("dcgm-url", "", "optional Prometheus/DCGM exposition URL; replaces -input and requires -node")
 	dcgmTokenEnv := fs.String("dcgm-token-env", "DCGM_HTTP_TOKEN", "environment variable holding the optional DCGM HTTP bearer token")
 	dcgmCA := fs.String("dcgm-ca", "", "optional PEM CA bundle for an https -dcgm-url")
@@ -164,6 +165,12 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		if err := telemetry.ApplyDeclared(&snapshot, view); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	if *declaredSource != "" {
+		if err := telemetry.ApplyDeclaredSource(&snapshot, *declaredSource); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

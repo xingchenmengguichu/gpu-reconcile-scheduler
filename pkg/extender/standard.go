@@ -518,6 +518,7 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.strictPreemptUnsupported(pod) {
+		h.recordPreemptionRejection("standard_preempt")
 		writeJSON(w, ExtenderPreemptionResult{
 			NodeNameToMetaVictims: map[string]*MetaVictims{},
 			Reason:                ReasonLeasePreemptUnsupported,
@@ -855,7 +856,7 @@ func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
 			return true
 		}
 	}
-	if gate.DeclaredMaxAgeMillis > 0 {
+	if gate.DeclaredMaxAgeMillis > 0 && card.DeclaredSource != model.DeclaredSourceStaticCapacity {
 		if gate.NowMillis <= 0 || card.DeclaredSampledAtMillis <= 0 ||
 			card.DeclaredSampledAtMillis > gate.NowMillis ||
 			card.DeclaredSampledAtMillis < gate.NowMillis-gate.DeclaredMaxAgeMillis {

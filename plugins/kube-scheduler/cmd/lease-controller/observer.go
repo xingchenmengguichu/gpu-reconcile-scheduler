@@ -57,6 +57,16 @@ func observerPodNamespace(podID string) string {
 	return namespace
 }
 
+func observerPodIdentityParts(podID string) (namespace, name string, ok bool) {
+	namespace, name, found := strings.Cut(strings.TrimSpace(podID), "/")
+	namespace = strings.TrimSpace(namespace)
+	name = strings.TrimSpace(name)
+	if !found || namespace == "" || name == "" || strings.Contains(name, "/") {
+		return "", "", false
+	}
+	return namespace, name, true
+}
+
 // observerAnnotationsConsistent treats Pod lease annotations as consistency
 // assertions. A completely absent annotation set is allowed and reports
 // present=false; a partial or mismatching set reports present=true, ok=false.
@@ -91,40 +101,65 @@ func observerAnnotationsConsistent(pod leaseagent.PodObservation, live model.Lea
 // Pod-gone. Pod annotations are consistency assertions, never the source of
 // lease identity.
 type observerReconciler struct {
-	mu         sync.Mutex
-	closed     map[string]struct{}
-	podGoneAt  map[string]int64
-	knownPodID map[string]string
-	client     evidenceClient
-	liveLeases liveLeaseReader
-	releases   deviceReleaseProbe
-	agent      *leaseagent.Agent
-	registry   *metrics.Registry
-	namespace  string
+	mu            sync.Mutex
+	closed        map[string]struct{}
+	podGoneAt     map[string]int64
+	knownPodID    map[string]string
+	cardConflicts map[string]bool
+	cardClearedAt map[string]int64
+	client        evidenceClient
+	liveLeases    liveLeaseReader
+	releases      deviceReleaseProbe
+	agent         *leaseagent.Agent
+	registry      *metrics.Registry
+	namespace     string
+	// podLookup confirms candidate Pod absence with a direct API GET when the
+	// informer/list snapshot has no observation for the lease-bound Pod UID.
+	// Nil keeps the snapshot-only behavior for callers without a client.
+	podLookup podGetter
 }
 
 func newObserverReconciler(client evidenceClient, liveLeases liveLeaseReader, releases deviceReleaseProbe, agent *leaseagent.Agent, registry *metrics.Registry) *observerReconciler {
 	return &observerReconciler{
-		closed:     make(map[string]struct{}),
-		podGoneAt:  make(map[string]int64),
-		knownPodID: make(map[string]string),
-		client:     client,
-		liveLeases: liveLeases,
-		releases:   releases,
-		agent:      agent,
-		registry:   registry,
+		closed:        make(map[string]struct{}),
+		podGoneAt:     make(map[string]int64),
+		knownPodID:    make(map[string]string),
+		cardConflicts: make(map[string]bool),
+		cardClearedAt: make(map[string]int64),
+		client:        client,
+		liveLeases:    liveLeases,
+		releases:      releases,
+		agent:         agent,
+		registry:      registry,
 	}
 }
 
-// observerPassReleaseSource binds one loaded snapshot and the Pod-gone times
-// recorded in the same pass. It refuses a sample observed before Pod-gone.
+// observerReasonCompetingLiveLease is the evidence-block reason reported when
+// more than one live lease occupies the same card. The card-wide baseline
+// cannot attribute release to one lease while another occupancy exists.
+const observerReasonCompetingLiveLease = "competing_live_lease"
+
+// observerPassReleaseSource binds one loaded snapshot, the Pod-gone times
+// recorded in the same pass, and the live-lease card occupancy of that pass.
+// It refuses a release observation for a card with a competing live lease, for
+// a lease whose Pod UID is not confirmed gone, and for a sample observed before
+// Pod-gone.
 type observerPassReleaseSource struct {
-	snapshot  deviceReleaseSnapshot
-	podGoneAt map[string]int64
-	nowMillis int64
+	snapshot        deviceReleaseSnapshot
+	podGoneAt       map[string]int64
+	liveCardCounts  map[string]int
+	cardClearedAt   map[string]int64
+	blockedLeaseIDs map[string]string
+	nowMillis       int64
 }
 
 func (s observerPassReleaseSource) ObserveDeviceRelease(record model.Lease) (leaseagent.DeviceReleaseObservation, error) {
+	if record.PodUID == "" || s.blockedLeaseIDs[record.ID] != "" {
+		return leaseagent.DeviceReleaseObservation{}, nil
+	}
+	if s.liveCardCounts[record.Placement.CardID] > 1 {
+		return leaseagent.DeviceReleaseObservation{}, nil
+	}
 	goneAt, ok := s.podGoneAt[record.ID]
 	if !ok || goneAt <= 0 || goneAt > s.nowMillis {
 		return leaseagent.DeviceReleaseObservation{}, nil
@@ -135,6 +170,9 @@ func (s observerPassReleaseSource) ObserveDeviceRelease(record model.Lease) (lea
 	}
 	sample, err := s.snapshot.sampleFor(record.Placement.CardID, record.Placement.Node)
 	if err != nil || !sample.Released {
+		return leaseagent.DeviceReleaseObservation{}, nil
+	}
+	if clearedAt := s.cardClearedAt[record.Placement.CardID]; clearedAt > 0 && sample.ObservedAtMillis < clearedAt {
 		return leaseagent.DeviceReleaseObservation{}, nil
 	}
 	if sample.ObservedAtMillis < goneAt || sample.ObservedAtMillis > s.nowMillis {
@@ -184,6 +222,12 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 	}
 	if r.knownPodID == nil {
 		r.knownPodID = make(map[string]string)
+	}
+	if r.cardConflicts == nil {
+		r.cardConflicts = make(map[string]bool)
+	}
+	if r.cardClearedAt == nil {
+		r.cardClearedAt = make(map[string]int64)
 	}
 
 	live, err := r.liveLeases.LiveLeases(ctx, "")
@@ -243,6 +287,44 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 		}
 		leaseClaimants[leaseID][uid] = struct{}{}
 	}
+	podsByName := make(map[string][]leaseagent.PodObservation, len(podsByUID))
+	for _, pod := range podsByUID {
+		if identity := observerPodIdentity(pod); identity != "" {
+			podsByName[identity] = append(podsByName[identity], pod)
+		}
+	}
+	liveCardCounts := make(map[string]int, len(liveByID))
+	for _, item := range liveByID {
+		if item.State != model.LeasePending && item.State != model.LeaseActive {
+			continue
+		}
+		if strings.TrimSpace(item.Placement.CardID) == "" {
+			continue
+		}
+		liveCardCounts[item.Placement.CardID]++
+	}
+	for cardID, count := range liveCardCounts {
+		if count > 1 {
+			r.cardConflicts[cardID] = true
+			delete(r.cardClearedAt, cardID)
+			continue
+		}
+		if r.cardConflicts[cardID] {
+			r.cardConflicts[cardID] = false
+			r.cardClearedAt[cardID] = nowMillis
+		}
+	}
+	for cardID := range r.cardConflicts {
+		if liveCardCounts[cardID] == 0 {
+			delete(r.cardConflicts, cardID)
+		}
+	}
+	for cardID := range r.cardClearedAt {
+		if liveCardCounts[cardID] == 0 {
+			delete(r.cardClearedAt, cardID)
+		}
+	}
+	blockedLeaseIDs := make(map[string]string)
 
 	leaseIDs := make([]string, 0, len(liveByID))
 	for leaseID := range liveByID {
@@ -274,9 +356,15 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 		}
 
 		pod, present := podsByUID[liveLease.PodUID]
-		effectivePodID := strings.TrimSpace(liveLease.PodID)
+		leasePodID := strings.TrimSpace(liveLease.PodID)
+		knownPodID := strings.TrimSpace(r.knownPodID[leaseID])
+		if leasePodID != "" && knownPodID != "" && leasePodID != knownPodID {
+			r.recordBlocked("observe", "identity_mismatch")
+			continue
+		}
+		effectivePodID := leasePodID
 		if effectivePodID == "" {
-			effectivePodID = r.knownPodID[leaseID]
+			effectivePodID = knownPodID
 		}
 		if present {
 			observedPodID := observerPodIdentity(pod)
@@ -295,6 +383,43 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 		}
 		if effectivePodID != "" {
 			r.knownPodID[leaseID] = effectivePodID
+		}
+
+		if !present && r.podLookup != nil {
+			namespace, name, ok := observerPodIdentityParts(effectivePodID)
+			if !ok {
+				r.recordBlocked("observe", "identity_mismatch")
+				continue
+			}
+			fetched, found, lookupErr := lookupObserverPod(ctx, r.podLookup, namespace, name)
+			if lookupErr != nil {
+				count(r.registry, "lease_controller_errors_total", metrics.Labels{"operation": "pod_lookup"})
+				slog.Warn("observer pod lookup failed", "lease", leaseID, "pod", effectivePodID, "error", lookupErr)
+				r.recordBlocked("observe", "pod_lookup_error")
+				continue
+			}
+			if found {
+				fetchedObs := observePod(fetched)
+				if fetchedObs.UID == liveLease.PodUID {
+					// The API still has the bound Pod even though the snapshot
+					// did not; a stale informer cache must not prove Pod-gone.
+					observedPodID := observerPodIdentity(fetchedObs)
+					if effectivePodID != "" && observedPodID != effectivePodID {
+						r.recordBlocked("observe", "identity_mismatch")
+						continue
+					}
+					if annPresent, annOK := observerAnnotationsConsistent(fetchedObs, liveLease); annPresent && !annOK {
+						r.recordBlocked("observe", "annotation_conflict")
+						continue
+					}
+					pod = fetchedObs
+					present = true
+				} else if strings.TrimSpace(fetchedObs.LeaseID) == liveLease.ID {
+					// A replacement Pod with the same name claims this lease.
+					r.recordBlocked("observe", "annotation_conflict")
+					continue
+				}
+			}
 		}
 
 		leaseGone := true
@@ -330,6 +455,31 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 				}
 			}
 		}
+		if blockedReason == "" && liveCardCounts[liveLease.Placement.CardID] > 1 {
+			r.recordBlocked("observe", observerReasonCompetingLiveLease)
+			blockedLeaseIDs[leaseID] = observerReasonCompetingLiveLease
+		}
+		if blockedReason == "" && effectivePodID != "" {
+			for _, candidate := range podsByName[effectivePodID] {
+				if candidate.UID == liveLease.PodUID {
+					continue
+				}
+				if observerPodTerminal(candidate) || candidate.Deleting {
+					continue
+				}
+				// A same-name Pod that is not scheduled on the lease's node
+				// cannot occupy the leased card. Treating an unscheduled
+				// replacement as occupancy would block terminalization while
+				// the replacement waits for the card to be released.
+				if strings.TrimSpace(candidate.NodeName) == "" ||
+					strings.TrimSpace(candidate.NodeName) != strings.TrimSpace(liveLease.Placement.Node) {
+					continue
+				}
+				r.recordBlocked("observe", "pod_replaced")
+				blockedLeaseIDs[leaseID] = "pod_replaced"
+				break
+			}
+		}
 		if blockedReason != "" {
 			r.recordBlocked("observe", blockedReason)
 			continue
@@ -363,7 +513,15 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 	for leaseID, goneAt := range r.podGoneAt {
 		podGoneAt[leaseID] = goneAt
 	}
-	passSource := observerPassReleaseSource{snapshot: snapshot, podGoneAt: podGoneAt, nowMillis: nowMillis}
+	cardClearedAt := make(map[string]int64, len(r.cardClearedAt))
+	for cardID, clearedAt := range r.cardClearedAt {
+		cardClearedAt[cardID] = clearedAt
+	}
+	passSource := observerPassReleaseSource{
+		snapshot: snapshot, podGoneAt: podGoneAt,
+		liveCardCounts: liveCardCounts, cardClearedAt: cardClearedAt,
+		blockedLeaseIDs: blockedLeaseIDs, nowMillis: nowMillis,
+	}
 	r.agent.SetDeviceReleaseSource(passSource)
 
 	actions := r.agent.Plan(nowMillis, planLeases, observations)

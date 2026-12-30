@@ -2,6 +2,18 @@
 // leases. The owner role heartbeats live leases and cleans up legacy pending
 // leases; the observer role submits complete terminal release evidence using
 // the dedicated evidence_observer credential.
+//
+// Each role is a single-replica, single-writer process without leader election
+// or high availability. Strict GPU preemption is not implemented by the closed
+// loop: the lease-aware extender rejects it fail-closed. Metrics describe one
+// process only.
+//
+// Observer release evidence is card-baseline scoped. A card with more than one
+// live lease is ambiguous for a card-wide baseline and fails closed: the
+// observer requires the lease's bound Pod UID confirmed gone, no competing live
+// lease on the card, and a fresh release sample ordered after that confirmation.
+// The active loop sets admission max-live-leases-per-card to one; per-allocation
+// device release remains a separate device or allocator probe boundary.
 package main
 
 import (
@@ -11,6 +23,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -19,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/leaseagent"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -37,8 +51,13 @@ func main() {
 }
 
 func run(args []string) error {
+	return runWithOutput(args, os.Stdout)
+}
+
+func runWithOutput(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("lease-controller", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	showVersion := fs.Bool("version", false, "print the build version and exit")
 	role := fs.String("role", "owner", "controller role: owner (status, heartbeat, legacy pending cleanup) or observer (complete terminal evidence only)")
 	admissionURL := fs.String("admission-url", "", "admission service base URL (required)")
 	tokenEnv := fs.String("admission-token-env", "", "environment variable holding the admission bearer token; default ADMISSION_TOKEN for owner and ADMISSION_OBSERVER_TOKEN for observer; empty after default means open mode")
@@ -64,7 +83,14 @@ func run(args []string) error {
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics and /healthz")
 	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if *showVersion {
+		fmt.Fprintf(stdout, "lease-controller %s\n", version.Version)
+		return nil
 	}
 	if *role != "owner" && *role != "observer" {
 		return fmt.Errorf("lease-controller: unsupported -role %q (supported: owner, observer)", *role)
@@ -162,6 +188,7 @@ func run(args []string) error {
 	if *role == "observer" {
 		observer := newObserverReconciler(leaseClient, liveReader, releaseProbe, agent, registry)
 		observer.namespace = *namespace
+		observer.podLookup = kubePodGetter{client: kubeClient}
 		reconcile = func(ctx context.Context, source podSource, nowMillis int64) error {
 			return reconcileObserverSource(ctx, source, observer, nowMillis, registry)
 		}

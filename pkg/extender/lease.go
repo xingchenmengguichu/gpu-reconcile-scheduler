@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -45,6 +46,9 @@ func validateLeaseOptions(opts Options) error {
 		}
 		if strings.TrimSpace(opts.LeaseAdmissionToken) == "" {
 			return fmt.Errorf("extender: RequireLease requires a lease admission token")
+		}
+		if opts.DeclaredMaxAgeMillis <= 0 {
+			return fmt.Errorf("extender: RequireLease requires DeclaredMaxAgeMillis > 0")
 		}
 	}
 	return nil
@@ -141,12 +145,24 @@ func hasMatchingLiveLease(leases []model.Lease, podUID string) bool {
 
 // strictDeclaredReason enforces declared-channel provenance in strict lease
 // mode. Legacy gate-only snapshots remain compatible because the check is off
-// unless RequireLease is enabled.
+// unless RequireLease is enabled. Strict mode requires an explicit source,
+// rejects the legacy measured fallback and malformed allocator metadata, and
+// requires a fresh allocator sample when the source is allocator. Static
+// capacity declarations are fixed values and carry no allocator timestamp.
 func (h *Handler) strictDeclaredReason(card model.Card) string {
 	if !h.requireLease {
 		return ""
 	}
-	if !card.DeclaredKnown || card.DeclaredSampledAtMillis <= 0 {
+	if card.DeclaredSource == "" || !model.KnownDeclaredSource(card.DeclaredSource) {
+		return ReasonDeclaredUnavailable
+	}
+	if !card.DeclaredKnown {
+		return ReasonDeclaredUnavailable
+	}
+	if err := model.ValidateCardDeclared(card); err != nil {
+		return ReasonDeclaredUnavailable
+	}
+	if card.DeclaredSource == model.DeclaredSourceAllocator && h.gate.DeclaredMaxAgeMillis <= 0 {
 		return ReasonDeclaredUnavailable
 	}
 	return ""
@@ -160,6 +176,19 @@ func (h *Handler) strictPreemptUnsupported(pod model.Pod) bool {
 		return false
 	}
 	return pod.Slices > 0 || pod.MemoryMiB > 0
+}
+
+// recordPreemptionRejection exposes strict GPU preemption policy rejections.
+// The response stays fail-closed; the counter carries the request path and the
+// stable reason code.
+func (h *Handler) recordPreemptionRejection(method string) {
+	if h == nil || h.registry == nil {
+		return
+	}
+	h.registry.Add("extender_preemption_rejections_total", metrics.Labels{
+		"method": method,
+		"reason": ReasonLeasePreemptUnsupported,
+	}, 1)
 }
 
 // effectiveLeaseCatalog overlays other live leases on each card snapshot with

@@ -139,7 +139,7 @@ func TestExtenderRejectsInvalidLeaseFlags(t *testing.T) {
 
 	t.Setenv("ADMISSION_LEASE_TOKEN", "lease-token")
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"extender", "-require-lease", "-lease-admission-url", "not-a-url"}, &stdout, &stderr); code != 1 {
+	if code := Run([]string{"extender", "-require-lease", "-lease-admission-url", "not-a-url", "-declared-max-age-millis=1000"}, &stdout, &stderr); code != 1 {
 		t.Fatalf("invalid lease admission URL code = %d, stderr = %s, want 1", code, stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "lease admission client") {

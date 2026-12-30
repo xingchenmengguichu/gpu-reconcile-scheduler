@@ -6,13 +6,15 @@
 #                                 [--write-manifest] [--verify-signatures]
 #
 # Expected assets:
-#   - 6 GoReleaser binary archives (linux/darwin/windows x amd64/arm64)
+#   - 6 binary archives (linux/darwin/windows x amd64/arm64), each containing
+#     gpu-reconcile-scheduler, lease-controller, and lease-gate-controller
 #   - Helm chart archive dist/gpu-reconcile-scheduler-<version>.tgz
 #   - for each image from `hack/build-images.sh --list`:
 #       dist/images/<name>-<version>.oci.tar
 #       dist/images/<name>-<version>-amd64.oci.tar
 #       dist/sbom/<name>-<version>-amd64.spdx.json
 #   - dist/sbom/source.spdx.json
+#   - dist/image-digests.tsv with one digest/reference row per matrix image
 #
 # --write-manifest validates the assets, then rewrites dist/release-manifest.txt
 # and the complete dist/checksums.txt (replacing GoReleaser's partial checksums)
@@ -92,7 +94,8 @@ for name in "${image_names[@]}"; do
   assets+=("$multi" "$single" "sbom/${name}-${version}-amd64.spdx.json")
   image_archives+=("$multi" "$single")
 done
-assets+=("sbom/source.spdx.json")
+assets+=("sbom/source.spdx.json" "image-digests.tsv")
+binary_archives=()
 for os in linux darwin windows; do
   for arch in amd64 arm64; do
     if [[ "$os" == "windows" ]]; then
@@ -100,7 +103,9 @@ for os in linux darwin windows; do
     else
       ext="tar.gz"
     fi
-    assets+=("gpu-reconcile-scheduler_${version}_${os}_${arch}.${ext}")
+    archive="gpu-reconcile-scheduler_${version}_${os}_${arch}.${ext}"
+    assets+=("$archive")
+    binary_archives+=("$archive")
   done
 done
 assets+=("gpu-reconcile-scheduler-${version}.tgz")
@@ -111,6 +116,50 @@ for rel in "${sorted_assets[@]}"; do
     fail "missing or empty release asset: $dist_dir/$rel"
   fi
 done
+
+bash hack/verify-image-digests.sh --file "$dist_dir/image-digests.tsv" >/dev/null ||
+  fail "image digest verification failed for $dist_dir/image-digests.tsv"
+
+python_bin="${PYTHON:-}"
+if [[ -z "$python_bin" ]]; then
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys' >/dev/null 2>&1; then
+      python_bin="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$python_bin" ]]; then
+  fail "working python is required to inspect binary archives"
+fi
+if ! "$python_bin" -c 'import sys' >/dev/null 2>&1; then
+  fail "working python is required to inspect binary archives"
+fi
+if ! "$python_bin" - "$dist_dir" "${binary_archives[@]}" <<'PY'
+import pathlib
+import sys
+import tarfile
+import zipfile
+
+dist = pathlib.Path(sys.argv[1])
+expected_unix = {"gpu-reconcile-scheduler", "lease-controller", "lease-gate-controller"}
+for rel in sys.argv[2:]:
+    path = dist / rel
+    if rel.endswith(".zip"):
+        with zipfile.ZipFile(path) as bundle:
+            names = {pathlib.PurePosixPath(name).name for name in bundle.namelist() if not name.endswith("/")}
+        expected = {name + ".exe" for name in expected_unix}
+    else:
+        with tarfile.open(path, "r:gz") as bundle:
+            names = {pathlib.PurePosixPath(member.name).name for member in bundle.getmembers() if member.isfile()}
+        expected = expected_unix
+    missing = sorted(expected - names)
+    if missing:
+        raise SystemExit(f"binary archive {rel} is missing {', '.join(missing)}")
+PY
+then
+  fail "binary archive content verification failed"
+fi
 
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT

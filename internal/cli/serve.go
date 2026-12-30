@@ -33,6 +33,7 @@ func runServe(args []string, stderr io.Writer) int {
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; must be > 0 on the active path")
 	evidenceMaxAge := fs.Duration("evidence-max-age", 30*time.Second, "maximum age of device-release evidence at a terminal transition; must be > 0 on the active path")
 	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
+	maxLiveLeasesPerCard := fs.Int("max-live-leases-per-card", 0, "maximum pending or active leases per card; zero keeps legacy unlimited behavior")
 	requireFreshness := fs.Bool("require-freshness", true, "freshness is required on the active path; retained for compatibility")
 	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "retired: not accepted on the active path")
 	requireFreshActivation := fs.Bool("require-fresh-activation", false, "fresh activation is always enabled on the active path; retained for compatibility")
@@ -120,6 +121,10 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if *declaredMaxAgeMillis < 0 {
 		fmt.Fprintln(stderr, "serve: -declared-max-age-millis must be >= 0")
+		return 2
+	}
+	if *maxLiveLeasesPerCard < 0 {
+		fmt.Fprintln(stderr, "serve: -max-live-leases-per-card must be >= 0")
 		return 2
 	}
 	if *maxAge <= 0 {
@@ -304,6 +309,7 @@ func runServe(args []string, stderr io.Writer) int {
 		RequireActivationWindow: *requireActivationWindow,
 		RequireTerminalEvidence: *requireTerminalEvidence,
 		EvidenceMaxAgeMillis:    evidenceMaxAge.Milliseconds(),
+		MaxLiveLeasesPerCard:    *maxLiveLeasesPerCard,
 		Ownership:               ownership,
 		Token:                   *authToken,
 		Callers:                 callers,

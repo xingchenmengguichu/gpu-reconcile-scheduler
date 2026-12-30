@@ -25,11 +25,19 @@ type Card struct {
 	// milliseconds. Zero or absent is the legacy state and is never synthesized
 	// from MeasuredAtMillis.
 	DeclaredSampledAtMillis int64 `json:"declared_sampled_at_millis,omitempty"`
-	MeasuredFreeMiB         int64 `json:"measured_free_mib"`
-	MeasuredUsedMiB         int64 `json:"measured_used_mib"`
-	SensitiveUsedMiB        int64 `json:"sensitive_used_mib,omitempty"`
-	MeasuredAtMillis        int64 `json:"measured_at_millis"`
-	Stale                   bool  `json:"stale"`
+	// DeclaredSource identifies the declared channel provenance: "static-capacity"
+	// for an explicit fixed declaration or "allocator" for sampled allocator
+	// state. Empty keeps legacy callers compatible. AllocatorID, AllocatorEpoch,
+	// and AllocatorSequence are required for the allocator source.
+	DeclaredSource    string `json:"declared_source,omitempty"`
+	AllocatorID       string `json:"allocator_id,omitempty"`
+	AllocatorEpoch    int64  `json:"allocator_epoch,omitempty"`
+	AllocatorSequence int64  `json:"allocator_sequence,omitempty"`
+	MeasuredFreeMiB   int64  `json:"measured_free_mib"`
+	MeasuredUsedMiB   int64  `json:"measured_used_mib"`
+	SensitiveUsedMiB  int64  `json:"sensitive_used_mib,omitempty"`
+	MeasuredAtMillis  int64  `json:"measured_at_millis"`
+	Stale             bool   `json:"stale"`
 }
 
 // Pod is the wire representation of a scheduling request.

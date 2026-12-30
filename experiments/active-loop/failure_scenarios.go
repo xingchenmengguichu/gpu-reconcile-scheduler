@@ -107,19 +107,19 @@ func writeSingleCardSnapshot(nowMillis int64) (string, string, error) {
 	snapshot := map[string]any{
 		"sampled_at_millis": nowMillis,
 		"cards": []map[string]any{{
-			"id":                         cardID,
-			"node":                       nodeID,
-			"form":                       "timeslice",
-			"slice_count":                cardSliceCount,
-			"used_slices":                0,
-			"measured_used_slices":       0,
-			"measured_slice_known":       true,
-			"memory_mib":                 cardMemoryMiB,
-			"free_mib":                   cardMeasuredFreeMiB,
-			"used_mib":                   cardMeasuredUsedMiB,
-			"declared_free_mib":          cardMemoryMiB,
-			"declared_sampled_at_millis": nowMillis,
-			"sampled_at_millis":          nowMillis,
+			"id":                   cardID,
+			"node":                 nodeID,
+			"form":                 "timeslice",
+			"slice_count":          cardSliceCount,
+			"used_slices":          0,
+			"measured_used_slices": 0,
+			"measured_slice_known": true,
+			"memory_mib":           cardMemoryMiB,
+			"free_mib":             cardMeasuredFreeMiB,
+			"used_mib":             cardMeasuredUsedMiB,
+			"declared_free_mib":    cardMemoryMiB,
+			"declared_source":      "static-capacity",
+			"sampled_at_millis":    nowMillis,
 		}},
 	}
 	data, err := json.Marshal(snapshot)
@@ -146,14 +146,15 @@ func tryStartExtender(snapshotPath, admissionURL, admissionToken string, now fun
 	errorChannel := make(chan error, 1)
 	go func() {
 		errorChannel <- extender.RunActive(extender.Options{
-			Addr:                address,
-			MarginMiB:           0,
-			MaxAge:              time.Duration(telemetryMaxAgeMillis) * time.Millisecond,
-			TelemetrySnapshot:   snapshotPath,
-			LeaseAdmissionURL:   admissionURL,
-			LeaseAdmissionToken: admissionToken,
-			RequireLease:        true,
-			Now:                 now,
+			Addr:                 address,
+			MarginMiB:            0,
+			MaxAge:               time.Duration(telemetryMaxAgeMillis) * time.Millisecond,
+			DeclaredMaxAgeMillis: telemetryMaxAgeMillis,
+			TelemetrySnapshot:    snapshotPath,
+			LeaseAdmissionURL:    admissionURL,
+			LeaseAdmissionToken:  admissionToken,
+			RequireLease:         true,
+			Now:                  now,
 		})
 	}()
 	client := &http.Client{Timeout: 250 * time.Millisecond}

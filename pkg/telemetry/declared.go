@@ -35,6 +35,16 @@ type DeclaredCard struct {
 	// milliseconds. Nil leaves the existing timestamp unchanged; zero clears
 	// it to unspecified; a negative value is rejected.
 	DeclaredSampledAtMillis *int64 `json:"declared_sampled_at_millis,omitempty"`
+	// DeclaredSource is the explicit provenance of the declared channel:
+	// "static-capacity" or "allocator". Empty leaves existing source metadata
+	// unchanged for legacy callers.
+	DeclaredSource string `json:"declared_source,omitempty"`
+	// AllocatorID, AllocatorEpoch, and AllocatorSequence identify the allocator
+	// sample for the allocator source. Empty or zero leaves the existing value
+	// unchanged.
+	AllocatorID       string `json:"allocator_id,omitempty"`
+	AllocatorEpoch    int64  `json:"allocator_epoch,omitempty"`
+	AllocatorSequence int64  `json:"allocator_sequence,omitempty"`
 }
 
 // LoadDeclared reads the optional declared view. Unknown fields and an empty
@@ -95,6 +105,66 @@ func validateDeclaredEntry(id string, entry DeclaredCard) error {
 	}
 	if entry.DeclaredSampledAtMillis != nil && *entry.DeclaredSampledAtMillis < 0 {
 		return fmt.Errorf("telemetry: declared view card %q declared sample timestamp %d must be >= 0", id, *entry.DeclaredSampledAtMillis)
+	}
+	if err := validateDeclaredEntrySource(id, entry); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateSnapshotDeclaredSource enforces the explicit declared source contract
+// on a snapshot card. Empty DeclaredSource keeps the legacy compatibility path;
+// any explicit source requires an explicit declared_free_mib declaration and
+// the source-specific allocator or static-capacity fields.
+func validateSnapshotDeclaredSource(card Card) error {
+	if card.DeclaredSource == "" {
+		if card.AllocatorID != "" || card.AllocatorEpoch != 0 || card.AllocatorSequence != 0 {
+			return fmt.Errorf("allocator metadata requires declared_source=allocator")
+		}
+		return nil
+	}
+	if !model.KnownDeclaredSource(card.DeclaredSource) {
+		return fmt.Errorf("unknown declared source %q", card.DeclaredSource)
+	}
+	if card.DeclaredFreeMiB == nil {
+		return fmt.Errorf("declared source %q requires explicit declared_free_mib", card.DeclaredSource)
+	}
+	modelCard := model.Card{
+		ID: card.ID, DeclaredSource: card.DeclaredSource,
+		AllocatorID: card.AllocatorID, AllocatorEpoch: card.AllocatorEpoch,
+		AllocatorSequence:       card.AllocatorSequence,
+		DeclaredSampledAtMillis: card.DeclaredSampledAtMillis,
+	}
+	if err := model.ValidateCardDeclared(modelCard); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateDeclaredEntrySource(id string, entry DeclaredCard) error {
+	if entry.DeclaredSource == "" {
+		if entry.AllocatorID != "" || entry.AllocatorEpoch != 0 || entry.AllocatorSequence != 0 {
+			return fmt.Errorf("telemetry: declared view card %q allocator metadata requires declared_source=allocator", id)
+		}
+		return nil
+	}
+	if !model.KnownDeclaredSource(entry.DeclaredSource) {
+		return fmt.Errorf("telemetry: declared view card %q has unknown declared source %q", id, entry.DeclaredSource)
+	}
+	if entry.DeclaredFreeMiB == nil {
+		return fmt.Errorf("telemetry: declared view card %q declared source %q requires declared_free_mib", id, entry.DeclaredSource)
+	}
+	var sampledAt int64
+	if entry.DeclaredSampledAtMillis != nil {
+		sampledAt = *entry.DeclaredSampledAtMillis
+	}
+	modelCard := model.Card{
+		ID: id, DeclaredSource: entry.DeclaredSource,
+		AllocatorID: entry.AllocatorID, AllocatorEpoch: entry.AllocatorEpoch,
+		AllocatorSequence: entry.AllocatorSequence, DeclaredSampledAtMillis: sampledAt,
+	}
+	if err := model.ValidateCardDeclared(modelCard); err != nil {
+		return fmt.Errorf("telemetry: declared view card %q: %w", id, err)
 	}
 	return nil
 }
@@ -212,12 +282,87 @@ func ApplyDeclared(snapshot *Snapshot, view DeclaredView) error {
 			}
 			card.DeclaredSampledAtMillis = value
 		}
+		if entry.DeclaredSource != "" {
+			if !model.KnownDeclaredSource(entry.DeclaredSource) {
+				return fmt.Errorf("telemetry: card %q has unknown declared source %q", id, entry.DeclaredSource)
+			}
+			if card.DeclaredSource != "" && card.DeclaredSource != entry.DeclaredSource {
+				return fmt.Errorf("telemetry: card %q declared source %q conflicts with snapshot source %q", id, entry.DeclaredSource, card.DeclaredSource)
+			}
+			card.DeclaredSource = entry.DeclaredSource
+		}
+		if entry.AllocatorID != "" {
+			if card.AllocatorID != "" && card.AllocatorID != entry.AllocatorID {
+				return fmt.Errorf("telemetry: card %q allocator_id %q conflicts with snapshot allocator_id %q", id, entry.AllocatorID, card.AllocatorID)
+			}
+			card.AllocatorID = entry.AllocatorID
+		}
+		if entry.AllocatorEpoch != 0 {
+			if card.AllocatorEpoch != 0 && card.AllocatorEpoch != entry.AllocatorEpoch {
+				return fmt.Errorf("telemetry: card %q allocator_epoch %d conflicts with snapshot allocator_epoch %d", id, entry.AllocatorEpoch, card.AllocatorEpoch)
+			}
+			card.AllocatorEpoch = entry.AllocatorEpoch
+		}
+		if entry.AllocatorSequence != 0 {
+			if card.AllocatorSequence != 0 && card.AllocatorSequence != entry.AllocatorSequence {
+				return fmt.Errorf("telemetry: card %q allocator_sequence %d conflicts with snapshot allocator_sequence %d", id, entry.AllocatorSequence, card.AllocatorSequence)
+			}
+			card.AllocatorSequence = entry.AllocatorSequence
+		}
+		if err := validateSnapshotDeclaredSource(*card); err != nil {
+			return fmt.Errorf("telemetry: card %q: %w", id, err)
+		}
 		if err := validateDeclaredConservation(*card); err != nil {
 			return fmt.Errorf("telemetry: card %q: %w", id, err)
 		}
 	}
 	if err := validateSnapshotCardIdentities(snapshot.Cards); err != nil {
 		return err
+	}
+	return nil
+}
+
+// ApplyDeclaredSource applies an explicit collector-level declared source to a
+// snapshot. static-capacity fills an omitted explicit declared-free value with
+// the card's static memory total, clears allocator metadata, and requires no
+// allocator timestamp. allocator requires explicit declared-free, allocator
+// identity, epoch, sequence, and nonzero sample timestamp already present.
+func ApplyDeclaredSource(snapshot *Snapshot, source string) error {
+	if snapshot == nil {
+		return fmt.Errorf("telemetry: no snapshot")
+	}
+	if !model.KnownDeclaredSource(source) {
+		return fmt.Errorf("telemetry: unknown declared source %q", source)
+	}
+	for i := range snapshot.Cards {
+		card := &snapshot.Cards[i]
+		if card.DeclaredSource != "" && card.DeclaredSource != source {
+			return fmt.Errorf("telemetry: card %q declared source %q conflicts with collector source %q", card.ID, card.DeclaredSource, source)
+		}
+		card.DeclaredSource = source
+		switch source {
+		case model.DeclaredSourceStaticCapacity:
+			card.AllocatorID = ""
+			card.AllocatorEpoch = 0
+			card.AllocatorSequence = 0
+			if card.DeclaredSampledAtMillis != 0 {
+				return fmt.Errorf("telemetry: card %q static-capacity must not carry a declared sample timestamp", card.ID)
+			}
+			if card.DeclaredFreeMiB == nil {
+				total := card.MemoryMiB
+				card.DeclaredFreeMiB = &total
+			}
+		case model.DeclaredSourceAllocator:
+			if card.DeclaredFreeMiB == nil {
+				return fmt.Errorf("telemetry: card %q allocator source requires explicit declared_free_mib", card.ID)
+			}
+		}
+		if err := validateSnapshotDeclaredSource(*card); err != nil {
+			return fmt.Errorf("telemetry: card %q: %w", card.ID, err)
+		}
+		if err := validateDeclaredConservation(*card); err != nil {
+			return fmt.Errorf("telemetry: card %q: %w", card.ID, err)
+		}
 	}
 	return nil
 }

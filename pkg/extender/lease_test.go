@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -513,7 +514,7 @@ func legacyTestCard(id, node string, free int64) protocol.Card {
 		ID: id, Node: node, SliceCount: 4, UsedSlices: 0,
 		MemoryMiB: 10240, DeclaredFreeMiB: free, MeasuredFreeMiB: free,
 		MeasuredUsedMiB: 10240 - free, MeasuredAtMillis: standardStamp,
-		DeclaredSampledAtMillis: standardStamp,
+		DeclaredSource: model.DeclaredSourceStaticCapacity,
 	}
 }
 
@@ -626,7 +627,7 @@ func TestLegacyFilterRejectsMissingDeclaredProvenanceInStrictMode(t *testing.T) 
 		t.Fatalf("ConfigureLease: %v", err)
 	}
 	card := legacyTestCard("card-a", "node-a", 8192)
-	card.DeclaredSampledAtMillis = 0
+	card.DeclaredSource = ""
 	response := post(t, handler.filter, protocol.FilterRequest{
 		Pod:   protocol.Pod{ID: "default/train", PodUID: "pod-uid-train", Slices: 1, MemoryMiB: 1024},
 		Cards: []protocol.Card{card},
@@ -641,7 +642,8 @@ func TestLegacyFilterRejectsMissingDeclaredProvenanceInStrictMode(t *testing.T) 
 }
 
 func TestLegacyPreemptFailsClosedForStrictGPUPods(t *testing.T) {
-	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, metrics.New())
+	registry := metrics.New()
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, registry)
 	if err := handler.ConfigureLease(&staticLiveLeases{}, true); err != nil {
 		t.Fatalf("ConfigureLease: %v", err)
 	}
@@ -662,6 +664,14 @@ func TestLegacyPreemptFailsClosedForStrictGPUPods(t *testing.T) {
 	}
 	if result.Feasible || result.Reason != ReasonLeasePreemptUnsupported || len(result.Order) != 0 {
 		t.Fatalf("legacy strict preempt = %+v, want fail closed with %q", result, ReasonLeasePreemptUnsupported)
+	}
+	var metricOut strings.Builder
+	if err := registry.WritePrometheus(&metricOut); err != nil {
+		t.Fatal(err)
+	}
+	wantMetric := `extender_preemption_rejections_total{method="preempt",reason="lease_preempt_unsupported"} 1`
+	if !strings.Contains(metricOut.String(), wantMetric) {
+		t.Fatalf("metrics missing %q:\n%s", wantMetric, metricOut.String())
 	}
 
 	// A CPU-only request keeps the existing planning path.
@@ -684,7 +694,9 @@ func TestStandardPreemptFailsClosedForStrictGPUPods(t *testing.T) {
 	path := standardSnapshot(t, []map[string]any{
 		standardCard("card-a", "node-a", 2, 10240, 8192, 2048),
 	})
-	handler := standardHandler(t, path)
+	registry := metrics.New()
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, registry)
+	handler.snapshotPath = path
 	if err := handler.ConfigureLease(&staticLiveLeases{}, true); err != nil {
 		t.Fatalf("ConfigureLease: %v", err)
 	}
@@ -703,6 +715,14 @@ func TestStandardPreemptFailsClosedForStrictGPUPods(t *testing.T) {
 	}
 	if len(result.NodeNameToMetaVictims) != 0 || result.Reason != ReasonLeasePreemptUnsupported {
 		t.Fatalf("standard strict preempt = %+v, want fail closed with %q", result, ReasonLeasePreemptUnsupported)
+	}
+	var metricOut strings.Builder
+	if err := registry.WritePrometheus(&metricOut); err != nil {
+		t.Fatal(err)
+	}
+	wantMetric := `extender_preemption_rejections_total{method="standard_preempt",reason="lease_preempt_unsupported"} 1`
+	if !strings.Contains(metricOut.String(), wantMetric) {
+		t.Fatalf("metrics missing %q:\n%s", wantMetric, metricOut.String())
 	}
 
 	cpuResponse := postPath(t, handler.Mux(), "/extender/preempt", map[string]any{
@@ -750,15 +770,18 @@ func TestStandardStrictDeclaredProvenanceAndFreshness(t *testing.T) {
 			"sampled_at_millis": standardStamp,
 		},
 		{
-			"id": "missing-timestamp", "node": "node-b", "slice_count": 8, "used_slices": 0,
+			"id": "missing-source", "node": "node-b", "slice_count": 8, "used_slices": 0,
 			"memory_mib": 10240, "free_mib": 8192, "used_mib": 2048,
-			"declared_free_mib": 8192, "sampled_at_millis": standardStamp,
+			"declared_free_mib": 8192, "declared_sampled_at_millis": standardStamp,
+			"sampled_at_millis": standardStamp,
 		},
 		{
 			"id": "stale-declared", "node": "node-c", "slice_count": 8, "used_slices": 0,
 			"memory_mib": 10240, "free_mib": 8192, "used_mib": 2048,
-			"declared_free_mib": 8192, "declared_sampled_at_millis": standardStamp - 5000,
-			"sampled_at_millis": standardStamp,
+			"declared_free_mib": 8192, "declared_source": "allocator",
+			"allocator_id": "allocator-a", "allocator_epoch": 1, "allocator_sequence": 2,
+			"declared_sampled_at_millis": standardStamp - 5000,
+			"sampled_at_millis":          standardStamp,
 		},
 	})
 	handler := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000, DeclaredMaxAgeMillis: 1000}, metrics.New())
@@ -795,5 +818,105 @@ func TestStandardStrictDeclaredProvenanceAndFreshness(t *testing.T) {
 	}
 	if len(scores) != 0 {
 		t.Fatalf("strict declared prioritize = %+v, want no nodes", scores)
+	}
+}
+
+func TestStrictLeaseDeclaredSourceContract(t *testing.T) {
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000, DeclaredMaxAgeMillis: 1000}, metrics.New())
+	handler.now = func() int64 { return standardStamp }
+	reader := &staticLiveLeases{leases: []model.Lease{
+		liveLease("lease-a", "pod-uid-train", "node-a", "card-a", model.LeasePending, 1, 1024),
+	}}
+	if err := handler.ConfigureLease(reader, true); err != nil {
+		t.Fatalf("ConfigureLease: %v", err)
+	}
+	base := protocol.Card{
+		ID: "card-a", Node: "node-a", SliceCount: 4, UsedSlices: 0,
+		MemoryMiB: 10240, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+		MeasuredUsedMiB: 2048, MeasuredAtMillis: standardStamp,
+	}
+	filter := func(card protocol.Card) (*httptest.ResponseRecorder, protocol.FilterResponse) {
+		rec := post(t, handler.filter, protocol.FilterRequest{
+			Pod:   protocol.Pod{ID: "default/train", PodUID: "pod-uid-train", Slices: 1, MemoryMiB: 1024},
+			Cards: []protocol.Card{card},
+		})
+		var response protocol.FilterResponse
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rec, response
+	}
+
+	static := base
+	static.DeclaredSource = model.DeclaredSourceStaticCapacity
+	if rec, response := filter(static); rec.Code != http.StatusOK || len(response.Cards) != 1 || response.Reason != "" {
+		t.Fatalf("strict static filter = %d %+v, want card-a admitted", rec.Code, response)
+	}
+
+	allocator := base
+	allocator.DeclaredSource = model.DeclaredSourceAllocator
+	allocator.AllocatorID = "alloc-a"
+	allocator.AllocatorEpoch = 2
+	allocator.AllocatorSequence = 7
+	allocator.DeclaredSampledAtMillis = standardStamp
+	if rec, response := filter(allocator); rec.Code != http.StatusOK || len(response.Cards) != 1 || response.Reason != "" {
+		t.Fatalf("strict fresh allocator filter = %d %+v, want card-a admitted", rec.Code, response)
+	}
+
+	stale := allocator
+	stale.DeclaredSampledAtMillis = standardStamp - 5000
+	if rec, response := filter(stale); rec.Code != http.StatusOK || len(response.Cards) != 0 || response.Reason != reconcile.ReasonDeclaredStale {
+		t.Fatalf("strict stale allocator filter = %d %+v, want declared_stale", rec.Code, response)
+	}
+
+	legacy := base
+	legacy.DeclaredSampledAtMillis = standardStamp
+	if rec, response := filter(legacy); rec.Code != http.StatusOK || len(response.Cards) != 0 || response.Reason != ReasonDeclaredUnavailable {
+		t.Fatalf("strict legacy fallback filter = %d %+v, want declared_unavailable", rec.Code, response)
+	}
+
+	malformed := []struct {
+		name string
+		card protocol.Card
+	}{
+		{name: "static timestamp", card: func() protocol.Card {
+			card := static
+			card.DeclaredSampledAtMillis = standardStamp
+			return card
+		}()},
+		{name: "static allocator metadata", card: func() protocol.Card {
+			card := static
+			card.AllocatorID = "alloc-a"
+			return card
+		}()},
+		{name: "allocator missing id", card: func() protocol.Card {
+			card := allocator
+			card.AllocatorID = ""
+			return card
+		}()},
+		{name: "allocator missing epoch", card: func() protocol.Card {
+			card := allocator
+			card.AllocatorEpoch = 0
+			return card
+		}()},
+		{name: "allocator missing sequence", card: func() protocol.Card {
+			card := allocator
+			card.AllocatorSequence = 0
+			return card
+		}()},
+		{name: "unknown source", card: func() protocol.Card {
+			card := base
+			card.DeclaredSource = "bogus"
+			return card
+		}()},
+	}
+	for _, tc := range malformed {
+		t.Run(tc.name, func(t *testing.T) {
+			if rec, _ := filter(tc.card); rec.Code != http.StatusBadRequest {
+				t.Fatalf("malformed declared card status = %d body = %s, want 400", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }

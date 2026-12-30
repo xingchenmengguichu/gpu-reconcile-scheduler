@@ -1,11 +1,14 @@
 name: active-loop-e2e
 
-# Optional kind smoke for the ADR 0027 active single-node closed loop. Synthetic
-# telemetry and device-release snapshots validate plumbing only; this workflow
-# produces functional evidence, not claim-grade out-of-memory or GPU evidence.
-# It is not part of the required ci gate. Path filters mean GitHub shows no run
-# when no matching file changed; use workflow_dispatch or the schedule to force
-# a run.
+# Scheduled and path-filtered kind smoke for the ADR 0027/0028/0029 active
+# single-node closed loop. It builds the active-loop images through
+# hack/build-images.sh and installs the packaged Helm activeLoop chart. The
+# required gate runs the same packaged chart e2e in the ci workflow job
+# "kind active-loop chart". Synthetic telemetry and device-release snapshots
+# validate plumbing only; this workflow produces functional evidence, not
+# claim-grade out-of-memory or GPU evidence. Path filters mean GitHub shows no
+# run when no matching file changed; use workflow_dispatch or the schedule to
+# force a run.
 on:
   schedule:
     - cron: "41 4 * * 5"
@@ -26,9 +29,12 @@ on:
       - "api/**"
       - "internal/**"
       - "cmd/gpu-reconcile-scheduler/**"
+      - "deploy/helm/gpu-reconcile-scheduler/**"
       - "deploy/images/Dockerfile.extender"
       - "deploy/images/Dockerfile.lease-controller"
       - "deploy/images/Dockerfile.lease-gate-controller"
+      - "deploy/images/Dockerfile.collector"
+      - "hack/build-images.sh"
       - "test/e2e/active-loop/**"
       - "test/e2e/kind/scheduler-config.yaml"
       - "plugins/kube-scheduler/go.mod"
@@ -53,9 +59,12 @@ on:
       - "api/**"
       - "internal/**"
       - "cmd/gpu-reconcile-scheduler/**"
+      - "deploy/helm/gpu-reconcile-scheduler/**"
       - "deploy/images/Dockerfile.extender"
       - "deploy/images/Dockerfile.lease-controller"
       - "deploy/images/Dockerfile.lease-gate-controller"
+      - "deploy/images/Dockerfile.collector"
+      - "hack/build-images.sh"
       - "test/e2e/active-loop/**"
       - "test/e2e/kind/scheduler-config.yaml"
       - "plugins/kube-scheduler/go.mod"
@@ -76,7 +85,7 @@ jobs:
   kind-active-loop:
     name: kind active single-node closed loop
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,23 +101,38 @@ jobs:
             exit 1
           fi
           for file in \
+            deploy/helm/gpu-reconcile-scheduler/Chart.yaml \
             deploy/images/Dockerfile.extender \
             deploy/images/Dockerfile.lease-controller \
             deploy/images/Dockerfile.lease-gate-controller \
+            deploy/images/Dockerfile.collector \
             test/e2e/active-loop/run.sh \
-            test/e2e/active-loop/manifests/admission.yaml \
-            test/e2e/active-loop/manifests/extender.yaml \
-            test/e2e/active-loop/manifests/lease-gate-controller.yaml \
-            test/e2e/active-loop/manifests/observer.yaml \
+            test/e2e/active-loop/verify_manifest.py \
+            test/e2e/active-loop/expected-scenarios.json \
+            test/e2e/active-loop/values/active-loop.yaml \
+            test/e2e/active-loop/manifests/telemetry-feed.yaml \
             test/e2e/active-loop/manifests/scheduler.yaml \
             test/e2e/active-loop/manifests/scheduler-rbac.yaml \
-            test/e2e/active-loop/manifests/webhook.yaml \
             test/e2e/kind/scheduler-config.yaml; do
             if [ ! -f "$file" ]; then
               echo "::error::required active-loop file is missing: $file" >&2
               exit 1
             fi
           done
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+        with:
+          version: v1.35.8
+
+      - name: Build active-loop images
+        env:
+          REQUIRE_DOCKER: "1"
+          OUTPUT: load
+        run: bash hack/build-images.sh
 
       - name: Create kind cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
@@ -121,35 +145,48 @@ jobs:
         env:
           CLUSTER_NAME: gpu-reconcile-active-loop
           SKIP_CLUSTER_CREATE: "1"
+          SKIP_IMAGE_BUILD: "1"
           SCENARIO_MANIFEST: artifacts/e2e/active-loop/scenario-manifest.json
         run: |
-          set -o pipefail
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          registry="${REGISTRY:-ghcr.io}"
+          repository="${REPOSITORY:-xingchenmengguichu/gpu-reconcile-scheduler}"
+          prefix="${registry}/${repository}"
+          export EXTENDER_IMAGE="${prefix}:${version}"
+          export LEASE_CONTROLLER_IMAGE="${prefix}:lease-controller-${version}"
+          export LEASE_GATE_CONTROLLER_IMAGE="${prefix}:lease-gate-controller-${version}"
+          export COLLECTOR_IMAGE="${prefix}:collector-${version}"
           mkdir -p artifacts/e2e/active-loop
           {
             echo "workflow=active-loop-kind-e2e"
             echo "commit=${GITHUB_SHA}"
             echo "run_id=${GITHUB_RUN_ID}"
+            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "event=${GITHUB_EVENT_NAME}"
             echo "cluster=${CLUSTER_NAME}"
             echo "started_at=$(date -u +%FT%TZ)"
+            echo "extender_image=${EXTENDER_IMAGE}"
+            echo "lease_controller_image=${LEASE_CONTROLLER_IMAGE}"
+            echo "lease_gate_controller_image=${LEASE_GATE_CONTROLLER_IMAGE}"
+            echo "collector_image=${COLLECTOR_IMAGE}"
           } > artifacts/e2e/active-loop/metadata.txt
           bash test/e2e/active-loop/run.sh 2>&1 | tee artifacts/e2e/active-loop/transcript.log
-          python3 - <<'PY'
-          import json
-          import pathlib
-          manifest = json.loads(pathlib.Path("artifacts/e2e/active-loop/scenario-manifest.json").read_text())
-          if manifest.get("claim_grade") is not False or manifest.get("evidence_class") != "synthetic_functional":
-              raise SystemExit("scenario manifest boundary is invalid")
-          if manifest.get("status") != "passed":
-              raise SystemExit(f"scenario manifest status is {manifest.get('status')!r}")
-          print(json.dumps(manifest.get("counts", {}), sort_keys=True))
-          PY
+          python3 test/e2e/active-loop/verify_manifest.py \
+            --manifest artifacts/e2e/active-loop/scenario-manifest.json \
+            --expected test/e2e/active-loop/expected-scenarios.json \
+            --commit "${GITHUB_SHA}" \
+            --workflow "${GITHUB_WORKFLOW}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}"
 
       - name: Collect logs on failure
         if: failure()
         run: |
           mkdir -p artifacts/e2e/active-loop
           {
-            echo "=== cluster nodes ==="
+            echo "=== helm releases ==="
+            helm list -n gpu-reconcile-active-loop || true
             kubectl get nodes -o wide || true
             echo "=== cluster pods ==="
             kubectl get pods -A -o wide || true
@@ -157,11 +194,16 @@ jobs:
             kubectl get events -A --sort-by=.lastTimestamp || true
             echo "=== active-loop namespace ==="
             kubectl -n gpu-reconcile-active-loop describe pods || true
-            kubectl -n gpu-reconcile-active-loop describe deployments,services || true
+            kubectl -n gpu-reconcile-active-loop describe deployments,daemonsets,services,pvc || true
             kubectl -n gpu-reconcile-active-loop get events --sort-by=.lastTimestamp || true
-            for deployment in admission lease-aware-extender lease-gate-controller observer active-loop-scheduler; do
+            kubectl get mutatingwebhookconfigurations -o wide || true
+            for deployment in $(kubectl -n gpu-reconcile-active-loop get deployments -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true); do
               echo "=== deployment ${deployment} ==="
               kubectl -n gpu-reconcile-active-loop logs "deployment/${deployment}" --all-containers --tail=300 || true
+            done
+            for daemonset in $(kubectl -n gpu-reconcile-active-loop get daemonsets -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true); do
+              echo "=== daemonset ${daemonset} ==="
+              kubectl -n gpu-reconcile-active-loop logs "daemonset/${daemonset}" --all-containers --tail=300 || true
             done
           } 2>&1 | tee artifacts/e2e/active-loop/failure-logs.txt
 
@@ -172,4 +214,4 @@ jobs:
           name: kind-active-loop-artifacts
           path: artifacts/e2e/active-loop/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 30

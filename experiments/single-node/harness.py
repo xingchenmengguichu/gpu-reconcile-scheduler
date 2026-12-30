@@ -19,6 +19,7 @@ when a required driver, tool, cluster, or evidence condition is absent.
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import ctypes
 import datetime
@@ -99,7 +100,9 @@ def build_provenance(
     commit = (_git_output(repository, ["rev-parse", "HEAD"]) or "").strip()
     if not commit:
         commit = "unavailable"
-    status = _git_output(repository, ["status", "--porcelain", "--untracked-files=no"])
+    status = _git_output(
+        repository, ["status", "--porcelain", "--untracked-files=all"]
+    )
     if status is None or status.strip():
         tracked_tree = "dirty"
     else:
@@ -116,6 +119,93 @@ def build_provenance(
         "git_commit": commit,
         "tracked_tree": tracked_tree,
         "scripts": scripts,
+    }
+
+
+def _git_archive_sha256(repository: Path, commit: str) -> str:
+    if not commit or commit == "unavailable":
+        return ""
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repository), "archive", "--format=tar", commit],
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if completed.returncode != 0 or not completed.stdout:
+        return ""
+    return hashlib.sha256(completed.stdout).hexdigest()
+
+
+def build_source_metadata(root: Optional[Path] = None) -> Dict[str, Any]:
+    """Return source commit, tree, archive hash, and clean-source status."""
+    repository = root if root is not None else Path(__file__).resolve().parents[2]
+    commit = (_git_output(repository, ["rev-parse", "HEAD"]) or "").strip()
+    tree = (_git_output(repository, ["rev-parse", "HEAD^{tree}"]) or "").strip()
+    archive_sha256 = _git_archive_sha256(repository, commit)
+    status = _git_output(
+        repository, ["status", "--porcelain", "--untracked-files=all"]
+    )
+    tracked_dirty = False
+    untracked: List[str] = []
+    if status:
+        for line in status.splitlines():
+            if line.startswith("?? "):
+                untracked.append(line[3:].strip())
+            elif line.strip():
+                tracked_dirty = True
+    clean = bool(
+        commit
+        and tree
+        and archive_sha256
+        and status is not None
+        and not status.strip()
+    )
+    return {
+        "commit": commit or "unavailable",
+        "tree": tree or "unavailable",
+        "archive_sha256": archive_sha256 or "unavailable",
+        "clean": clean,
+        "tracked_dirty": tracked_dirty,
+        "untracked": untracked,
+        "status_readable": status is not None,
+    }
+
+
+def source_record(state: Dict[str, Any]) -> Dict[str, str]:
+    return {
+        field: str(state.get(field, "unavailable"))
+        for field in protocol.SOURCE_FIELDS
+    }
+
+
+def source_state_error(state: Dict[str, Any]) -> str:
+    if not state.get("status_readable"):
+        return "cannot inspect source status with git status"
+    if state.get("tracked_dirty"):
+        return "tracked files are dirty; commit or revert them before a native run"
+    if state.get("untracked"):
+        return "untracked source files are present; remove or commit them before a native run"
+    return protocol.source_record_error(source_record(state))
+
+
+def approval_record_from_args(args: argparse.Namespace) -> Dict[str, str]:
+    return {
+        field: str(getattr(args, field, "") or "").strip()
+        for field in protocol.APPROVAL_FIELDS
+    }
+
+
+def reviewer_handoff_from_args(args: argparse.Namespace) -> Dict[str, Any]:
+    return {
+        "reviewer": str(getattr(args, "reviewer", "") or "").strip(),
+        "handoff_reference": str(
+            getattr(args, "reviewer_handoff_reference", "")
+            or getattr(args, "reviewer_handoff", "")
+            or ""
+        ).strip(),
+        "self_attestation": False,
     }
 
 
@@ -278,6 +368,158 @@ spec:
 
 def release_scheduling_gate_patch() -> str:
     return json.dumps([{"op": "remove", "path": "/spec/schedulingGates"}])
+
+
+def build_closed_loop_webhook_manifest(namespace: str, ca_bundle: str) -> str:
+    """Render the activeLoop webhook Service and MutatingWebhookConfiguration."""
+    return """apiVersion: v1
+kind: Service
+metadata:
+  name: lease-gate-controller-webhook
+  namespace: %s
+  labels:
+    app: lease-gate-controller
+spec:
+  selector:
+    app: lease-gate-controller
+  ports:
+    - name: https
+      port: 443
+      targetPort: 9443
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: gpu-reconcile-lease-gate
+webhooks:
+  - name: lease-gate-controller.gpu-reconcile.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Fail
+    matchPolicy: Equivalent
+    reinvocationPolicy: Never
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: %s
+    rules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+        scope: Namespaced
+    clientConfig:
+      service:
+        name: lease-gate-controller-webhook
+        namespace: %s
+        path: /mutate
+        port: 443
+      caBundle: %s
+""" % (namespace, namespace, namespace, ca_bundle)
+
+
+def build_closed_loop_collector_manifest(
+    collector_image: str,
+    telemetry_host_path: str,
+    declared_source: str = protocol.CLOSED_LOOP_DECLARED_SOURCE,
+) -> str:
+    """Render the collector sharing the atomic telemetry snapshot volume."""
+    if declared_source not in protocol.CLOSED_LOOP_DECLARED_SOURCES:
+        raise HarnessError(
+            "closed-loop collector declared source %r is not one of %s"
+            % (declared_source, ", ".join(protocol.CLOSED_LOOP_DECLARED_SOURCES))
+        )
+    return """apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: closed-loop-collector
+data:
+  collect.sh: |
+    #!/bin/sh
+    set -u
+    while true; do
+      if nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id \\
+        --format=csv,noheader,nounits > /var/lib/gpu/telemetry/gpu.csv 2>/tmp/nvidia-smi.err; then
+        if gpu-reconcile-scheduler telemetry collect \\
+          -input /var/lib/gpu/telemetry/gpu.csv \\
+          -output /var/lib/gpu/telemetry/snapshot.json.tmp \\
+          -node "$NODE_NAME" \\
+          -form timeslice \\
+          -slice-count 4 \\
+          -declared-file /var/lib/gpu/telemetry/declared.json \\
+          -declared-source "%s"; then
+          mv /var/lib/gpu/telemetry/snapshot.json.tmp /var/lib/gpu/telemetry/snapshot.json
+        else
+          echo "collect failed; retrying on the next interval" >&2
+        fi
+      else
+        cat /tmp/nvidia-smi.err >&2 || true
+        echo "nvidia-smi failed; retrying on the next interval" >&2
+      fi
+      sleep 1
+    done
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: closed-loop-collector
+  labels:
+    app: closed-loop-collector
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: closed-loop-collector
+  template:
+    metadata:
+      labels:
+        app: closed-loop-collector
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: %s
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/scripts/collect.sh"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: telemetry
+              mountPath: /var/lib/gpu/telemetry
+      volumes:
+        - name: script
+          configMap:
+            name: closed-loop-collector
+            defaultMode: 0555
+        - name: tmp
+          emptyDir: {}
+        - name: telemetry
+          hostPath:
+            path: %s
+            type: Directory
+""" % (declared_source, collector_image, telemetry_host_path)
 
 
 def now_ms() -> int:
@@ -1171,6 +1413,11 @@ class ClusterRunner:
             "lease_gate_controller_image",
             "localhost/gpu-reconcile-scheduler:lease-gate-controller-single-node",
         )
+        self.collector_image = getattr(
+            args,
+            "collector_image",
+            "localhost/gpu-reconcile-collector:single-node",
+        )
         self.kubeconfig = getattr(args, "kubeconfig", "")
         self.admin_token = secrets.token_hex(16)
         self.owner_token = secrets.token_hex(32)
@@ -1187,6 +1434,22 @@ class ClusterRunner:
         }
         self.telemetry_host_path = self.work_dir / "telemetry"
         ensure_dir(self.telemetry_host_path)
+        self.closed_loop_journal_host_path = self.work_dir / "journal"
+        ensure_dir(self.closed_loop_journal_host_path)
+        self.closed_loop_webhook_ca_bundle = ""
+        self.closed_loop_webhook_created = False
+        self.approval = (
+            getattr(args, "native_approval", None)
+            or approval_record_from_args(args)
+        )
+        self.reviewer_handoff = (
+            getattr(args, "native_reviewer_handoff", None)
+            or reviewer_handoff_from_args(args)
+        )
+        source_state = getattr(args, "native_source_state", None)
+        if source_state is None:
+            source_state = build_source_metadata()
+        self.source = source_record(source_state)
         self.telemetry_stop = threading.Event()
         self.telemetry_thread: Optional[threading.Thread] = None
         self.telemetry_samples = 0
@@ -1211,6 +1474,9 @@ class ClusterRunner:
                 "kernel_release": details["kernel_release"],
                 "machine": platform.machine(),
                 "grids": {"closed_loop": build_closed_loop_grid_metadata()},
+                "deployment_contract": dict(
+                    protocol.CLOSED_LOOP_DEPLOYMENT_CONTRACT
+                ),
                 "timer_arm": {
                     "paired": False,
                     "reason": (
@@ -1220,6 +1486,9 @@ class ClusterRunner:
                         "harness-driven lease phase"
                     ),
                 },
+                "approval": self.approval,
+                "reviewer_handoff": self.reviewer_handoff,
+                "source": self.source,
                 "provenance": build_provenance(),
                 "status": "running",
             }
@@ -1304,6 +1573,20 @@ class ClusterRunner:
                 except subprocess.TimeoutExpired:
                     process.kill()
         if not keep:
+            if self.closed_loop_webhook_created:
+                try:
+                    self.run(
+                        [
+                            "kubectl",
+                            "delete",
+                            "mutatingwebhookconfiguration/gpu-reconcile-lease-gate",
+                            "--ignore-not-found",
+                        ],
+                        check=False,
+                        timeout=20,
+                    )
+                except Exception:
+                    pass
             if self.created_namespace:
                 try:
                     self.run(
@@ -1354,6 +1637,8 @@ class ClusterRunner:
             raise HarnessError(
                 "SKIP_IMAGE_BUILD=1 requires --binary or GPU_RECONCILE_BIN for telemetry collect"
             )
+        if self.closed_loop_phase:
+            required.append("openssl")
         for tool in required:
             if not _tool_exists(tool):
                 raise HarnessError("missing required tool: %s" % tool)
@@ -1476,12 +1761,20 @@ class ClusterRunner:
                     ],
                     timeout=900,
                 )
+                self.run(
+                    [
+                        "docker", "build", "--file", "deploy/images/Dockerfile.collector",
+                        "--tag", self.collector_image, str(self.root),
+                    ],
+                    timeout=900,
+                )
             self.import_image(self.extender_image)
             self.import_image(self.probe_image)
             self.import_image(self.baseline_image)
             if self.closed_loop_phase:
                 self.import_image(self.lease_controller_image)
                 self.import_image(self.lease_gate_controller_image)
+                self.import_image(self.collector_image)
         if self.binary is None:
             container_id = self.run(
                 ["docker", "create", self.extender_image], timeout=60
@@ -2201,7 +2494,7 @@ spec:
             % (gpu["index"], gpu["total_mib"], gpu["used_mib"], gpu["free_mib"]),
             encoding="utf-8",
         )
-        declared_path = self.work_dir / "closed-loop-declared.json"
+        declared_path = self.telemetry_host_path / "declared.json"
         write_json_file(
             declared_path,
             {
@@ -2209,7 +2502,7 @@ spec:
                     card_id: {
                         "declared_free_mib": gpu["total_mib"],
                         "used_slices": 0,
-                        "declared_sampled_at_millis": stamp,
+                        "declared_source": protocol.CLOSED_LOOP_DECLARED_SOURCE,
                     }
                 }
             },
@@ -2273,6 +2566,125 @@ spec:
             thread.join(timeout=5)
         self.telemetry_thread = None
 
+    def _prepare_closed_loop_declared(self) -> None:
+        """Write the immutable static-capacity declared view for the collector."""
+        gpu = query_gpu()
+        card_id = "%s/card-0" % self.node
+        write_json_file(
+            self.telemetry_host_path / "declared.json",
+            {
+                "cards": {
+                    card_id: {
+                        "declared_free_mib": gpu["total_mib"],
+                        "used_slices": 0,
+                        "declared_source": protocol.CLOSED_LOOP_DECLARED_SOURCE,
+                    }
+                }
+            },
+        )
+
+    def _apply_closed_loop_collector(self) -> None:
+        manifest = build_closed_loop_collector_manifest(
+            self.collector_image,
+            self.telemetry_host_path.as_posix(),
+            protocol.CLOSED_LOOP_DECLARED_SOURCE,
+        )
+        self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
+        self.kubectl(
+            ["rollout", "status", "deployment/closed-loop-collector", "--timeout=180s"],
+            timeout=200,
+        )
+
+    def _apply_closed_loop_webhook_tls(self) -> None:
+        if not _tool_exists("openssl"):
+            raise HarnessError(
+                "openssl is required to generate the active-loop webhook TLS secret"
+            )
+        webhook_dns = "lease-gate-controller-webhook.%s.svc" % self.namespace
+        config_path = self.work_dir / "webhook-openssl.cnf"
+        config_path.write_text(
+            """[req]
+distinguished_name = dn
+x509_extensions = v3_ext
+prompt = no
+[dn]
+CN = %s
+[v3_ext]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,digitalSignature,keyEncipherment,keyCertSign
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:%s,DNS:lease-gate-controller-webhook.%s.svc.cluster.local
+"""
+            % (webhook_dns, webhook_dns, self.namespace),
+            encoding="utf-8",
+        )
+        cert_path = self.work_dir / "webhook.crt"
+        key_path = self.work_dir / "webhook.key"
+        self.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-sha256",
+                "-days",
+                "2",
+                "-config",
+                str(config_path),
+                "-keyout",
+                str(key_path),
+                "-out",
+                str(cert_path),
+            ],
+            timeout=60,
+        )
+        self.closed_loop_webhook_ca_bundle = base64.b64encode(
+            cert_path.read_bytes()
+        ).decode("ascii")
+        secret_yaml = self.kubectl(
+            [
+                "create",
+                "secret",
+                "tls",
+                "lease-gate-controller-webhook-tls",
+                "--cert=%s" % cert_path,
+                "--key=%s" % key_path,
+                "--dry-run=client",
+                "-o",
+                "yaml",
+            ],
+            timeout=30,
+        ).stdout
+        self.kubectl(["apply", "-f", "-"], input_text=secret_yaml, timeout=30)
+
+    def _apply_closed_loop_webhook(self) -> None:
+        if not getattr(self, "closed_loop_webhook_ca_bundle", ""):
+            raise HarnessError("closed-loop webhook TLS CA bundle is missing")
+        manifest = build_closed_loop_webhook_manifest(
+            self.namespace, self.closed_loop_webhook_ca_bundle
+        )
+        self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
+        self.closed_loop_webhook_created = True
+
+    def _closed_loop_probe_manifest(
+        self,
+        name: str,
+        mib: int,
+        extra_args: Sequence[str],
+        grace: Optional[int] = None,
+    ) -> str:
+        """Render a probe Pod enrolled by the webhook gate and schedulerName."""
+        return self._probe_pod_manifest(
+            name,
+            mib,
+            extra_args,
+            grace=grace,
+            custom_scheduler=False,
+            scheduling_gate=None,
+        )
+
     def _sample_closed_loop_baseline(self) -> Dict[str, Any]:
         samples: List[int] = []
         for index in range(protocol.CLOSED_LOOP_BASELINE_SAMPLES):
@@ -2309,11 +2721,16 @@ spec:
             "-telemetry-snapshot=/etc/gpu/telemetry/snapshot.json",
             "-margin-mib=%d" % protocol.LEASE_MARGIN_MIB,
             "-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
+            "-declared-max-age-millis=%d"
+            % protocol.CLOSED_LOOP_DECLARED_MAX_AGE_MILLIS,
             "-evidence-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
             "-idle-after=%dms" % protocol.LEASE_IDLE_AFTER_MS,
             "-interval=%s" % protocol.LEASE_POLL_INTERVAL,
             "-operation-timeout=5s",
             "-require-terminal-evidence",
+            "-max-live-leases-per-card=1",
+            "-require-declared-source=true",
+            "-expected-declared-source=%s" % protocol.CLOSED_LOOP_DECLARED_SOURCE,
             "-auth-config=%s/%s" % (ADMISSION_CALLERS_MOUNT, ADMISSION_CALLERS_KEY),
         ]
         manifest = """apiVersion: apps/v1
@@ -2382,7 +2799,9 @@ spec:
                 - ALL
       volumes:
         - name: state
-          emptyDir: {}
+          hostPath:
+            path: %s
+            type: Directory
         - name: telemetry
           hostPath:
             path: %s
@@ -2408,6 +2827,11 @@ spec:
             self.extender_image,
             self._closed_loop_manifest_args(flags),
             ADMISSION_CALLERS_MOUNT,
+            getattr(
+                self,
+                "closed_loop_journal_host_path",
+                self.telemetry_host_path.parent / "journal",
+            ).as_posix(),
             self.telemetry_host_path.as_posix(),
             ADMISSION_CALLERS_SECRET,
         )
@@ -2422,10 +2846,14 @@ spec:
             "-addr=:8080",
             "-margin-mib=%d" % protocol.LEASE_MARGIN_MIB,
             "-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
+            "-declared-max-age-millis=%d"
+            % protocol.CLOSED_LOOP_DECLARED_MAX_AGE_MILLIS,
             "-telemetry-snapshot=/etc/gpu/telemetry/snapshot.json",
             "-lease-admission-url=http://admission:8080",
             "-lease-token-env=ADMISSION_LEASE_TOKEN",
             "-require-lease",
+            "-require-declared-source=true",
+            "-expected-declared-source=%s" % protocol.CLOSED_LOOP_DECLARED_SOURCE,
         ]
         manifest = """apiVersion: apps/v1
 kind: Deployment
@@ -2527,6 +2955,12 @@ spec:
             "-card=%s" % card_id,
             "-namespace=%s" % self.namespace,
             "-interval=1s",
+            "-unscheduled-timeout=30s",
+            "-webhook-listen=:9443",
+            "-webhook-cert=/etc/webhook-tls/tls.crt",
+            "-webhook-key=/etc/webhook-tls/tls.key",
+            "-webhook-scheduler-name=gpu-reconcile-scheduler",
+            "-webhook-enforce-scheduler=true",
         ]
         manifest = """apiVersion: v1
 kind: ServiceAccount
@@ -2601,6 +3035,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -2615,6 +3050,13 @@ spec:
                 secretKeyRef:
                   name: admission-caller-tokens
                   key: owner-token
+          ports:
+            - name: webhook
+              containerPort: 9443
+          volumeMounts:
+            - name: webhook-tls
+              mountPath: /etc/webhook-tls
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -2628,6 +3070,10 @@ spec:
             limits:
               cpu: 200m
               memory: 128Mi
+      volumes:
+        - name: webhook-tls
+          secret:
+            secretName: lease-gate-controller-webhook-tls
 """ % (
             self.namespace,
             self.closed_loop_cluster_role_base,
@@ -2654,6 +3100,7 @@ spec:
             "-namespace=%s" % self.namespace,
             "-require-terminal-evidence",
             "-device-release-snapshot=/etc/gpu/telemetry/snapshot.json",
+            "-device-release-source=%s" % protocol.CLOSED_LOOP_DECLARED_SOURCE,
             "-device-release-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
             "-evidence-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
             "-device-release-baseline-used-mib=%d" % release_baseline_used_mib,
@@ -2800,11 +3247,31 @@ spec:
     def _deploy_closed_loop(self) -> None:
         baseline = self.closed_loop_baseline
         release_baseline = int(baseline["used_mib"]) + int(baseline["tolerance_mib"])
-        self._start_closed_loop_telemetry()
+        self._prepare_closed_loop_declared()
+        self._apply_closed_loop_collector()
+        self._apply_closed_loop_webhook_tls()
         self._apply_closed_loop_admission()
         self._apply_closed_loop_extender()
         self._apply_closed_loop_gate_controller()
+        self._apply_closed_loop_webhook()
         self._apply_closed_loop_observer(release_baseline)
+
+    def _wait_closed_loop_snapshot_fresh(self, timeout: float = 60.0) -> None:
+        deadline = time.monotonic() + timeout
+        path = self._closed_loop_snapshot_path()
+        while time.monotonic() < deadline:
+            if path.is_file():
+                try:
+                    snapshot = json.loads(path.read_text(encoding="utf-8"))
+                    sampled_at = int(snapshot.get("sampled_at_millis", 0))
+                except (OSError, ValueError, TypeError):
+                    sampled_at = 0
+                if sampled_at > 0 and now_ms() - sampled_at <= 5000:
+                    return
+            time.sleep(0.5)
+        raise HarnessError(
+            "closed-loop collector snapshot is not fresh at %s" % path
+        )
 
     def _closed_loop_status(
         self, base_url: str, token: Optional[str] = None
@@ -2951,7 +3418,7 @@ spec:
         reuse_bound = False
         reuse_released = False
         try:
-            manifest = self._probe_pod_manifest(
+            manifest = self._closed_loop_probe_manifest(
                 pod_name,
                 protocol.LEASE_REQUEST_MIB,
                 [
@@ -2960,8 +3427,6 @@ spec:
                     "--touch",
                 ],
                 grace=protocol.LEASE_TERMINATION_GRACE_SECONDS,
-                custom_scheduler=True,
-                scheduling_gate=protocol.LEASE_SCHEDULING_GATE,
             )
             self._apply_pod(manifest)
             lease_info = self._closed_loop_wait_gate_lease(
@@ -3040,12 +3505,10 @@ spec:
                         in metrics_text
                     )
                     if not blocked_created:
-                        blocked_manifest = self._probe_pod_manifest(
+                        blocked_manifest = self._closed_loop_probe_manifest(
                             blocked_pod,
                             protocol.LEASE_REQUEST_MIB,
                             ["--hold-seconds", "5", "--touch"],
-                            custom_scheduler=True,
-                            scheduling_gate=protocol.LEASE_SCHEDULING_GATE,
                         )
                         self._apply_pod(blocked_manifest)
                         blocked_created = True
@@ -3086,13 +3549,11 @@ spec:
                 device_released_ms and lease_release_ms < device_released_ms
             )
             reuse_deadline = time.monotonic() + 90
-            reuse_manifest = self._probe_pod_manifest(
+            reuse_manifest = self._closed_loop_probe_manifest(
                 reuse_pod,
                 protocol.LEASE_REQUEST_MIB,
                 ["--hold-seconds", "10", "--release-delay", "2", "--touch"],
                 grace=10,
-                custom_scheduler=True,
-                scheduling_gate=protocol.LEASE_SCHEDULING_GATE,
             )
             self._apply_pod(reuse_manifest)
             reuse_info = self._closed_loop_wait_gate_lease(
@@ -3180,6 +3641,7 @@ spec:
                 )
             )
         self._deploy_closed_loop()
+        self._wait_closed_loop_snapshot_fresh()
         self.closed_loop_components_ready = True
         self.metadata["components_ready"] = True
         admission_port = self._start_port_forward("admission", 8080)
@@ -3216,6 +3678,8 @@ spec:
             self._stop_port_forwards()
         summary = protocol.summarize_closed_loop(rows)
         self.metadata["telemetry"] = {
+            "source": "collector",
+            "snapshot_path": "/var/lib/gpu/telemetry/snapshot.json",
             "snapshot_refreshes": self.telemetry_samples,
             "refresh_errors": self.telemetry_errors,
             "last_error": self.telemetry_last_error,
@@ -3988,12 +4452,31 @@ def command_closed_loop(args: argparse.Namespace) -> int:
             "native closed-loop deployment phase is owner-gated; pass --owner-approved "
             "after explicit owner approval"
         )
+    approval = approval_record_from_args(args)
+    error = protocol.native_approval_error(
+        approval, protocol.CLOSED_LOOP_APPROVAL_SCOPE
+    )
+    if error:
+        raise HarnessError("native closed-loop deployment: %s" % error)
+    reviewer_handoff = reviewer_handoff_from_args(args)
+    error = protocol.reviewer_handoff_error(
+        reviewer_handoff, approval["approved_by"]
+    )
+    if error:
+        raise HarnessError("native closed-loop deployment: %s" % error)
     details = platform_details()
     if details["platform_class"] != protocol.NATIVE_LINUX:
         raise HarnessError(
             "native closed-loop deployment phase requires native Linux; detected %s"
             % details["platform_class"]
         )
+    source_state = build_source_metadata()
+    error = source_state_error(source_state)
+    if error:
+        raise HarnessError("native closed-loop deployment: %s" % error)
+    args.native_approval = approval
+    args.native_reviewer_handoff = reviewer_handoff
+    args.native_source_state = source_state
     runner = ClusterRunner(args, closed_loop=True)
     result = runner.run_closed_loop_only()
     print(
@@ -4091,6 +4574,7 @@ def _add_cluster_arguments(parser: argparse.ArgumentParser, default_output_dir: 
     )
     parser.add_argument("--lease-controller-image", default=os.environ.get("LEASE_CONTROLLER_IMAGE", "localhost/gpu-reconcile-lease-controller:single-node"))
     parser.add_argument("--lease-gate-controller-image", default=os.environ.get("LEASE_GATE_CONTROLLER_IMAGE", "localhost/gpu-reconcile-lease-gate-controller:single-node"))
+    parser.add_argument("--collector-image", default=os.environ.get("COLLECTOR_IMAGE", "localhost/gpu-reconcile-collector:single-node"))
     parser.add_argument("--binary", default=os.environ.get("GPU_RECONCILE_BIN", ""))
     parser.add_argument("--skip-image-build", action="store_true", default=os.environ.get("SKIP_IMAGE_BUILD", "0") == "1")
     parser.add_argument("--keep-resources", action="store_true", default=os.environ.get("KEEP_RESOURCES", "0") == "1")
@@ -4165,6 +4649,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--owner-approved",
         action="store_true",
         help="required explicit owner approval for the owner-gated native closed-loop phase",
+    )
+    closed_loop.add_argument("--approved-by", default=os.environ.get("APPROVED_BY", ""))
+    closed_loop.add_argument(
+        "--approval-reference", default=os.environ.get("APPROVAL_REFERENCE", "")
+    )
+    closed_loop.add_argument(
+        "--approval-scope", default=os.environ.get("APPROVAL_SCOPE", "")
+    )
+    closed_loop.add_argument("--reviewer", default=os.environ.get("REVIEWER", ""))
+    closed_loop.add_argument(
+        "--reviewer-handoff-reference",
+        "--reviewer-handoff",
+        dest="reviewer_handoff_reference",
+        default=os.environ.get("REVIEWER_HANDOFF_REFERENCE", ""),
     )
 
     holder = subparsers.add_parser("cuda-holder", help=argparse.SUPPRESS)

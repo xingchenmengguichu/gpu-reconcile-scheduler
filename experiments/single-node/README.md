@@ -98,8 +98,10 @@ for the largest hidden hold plus the reserve. The cluster phase requires the
 hidden holder, k3s, and the Pod to share one GPU memory domain. A native Linux
 GPU host is the claim-grade target; WSL2 is not accepted after its touch
 canary still overcommitted to success. The native closed-loop phase uses the
-controller images built from `deploy/images/Dockerfile.lease-controller` and
-`deploy/images/Dockerfile.lease-gate-controller` at the run commit.
+extender, controller, gate-controller, and collector images built from the
+root and `deploy/images/Dockerfile.lease-controller`,
+`deploy/images/Dockerfile.lease-gate-controller`, and
+`deploy/images/Dockerfile.collector` at the run commit.
 
 ## Platform validity gate (touch)
 
@@ -500,16 +502,20 @@ read-only access, measures `nvidia-smi`, records rows, and cleans up.
 
 | Component | Configuration and role |
 |---|---|
-| Admission | Production `serve` active path with `-require-terminal-evidence`, `-auth-config` named `owner`, `observer` (`evidence_observer`), and `reader` (`read_only`) callers, `-margin-mib=512`, `-max-age=30s`, `-idle-after=3s`, `-interval=1s`, and a file journal in an `emptyDir` |
-| Node telemetry | Production `telemetry collect` loop on the node samples real `nvidia-smi` every second and atomically writes a shared snapshot file mounted read-only into the admission, extender, and observer Pods. Each snapshot carries explicit `declared_free_mib = memory.total` and `declared_sampled_at_millis` equal to the sample timestamp (the allocator declares four time-sliced slots and the full card memory; this is an explicit declared sample, not a measured-to-declared fallback); measured free and used come from the real driver query. Missing, stale, or future samples fail closed |
-| Extender | Production lease-aware `extender` with `-margin-mib=512`, `-max-age=30s`, `-telemetry-snapshot` on the shared real snapshot, `-lease-admission-url=http://admission:8080`, `-lease-token-env=ADMISSION_LEASE_TOKEN`, and `-require-lease`; the token is the `read_only` reader credential. Standard secondary kube-scheduler uses this extender |
-| Lease-gate controller | Production `lease-gate-controller` with the owner credential, `-node`, `-card`, and `-namespace`; it reserves a pending lease, binds the real Pod UID, activates the lease, writes the lease annotations, and removes the `gpu-reconcile/lease-bound` scheduling gate |
-| Observer | Production `lease-controller -role=observer` with the `evidence_observer` credential for `/complete` and `/abort` and a separate `read_only` credential for `GET /live-leases` hydration as defined by ADR 0028; its device-release source is the real node telemetry snapshot with `-device-release-max-age=30s` and `-device-release-baseline-used-mib` set to the preflight baseline used value plus 256 MiB. Pod state alone never synthesizes `device_released` |
+| Admission | Production `serve` active path with `-require-terminal-evidence`, `-auth-config` named `owner`, `observer` (`evidence_observer`), and `reader` (`read_only`) callers, `-margin-mib=512`, `-max-age=30s`, `-declared-max-age-millis=30000`, `-require-declared-source=true`, `-expected-declared-source=static-capacity`, `-max-live-leases-per-card=1`, `-idle-after=3s`, `-interval=1s`, and a file journal under the persistent host journal directory |
+| Node telemetry | Production `telemetry collect` in a collector Deployment samples real `nvidia-smi` every second with the six-column query (`index,memory.total,memory.used,memory.free,uuid,pci.bus_id`), reads the immutable `declared.json` view (`declared_free_mib = memory.total`, `used_slices = 0`, `declared_source = static-capacity`), and atomically writes a shared snapshot file mounted read-only into the admission, extender, and observer Pods. `static-capacity` is an explicit immutable declaration with no allocator identity and no synthesized declared timestamp; an `allocator` source requires `allocator_id`, `allocator_epoch`, `allocator_sequence`, and a fresh nonzero `declared_sampled_at_millis` and is not used by this prepared phase. Missing, stale, or future measured samples fail closed |
+| Extender | Production lease-aware `extender` with `-margin-mib=512`, `-max-age=30s`, `-declared-max-age-millis=30000`, `-require-declared-source=true`, `-expected-declared-source=static-capacity`, `-telemetry-snapshot` on the shared real snapshot, `-lease-admission-url=http://admission:8080`, `-lease-token-env=ADMISSION_LEASE_TOKEN`, and `-require-lease`; the token is the `read_only` reader credential. Standard secondary kube-scheduler uses this extender |
+| Lease-gate controller | Production `lease-gate-controller` with the owner credential, `-node`, `-card`, `-namespace`, `-unscheduled-timeout=30s`, and the mutating webhook listener with the webhook TLS Secret (`-webhook-listen=:9443`, `-webhook-cert`, `-webhook-key`, `-webhook-scheduler-name=gpu-reconcile-scheduler`, `-webhook-enforce-scheduler=true`); it reserves a pending lease, binds the real Pod UID, activates the lease, writes the lease annotations, and removes the `gpu-reconcile/lease-bound` scheduling gate |
+| Mutating webhook | `MutatingWebhookConfiguration` for Pod `CREATE` in the run namespace with `failurePolicy: Fail`, `reinvocationPolicy: Never`, the webhook TLS CA bundle, and the Service targeting port 9443. It injects the lease scheduling gate and sets `schedulerName: gpu-reconcile-scheduler` on matching GPU Pods and rejects GPU Pods that request another scheduler |
+| Observer | Production `lease-controller -role=observer` with the `evidence_observer` credential for `/complete` and `/abort` and a separate `read_only` credential for `GET /live-leases` hydration as defined by ADR 0028; `-device-release-source=static-capacity` reads the shared collector snapshot, `-device-release-max-age=30s`, and `-device-release-baseline-used-mib` set to the preflight baseline used value plus 256 MiB. Pod state alone never synthesizes `device_released`; release evidence requires the bound Pod UID gone, no competing live lease on the card, and a fresh card-baseline sample |
 | Harness | Orchestrates deployment and reads `GET /status` with the `read_only` reader caller and observer `/metrics`, plus real `nvidia-smi`; sends zero lease mutation requests (`/reserve`, `/bind`, `/activate`, `/heartbeat`, `/complete`, `/abort`, `/unreserve`) and submits no terminal evidence. `harness_lease_mutation_requests` must be 0 in every row |
 
 The run commit must include the ADR 0028 ordered evidence v2 and observer
-recovery behavior. The prepared deployment manifests must be checked against
-that commit's observer flags before the first owner-gated run.
+recovery behavior plus the ADR 0029 declared-source, one-live-lease,
+persistent-journal, webhook-enrollment, and collector-snapshot contracts. The
+prepared deployment manifests must be checked against that commit's component
+flags before the first owner-gated run; no manifest is executed in the
+repository.
 
 ### Fixed parameters
 
@@ -518,9 +524,12 @@ that commit's observer flags before the first owner-gated run.
 | Host | Native Linux single node, one GPU, time-slicing replicas 4, non-DRA |
 | Request | 4096 MiB, 1 `nvidia.com/gpu` slice, `-margin-mib=512` |
 | Snapshot freshness | maximum sample age 30 s; refresh interval 1 s |
+| Declared source | `static-capacity` with no allocator identity or timestamp; `allocator` requires explicit allocator identity and a fresh sample |
+| Live leases per card | 1 pending or active lease |
+| Admission journal | Persistent host directory mounted at `/var/lib/gpu-reconcile` |
 | Baseline | 10 `nvidia-smi` samples at 1 s intervals; baseline used is the median; drift tolerance 256 MiB |
 | Repeats / seed / order | 3 trials / 20261230 / shuffled and recorded per trial |
-| Scheduling gate | `gpu-reconcile/lease-bound` |
+| Scheduling gate | `gpu-reconcile/lease-bound`, injected by the webhook together with `schedulerName: gpu-reconcile-scheduler` |
 | Probe Pod | CUDA probe `--mib 4096 --hold-seconds 120 --release-delay 10 --touch`; termination grace 25 s |
 | Delete probe offset | 5000 ms after the delete request |
 | Device release | A fresh real node telemetry sample with used memory at or below preflight baseline used plus 256 MiB; the observer baseline argument is preflight median used plus 256 MiB |
@@ -530,11 +539,13 @@ that commit's observer flags before the first owner-gated run.
 
 - Sample the idle baseline and require the preflight stability criterion before
   deploying or running any trial.
-- Create the gated probe Pod with `schedulerName: gpu-reconcile-scheduler` and
-  the CUDA probe. Wait for the production gate controller to create the lease,
-  bind the real Pod UID, activate the lease, annotate the Pod, and remove the
-  scheduling gate; verify the lease is active with matching Pod UID, card, and
-  node, and that the Pod starts only through the extender path.
+- Create the probe Pod without `schedulerName` or a scheduling gate; the
+  mutating webhook adds the `gpu-reconcile/lease-bound` gate and sets
+  `schedulerName: gpu-reconcile-scheduler`. Wait for the production gate
+  controller to create the lease, bind the real Pod UID, activate the lease,
+  annotate the Pod, and remove the scheduling gate; verify the lease is active
+  with matching Pod UID, card, and node, and that the Pod starts only through
+  the extender path.
 - Wait for the probe log line `ALLOCATED` and verify measured used memory shows
   the held allocation.
 - Delete the Pod with the pre-registered grace period and wait for both
@@ -594,21 +605,38 @@ error exits 1. No failed criterion is converted into a pass.
 ### Commands, handoff, and boundary
 
 ```bash
+export APPROVED_BY=<owner> APPROVAL_REFERENCE=<approval-id>
+export APPROVAL_SCOPE=native-linux-closed-loop
+export REVIEWER=<reviewer> REVIEWER_HANDOFF_REFERENCE=<review-id>
 python3 experiments/single-node/harness.py closed-loop \
-  --output-dir <dir> --owner-approved --require-native-linux
+  --output-dir <dir> --owner-approved --approved-by <owner> \
+  --approval-reference <approval-id> --approval-scope native-linux-closed-loop \
+  --reviewer <reviewer> --reviewer-handoff-reference <review-id> \
+  --require-native-linux
 python3 experiments/single-node/render_results.py --closed-loop-handoff <dir>
-bash experiments/single-node/env/run_native_closed_loop.sh --owner-approved
+bash experiments/single-node/env/run_native_closed_loop.sh --owner-approved \
+  --approved-by <owner> --approval-reference <approval-id> \
+  --approval-scope native-linux-closed-loop --reviewer <reviewer> \
+  --reviewer-handoff-reference <review-id>
 ```
 
-`harness.py closed-loop` refuses to run without `--owner-approved` and on any
-non-native host. It writes `closed_loop_trials.csv`, `closed_loop_summary.json`,
-and `metadata.json` with schema `single-node-closed-loop-metadata/v1`, kind
+`harness.py closed-loop` refuses to run without `--owner-approved`, a complete
+`approved_by`/`approval_reference`/`approval_scope` record for
+`native-linux-closed-loop`, a separate reviewer handoff (`self_attestation:
+false`, reviewer different from `approved_by`), a clean source tree with no
+untracked non-ignored files, and the source commit/tree/archive hash. It
+writes `closed_loop_trials.csv`, `closed_loop_summary.json`, and
+`metadata.json` with schema `single-node-closed-loop-metadata/v1`, kind
 `closed-loop`, mode `native-closed-loop`, `claim_grade: true` only after all
-criteria complete, baseline and telemetry counts, the timer-arm asymmetry, and
-provenance. `render_results.py --closed-loop-handoff` validates the pre-registered
-grid, recomputes the summary from raw rows, requires native Linux, complete
-provenance, claim-grade scope, stable baseline, and all criteria; it does not
-render paper numbers. The owner-gated runner archives sanitized
+criteria complete, baseline and telemetry counts, the timer-arm asymmetry,
+the ADR 0029 deployment contract (`static-capacity`, persistent journal, one
+live lease per card, webhook scheduler enrollment, shared collector snapshot),
+approval, reviewer handoff, source provenance, and provenance.
+`render_results.py --closed-loop-handoff` validates the pre-registered grid,
+recomputes the summary from raw rows, requires native Linux, complete
+provenance, approval and reviewer records, source commit/tree/archive hash,
+the deployment contract, claim-grade scope, stable baseline, and all criteria;
+it does not render paper numbers. The owner-gated runner archives sanitized
 `transcripts/preflight.log`, `transcripts/closed-loop.log`, and
 `transcripts/handoff.log`, and writes `manifest.json` and `SHA256SUMS` only
 after preflight, the closed-loop phase, and the handoff check all pass.
@@ -672,11 +700,13 @@ The harness never turns a missing prerequisite into a pass:
 | `metadata.json` | Platform, GPU model/driver, grid, expected counts, timestamps, status, and provenance |
 
 Metadata `provenance` in collect, cluster, lease-only, and closed-loop runs
-contains exactly `git_commit`, `tracked_tree` (`clean` or `dirty`), and
-`scripts`, which maps relative paths of the harness, `single_node.py`,
-`preflight.sh`, `experiments/k3s-gpu-smoke/run.sh`, `run_native_linux.sh`,
+contains exactly `git_commit`, `tracked_tree` (`clean` or `dirty`, where
+tracked changes and untracked non-ignored files are dirty), and `scripts`,
+which maps relative paths of the harness, `single_node.py`, `preflight.sh`,
+`experiments/k3s-gpu-smoke/run.sh`, `run_native_linux.sh`,
 `run_wsl_platform_limited.sh`, and `run_native_closed_loop.sh` to their SHA-256
-digests. Grid metadata
+digests. Closed-loop metadata also records `approval`, `reviewer_handoff`,
+`source` (commit/tree/archive SHA-256), and `deployment_contract`. Grid metadata
 `margins_mib` and `expected.decision_rows` are generated
 from the same ordered, deduplicated margin list that `derive_decision_rows` and
 `summarize_collect` use, so future runs cannot record margins or expected row
@@ -720,10 +750,15 @@ when its `actual_startup_failure_observed` summary flag is false. The
 owner-gated claim-grade entry point is the native Linux runner:
 
 ```bash
+export APPROVED_BY=<owner> APPROVAL_REFERENCE=<approval-id>
+export APPROVAL_SCOPE=native-linux-claim-grade
+export REVIEWER=<reviewer> REVIEWER_HANDOFF_REFERENCE=<review-id>
 bash experiments/single-node/env/run_native_linux.sh
 ```
 
-It refuses WSL2 and a dirty tracked tree, requires a fresh output root, runs
+It refuses WSL2, a dirty tracked tree or untracked non-ignored source files,
+missing approval fields, a wrong approval scope, or a reviewer handoff that is
+missing or equals `approved_by`, requires a fresh output root, runs
 read-only preflight, the touch canary, the k3s GPU smoke, collect, and cluster
 in fixed order, and writes `manifest.json` and `SHA256SUMS` only when every
 stage passes; any failure retains partial output without a manifest or
@@ -814,7 +849,8 @@ transcripts. See [platform-limited/README.md](platform-limited/README.md).
   with the harness as evidence observer. It does not run a production
   lease-controller Pod or a DRA driver. The separate pre-registered native
   closed-loop deployment phase (Experiment 3) uses the production
-  lease-gate controller, observer, lease-aware extender, and real node
+  lease-gate controller with webhook scheduler enrollment, observer,
+  lease-aware extender, admission service, and collector-owned real node
   telemetry/device-release observation; it remains owner-gated and unrun.
 - Baseline occupancy, display usage, driver state, and another process on the
   laptop shift measured free memory. Compare paired cells within one run and

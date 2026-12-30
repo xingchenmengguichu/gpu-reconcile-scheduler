@@ -16,31 +16,97 @@
 #                experiments/single-node/results/native-closed-loop-<UTC>)
 #   PYTHON_BIN   Python 3 interpreter (default: python3)
 #   OWNER_APPROVED_NATIVE_CLOSED_LOOP=1 is equivalent to --owner-approved.
+#   APPROVED_BY, APPROVAL_REFERENCE, APPROVAL_SCOPE record the owner approval;
+#   APPROVAL_SCOPE must be native-linux-closed-loop.
+#   REVIEWER and REVIEWER_HANDOFF_REFERENCE record separate reviewer handoff
+#   fields; the reviewer must differ from approved_by (no self-attestation).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 python_bin="${PYTHON_BIN:-python3}"
 owner_approved="${OWNER_APPROVED_NATIVE_CLOSED_LOOP:-0}"
-
-for argument in "$@"; do
-  case "$argument" in
-    --owner-approved)
-      owner_approved="1"
-      ;;
-    *)
-      printf 'run-native-closed-loop: unknown argument: %s\n' "$argument" >&2
-      exit 1
-      ;;
-  esac
-done
+approved_by="${APPROVED_BY:-}"
+approval_reference="${APPROVAL_REFERENCE:-}"
+approval_scope="${APPROVAL_SCOPE:-}"
+reviewer="${REVIEWER:-}"
+reviewer_handoff_reference="${REVIEWER_HANDOFF_REFERENCE:-}"
 
 fail() {
   printf 'run-native-closed-loop: %s\n' "$*" >&2
   exit 1
 }
 
+while (( $# > 0 )); do
+  case "$1" in
+    --owner-approved)
+      owner_approved="1"
+      shift
+      ;;
+    --approved-by)
+      [ $# -ge 2 ] || fail "--approved-by requires a value"
+      approved_by="$2"
+      shift 2
+      ;;
+    --approved-by=*)
+      approved_by="${1#*=}"
+      shift
+      ;;
+    --approval-reference)
+      [ $# -ge 2 ] || fail "--approval-reference requires a value"
+      approval_reference="$2"
+      shift 2
+      ;;
+    --approval-reference=*)
+      approval_reference="${1#*=}"
+      shift
+      ;;
+    --approval-scope)
+      [ $# -ge 2 ] || fail "--approval-scope requires a value"
+      approval_scope="$2"
+      shift 2
+      ;;
+    --approval-scope=*)
+      approval_scope="${1#*=}"
+      shift
+      ;;
+    --reviewer)
+      [ $# -ge 2 ] || fail "--reviewer requires a value"
+      reviewer="$2"
+      shift 2
+      ;;
+    --reviewer=*)
+      reviewer="${1#*=}"
+      shift
+      ;;
+    --reviewer-handoff|--reviewer-handoff-reference)
+      [ $# -ge 2 ] || fail "--reviewer-handoff-reference requires a value"
+      reviewer_handoff_reference="$2"
+      shift 2
+      ;;
+    --reviewer-handoff=*|--reviewer-handoff-reference=*)
+      reviewer_handoff_reference="${1#*=}"
+      shift
+      ;;
+    *)
+      fail "unknown argument: $1"
+      ;;
+  esac
+done
+
 if [ "$owner_approved" != "1" ]; then
   fail "owner-gated native closed-loop phase requires explicit owner approval (pass --owner-approved or set OWNER_APPROVED_NATIVE_CLOSED_LOOP=1); no run started"
+fi
+if [ -z "$approved_by" ] || [ -z "$approval_reference" ] || [ -z "$approval_scope" ]; then
+  fail "owner-gated native closed-loop phase requires recorded approval fields (--approved-by, --approval-reference, --approval-scope or matching environment variables); no run started"
+fi
+if [ "$approval_scope" != "native-linux-closed-loop" ]; then
+  fail "native closed-loop approval scope '$approval_scope' does not match 'native-linux-closed-loop'; no run started"
+fi
+if [ -z "$reviewer" ] || [ -z "$reviewer_handoff_reference" ]; then
+  fail "native closed-loop run requires a separate reviewer handoff (--reviewer and --reviewer-handoff-reference or matching environment variables); no run started"
+fi
+if [ "${reviewer,,}" = "${approved_by,,}" ]; then
+  fail "reviewer handoff must be separate from approved_by (no self-attestation); no run started"
 fi
 
 host_system="$(uname -s 2>/dev/null || true)"
@@ -65,18 +131,34 @@ fi
 cd "$root"
 
 if ! command -v git >/dev/null 2>&1; then
-  fail "git not found; a claim-grade run requires a clean tracked repository"
+  fail "git not found; a claim-grade run requires a clean source repository"
 fi
 if ! git_commit="$(git -C "$root" rev-parse HEAD 2>/dev/null | tr -d '\r')" || [ -z "$git_commit" ]; then
   fail "cannot determine git commit; a claim-grade run requires a tracked repository"
 fi
-if ! tracked_status="$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null | tr -d '\r')"; then
-  fail "cannot inspect tracked files with git status"
+if ! repo_status="$(git -C "$root" status --porcelain --untracked-files=all 2>/dev/null | tr -d '\r')"; then
+  fail "cannot inspect source files with git status"
 fi
-if [ -n "$tracked_status" ]; then
-  fail "tracked files are dirty; commit or revert them before a claim-grade run"
+if [ -n "$repo_status" ]; then
+  if printf '%s\n' "$repo_status" | grep -qv '^?? '; then
+    fail "tracked files are dirty; commit or revert them before a claim-grade run"
+  fi
+  fail "untracked source files are present; remove or commit them before a claim-grade run"
 fi
 tracked_tree="clean"
+if ! git_tree="$(git -C "$root" rev-parse 'HEAD^{tree}' 2>/dev/null | tr -d '\r')" || [ -z "$git_tree" ]; then
+  fail "cannot determine source tree hash; a claim-grade run requires a complete tracked repository"
+fi
+if ! source_archive_sha256="$(
+  git -C "$root" archive --format=tar "$git_commit" 2>/dev/null | \
+    "$python_bin" -c 'import hashlib, sys
+data = sys.stdin.buffer.read()
+if not data:
+    raise SystemExit(1)
+print(hashlib.sha256(data).hexdigest())'
+)"; then
+  fail "cannot compute source archive hash; a claim-grade run requires a complete tracked repository"
+fi
 
 utc_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 started_at_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -190,7 +272,14 @@ if ! RUN_STARTED_AT="$started_at_utc" \
   RUN_HOST_MACHINE="$host_machine" \
   RUN_PYTHON_VERSION="$python_version" \
   RUN_GIT_COMMIT="$git_commit" \
+  RUN_GIT_TREE="$git_tree" \
+  RUN_SOURCE_ARCHIVE_SHA256="$source_archive_sha256" \
   RUN_TRACKED_TREE="$tracked_tree" \
+  RUN_APPROVED_BY="$approved_by" \
+  RUN_APPROVAL_REFERENCE="$approval_reference" \
+  RUN_APPROVAL_SCOPE="$approval_scope" \
+  RUN_REVIEWER="$reviewer" \
+  RUN_REVIEWER_HANDOFF_REFERENCE="$reviewer_handoff_reference" \
   RUN_GPU_AVAILABLE="$gpu_available" \
   RUN_GPU_ROWS="$gpu_rows" \
   "$python_bin" - "$output_root/environment.json" "$root" <<'PY'
@@ -254,6 +343,29 @@ environment = {
     },
     "python_version": os.environ.get("RUN_PYTHON_VERSION", "unavailable"),
     "git_commit": os.environ.get("RUN_GIT_COMMIT", "unavailable"),
+    "approval": {
+        "approved_by": os.environ.get("RUN_APPROVED_BY", ""),
+        "approval_reference": os.environ.get("RUN_APPROVAL_REFERENCE", ""),
+        "approval_scope": os.environ.get("RUN_APPROVAL_SCOPE", ""),
+    },
+    "reviewer_handoff": {
+        "reviewer": os.environ.get("RUN_REVIEWER", ""),
+        "handoff_reference": os.environ.get("RUN_REVIEWER_HANDOFF_REFERENCE", ""),
+        "self_attestation": False,
+    },
+    "source": {
+        "commit": os.environ.get("RUN_GIT_COMMIT", "unavailable"),
+        "tree": os.environ.get("RUN_GIT_TREE", "unavailable"),
+        "archive_sha256": os.environ.get("RUN_SOURCE_ARCHIVE_SHA256", "unavailable"),
+    },
+    "deployment_contract": {
+        "declared_source": "static-capacity",
+        "journal": "persistent",
+        "max_live_leases_per_card": 1,
+        "webhook_scheduler_enrollment": True,
+        "collector_snapshot": "shared-atomic",
+        "release_source": "collector-snapshot",
+    },
     "provenance": {
         "git_commit": os.environ.get("RUN_GIT_COMMIT", "unavailable"),
         "tracked_tree": os.environ.get("RUN_TRACKED_TREE", "dirty"),
@@ -296,6 +408,11 @@ closed_loop_status=0
 "$python_bin" experiments/single-node/harness.py closed-loop \
   --output-dir "$output_root/closed-loop" \
   --owner-approved \
+  --approved-by "$approved_by" \
+  --approval-reference "$approval_reference" \
+  --approval-scope "$approval_scope" \
+  --reviewer "$reviewer" \
+  --reviewer-handoff-reference "$reviewer_handoff_reference" \
   --require-native-linux >"$closed_loop_log" 2>&1 || closed_loop_status=$?
 cat "$closed_loop_log"
 archive_transcript closed-loop "$closed_loop_log"
@@ -351,6 +468,10 @@ manifest = {
     "environment_file": "environment.json",
     "environment": environment,
     "provenance": environment.get("provenance", {}),
+    "approval": environment.get("approval", {}),
+    "reviewer_handoff": environment.get("reviewer_handoff", {}),
+    "source": environment.get("source", {}),
+    "deployment_contract": environment.get("deployment_contract", {}),
     "stages": [
         {
             "name": "preflight",

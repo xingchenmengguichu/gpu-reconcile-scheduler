@@ -20,7 +20,10 @@
 > 启动失败尚未被证实。一次 WSL2 平台受限功能验证跑通了 k3s smoke 与 lease-only 流程，
 > 结果归档在 `experiments/single-node/platform-limited/`（`claim_grade=false`；其 preflight
 > 与 k3s smoke 原始日志未归档，因此这些阶段无法独立审计）；它只验证管线，不代表防 OOM
-> 实证。原生 Linux 闭环部署阶段已预注册，但由 owner 门控且尚未运行。
+> 实证。原生 Linux 闭环部署阶段已预注册，但由 owner 门控且尚未运行。ADR 0029 将
+> active-loop 镜像构建、Helm `activeLoop` 打包/部署以及打包构建/Helm/kind 验证列为
+> active 工程范围，镜像使用 digest 固定；registry 发布与供应链认证仍由 owner 门控，
+> Kustomize 仍只是 legacy 仅准入示例，DRA、MIG、多节点与 HA 仍冻结。
 
 Kubernetes 按声明请求调度 GPU。卡上可能已有请求看不见的显存和算力占用。声明能过的 Pod，启动时仍可能失败；敏感任务可能落在吵闹邻居旁边；容量可能被一条没有终态的占用记录占着。
 
@@ -57,7 +60,11 @@ Pod 等待。占用释放后，同一个 Pod 被接纳。闭环的其余部分�
 [ADR 0028](docs/adr/0028-closed-loop-evidence-and-recovery.md) 单节点闭环模式增加了只读
 租约读取、带 `-require-lease` 的 live-lease 叠加、scheduling-gate controller，以及使用独立
 `evidence_observer` 凭据的 observer；ADR 0028 增加有序终态证据、observer 恢复、统一严格路径
-与 gate-controller 前置条件。确定性合成功能实验见
+与 gate-controller 前置条件。[ADR 0029](docs/adr/0029-deployable-active-loop.md) 让闭环可部署：
+Helm `activeLoop` 是受支持安装方式，覆盖 digest 固定镜像、持久 journal 准入服务、严格
+lease-aware extender、webhook 调度器登记的 lease-gate controller、独立 observer 与
+共享快照 collector；见[Kubernetes 安装](docs/getting-started/install.md#active-loop-profile-activeloop)。
+确定性合成功能实验见
 [experiments/active-loop](experiments/active-loop/README.md)，kind 功能冒烟见
 `test/e2e/active-loop/README.md`，二者都不是 OOM 或
 claim-grade 证据。原生 Linux 闭环部署阶段预注册在

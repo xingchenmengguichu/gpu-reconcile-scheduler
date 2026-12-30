@@ -87,6 +87,12 @@ type Config struct {
 	// terminal transition. Active handlers require a positive value; zero
 	// disables the age check only on the legacy handler.
 	EvidenceMaxAgeMillis int64
+	// MaxLiveLeasesPerCard bounds how many pending or active leases may occupy
+	// one card at once. Zero keeps the legacy unlimited behavior; a positive
+	// value is enforced atomically under the store writer lock on /admit and
+	// /reserve after replay resolution, rejecting a new create with 409
+	// card_occupied. Idempotent replays are unaffected.
+	MaxLiveLeasesPerCard int
 	// Cards is the authoritative card source for admission decisions. It is
 	// required unless AllowRequestCards is explicitly enabled for trusted
 	// development callers.
@@ -156,6 +162,7 @@ type Handler struct {
 	requireActivationWindow bool
 	requireTerminalEvidence bool
 	evidenceMaxAgeMillis    int64
+	maxLiveLeasesPerCard    int
 	active                  bool
 	token                   string
 	callers                 []Caller
@@ -325,6 +332,11 @@ const ErrorCodeTerminalEvidenceRequired = "terminal_evidence_required"
 // evidence (negative/future timestamp or incomplete required flags).
 const ErrorCodeInvalidTerminalEvidence = "invalid_terminal_evidence"
 
+// ErrorCodeCardOccupied marks a create rejection because the card already has
+// the configured maximum number of pending or active leases. The journal is
+// not mutated for such a rejection and idempotent replays are unaffected.
+const ErrorCodeCardOccupied = "card_occupied"
+
 // ErrorResponse is a JSON error body. Code is an optional machine-readable
 // error kind; it is omitted for compatibility with callers that only read
 // Error.
@@ -361,6 +373,9 @@ func ValidateActiveConfig(cfg Config) error {
 	}
 	if cfg.EvidenceMaxAgeMillis <= 0 {
 		return fmt.Errorf("admission: active contract requires EvidenceMaxAgeMillis > 0")
+	}
+	if cfg.MaxLiveLeasesPerCard < 0 {
+		return fmt.Errorf("admission: MaxLiveLeasesPerCard must be >= 0")
 	}
 	return nil
 }
@@ -424,6 +439,9 @@ func newHandler(cfg Config) (*Handler, error) {
 	}
 	if cfg.EvidenceMaxAgeMillis < 0 {
 		return nil, fmt.Errorf("admission: evidence max age must be >= 0")
+	}
+	if cfg.MaxLiveLeasesPerCard < 0 {
+		return nil, fmt.Errorf("admission: MaxLiveLeasesPerCard must be >= 0")
 	}
 	if cfg.Gate.Disabled && (cfg.RequireFreshness || cfg.RequireFreshActivation || cfg.RequireActivationWindow || cfg.Gate.RequireSliceAccounting) {
 		return nil, fmt.Errorf("admission: Gate.Disabled cannot be combined with RequireFreshness, RequireFreshActivation, RequireActivationWindow, or RequireSliceAccounting")
@@ -494,6 +512,7 @@ func newHandler(cfg Config) (*Handler, error) {
 		requireActivationWindow: cfg.RequireActivationWindow,
 		requireTerminalEvidence: cfg.RequireTerminalEvidence,
 		evidenceMaxAgeMillis:    cfg.EvidenceMaxAgeMillis,
+		maxLiveLeasesPerCard:    cfg.MaxLiveLeasesPerCard,
 		active:                  false,
 		token:                   cfg.Token,
 		callers:                 append([]Caller(nil), cfg.Callers...),
@@ -1068,6 +1087,12 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 			if commitNow < 0 {
 				return &requestError{status: http.StatusInternalServerError, message: "admission: clock returned a negative timestamp"}
 			}
+			if h.maxLiveLeasesPerCard > 0 {
+				if live := countLiveLeasesOnCard(leases, placement.CardID); live >= h.maxLiveLeasesPerCard {
+					message := fmt.Sprintf("card_occupied: card %q already has %d live lease(s) (limit %d)", placement.CardID, live, h.maxLiveLeasesPerCard)
+					return &requestError{status: http.StatusConflict, message: message, code: ErrorCodeCardOccupied}
+				}
+			}
 			effective := effectiveCard(card, leases)
 			gate := h.gate
 			gate.NowMillis = commitNow
@@ -1591,6 +1616,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, out any) error {
 type requestError struct {
 	status  int
 	message string
+	code    string
 }
 
 func (e *requestError) Error() string { return e.message }
@@ -1626,6 +1652,10 @@ func (h *Handler) writeLeaseError(w http.ResponseWriter, method string, err erro
 func writeLeaseError(w http.ResponseWriter, err error) {
 	var reqErr *requestError
 	if errors.As(err, &reqErr) {
+		if reqErr.code != "" {
+			writeJSON(w, reqErr.status, ErrorResponse{Error: reqErr.message, Code: reqErr.code})
+			return
+		}
 		writeError(w, reqErr.status, reqErr.message)
 		return
 	}
@@ -1739,6 +1769,20 @@ func validateRequestID(requestID string) error {
 	return nil
 }
 
+func countLiveLeasesOnCard(leases []model.Lease, cardID string) int {
+	count := 0
+	for _, lease := range leases {
+		if lease.State != model.LeasePending && lease.State != model.LeaseActive {
+			continue
+		}
+		if lease.Placement.CardID != cardID {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
 func validateCard(c protocol.Card) error {
 	if c.ID == "" {
 		return fmt.Errorf("card has no id")
@@ -1781,6 +1825,13 @@ func validateCard(c protocol.Card) error {
 	if err := model.ValidateCardIdentity(model.Card{ID: c.ID, UUID: c.UUID, PCIAddress: c.PCIAddress}); err != nil {
 		return err
 	}
+	if err := model.ValidateCardDeclared(model.Card{
+		ID: c.ID, DeclaredSource: c.DeclaredSource,
+		AllocatorID: c.AllocatorID, AllocatorEpoch: c.AllocatorEpoch,
+		AllocatorSequence: c.AllocatorSequence, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+	}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1799,6 +1850,8 @@ func toCard(c protocol.Card) model.Card {
 		MeasuredUsedSlices: c.MeasuredUsedSlices, MeasuredSliceKnown: c.MeasuredSliceKnown,
 		MemoryMiB:       c.MemoryMiB,
 		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+		DeclaredSource: c.DeclaredSource, AllocatorID: c.AllocatorID,
+		AllocatorEpoch: c.AllocatorEpoch, AllocatorSequence: c.AllocatorSequence,
 		MeasuredFreeMiB: c.MeasuredFreeMiB,
 		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
 		MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
