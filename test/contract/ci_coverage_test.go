@@ -195,8 +195,11 @@ func TestGuardsJobRunsRequiredActionPinAndDocsChecks(t *testing.T) {
 		"bash hack/verify-active-docs.sh",
 		"bash hack/verify-action-pins.sh --self-test",
 		"bash hack/verify-action-pins.sh",
+		"bash hack/verify-chart-version.sh",
+		"bash hack/verify-image-pins.sh",
+		"bash hack/verify-workflow-pip-pins.sh",
 		"actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
-		"pip install mkdocs-material pyyaml",
+		"python -m pip install --require-hashes -r requirements/ci-requirements.txt",
 		"bash hack/build-docs.sh --strict",
 	} {
 		if !strings.Contains(guards, want) {

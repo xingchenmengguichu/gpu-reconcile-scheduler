@@ -10,8 +10,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
-  security-events: write
 
 concurrency:
   group: codeql-${{ github.ref }}
@@ -22,6 +20,10 @@ jobs:
     name: analyze go (${{ matrix.module }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
     strategy:
       fail-fast: false
       matrix:
@@ -38,12 +40,17 @@ jobs:
           - module: etcd-backend
             path: backends/etcd
             build: go build ./...
+          - module: etcd-adapter
+            path: test/integration/etcd-adapter
+            build: go build -tags k8s ./...
     defaults:
       run:
         working-directory: ${{ matrix.path }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

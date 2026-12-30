@@ -51,27 +51,14 @@ func TestActiveLoopDockerfilePinsBaseImages(t *testing.T) {
 }
 
 // TestActiveLoopWorkflowPinsActionsAndCapturesEvidence guards the scheduled
-// active-loop workflow: matching path filters, image builds through the single
-// image script, packaged Helm chart e2e, pinned actions, transcript and
-// failure diagnostics, and an always-uploaded retained artifact.
+// active-loop workflow: manual/scheduled triggers only, image builds through
+// the single image script, packaged Helm chart e2e, pinned actions, transcript
+// and failure diagnostics, and an always-uploaded retained artifact.
 func TestActiveLoopWorkflowPinsActionsAndCapturesEvidence(t *testing.T) {
 	workflow := readFixtureFile(t, ".github/workflows/active-loop-e2e.yml")
 	for _, want := range []string{
-		"pull_request:",
+		"schedule:",
 		"workflow_dispatch:",
-		`"plugins/kube-scheduler/cmd/lease-gate-controller/**"`,
-		`"plugins/kube-scheduler/cmd/lease-controller/**"`,
-		`"pkg/leaseagent/**"`,
-		`"pkg/extender/**"`,
-		`"pkg/admission/**"`,
-		`"deploy/helm/gpu-reconcile-scheduler/**"`,
-		`"deploy/images/Dockerfile.extender"`,
-		`"deploy/images/Dockerfile.lease-controller"`,
-		`"deploy/images/Dockerfile.lease-gate-controller"`,
-		`"deploy/images/Dockerfile.collector"`,
-		`"hack/build-images.sh"`,
-		`"test/e2e/active-loop/**"`,
-		`".github/workflows/active-loop-e2e.yml"`,
 		"SKIP_CLUSTER_CREATE: \"1\"",
 		"SKIP_IMAGE_BUILD: \"1\"",
 		"SCENARIO_MANIFEST: artifacts/e2e/active-loop/scenario-manifest.json",
@@ -91,14 +78,21 @@ func TestActiveLoopWorkflowPinsActionsAndCapturesEvidence(t *testing.T) {
 		"scenario-manifest.json",
 		"metadata.txt",
 		"openssl",
+		"persist-credentials: false",
 		"retention-days: 30",
 		"kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0",
 		"version: v0.33.0",
+		"version: v3.17.3",
 		"azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e",
 		"azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e",
 	} {
 		if !strings.Contains(workflow, want) {
 			t.Errorf("active-loop-e2e.yml is missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"\n  pull_request:", "\n  push:"} {
+		if strings.Contains(workflow, forbidden) {
+			t.Errorf("active-loop-e2e.yml must not duplicate required PR/push CI triggers, found %q", strings.TrimSpace(forbidden))
 		}
 	}
 	for _, removed := range []string{
@@ -555,83 +549,22 @@ func TestActiveLoopRequiredCIJob(t *testing.T) {
 	}
 }
 
-// TestActiveLoopWorkflowScheduleAndPathFilters pins the weekly schedule,
-// manual dispatch, matching push/pull-request path sets, and always-uploaded
-// artifacts of the scheduled active-loop kind workflow.
-func TestActiveLoopWorkflowScheduleAndPathFilters(t *testing.T) {
+// TestActiveLoopWorkflowIsScheduledAndManualOnly pins the weekly schedule,
+// manual dispatch, absence of duplicate required PR/push triggers, pinned
+// tool versions, and always-uploaded artifacts of the scheduled active-loop
+// kind workflow.
+func TestActiveLoopWorkflowIsScheduledAndManualOnly(t *testing.T) {
 	workflow := readFixtureFile(t, ".github/workflows/active-loop-e2e.yml")
 	schedule := yamlBlockAtHeading(t, workflow, "  schedule:")
-	for _, want := range []string{"cron:", "schedule:"} {
-		if !strings.Contains(workflow, want) {
-			t.Errorf("active-loop-e2e.yml is missing %q", want)
-		}
-	}
 	if !strings.Contains(schedule, "cron:") {
 		t.Error("active-loop-e2e.yml schedule block is missing cron")
 	}
 	if !strings.Contains(workflow, "\n  workflow_dispatch:\n") {
 		t.Error("active-loop-e2e.yml is missing workflow_dispatch")
 	}
-	push := yamlBlockAtHeading(t, workflow, "  push:")
-	pullRequest := yamlBlockAtHeading(t, workflow, "  pull_request:")
-	if !strings.Contains(push, "branches: [main]") {
-		t.Error("active-loop-e2e.yml push trigger does not restrict to main")
-	}
-	pathPattern := regexp.MustCompile(`(?m)^\s*- "([^"]+)"$`)
-	pathSet := func(block string) map[string]bool {
-		paths := make(map[string]bool)
-		for _, match := range pathPattern.FindAllStringSubmatch(block, -1) {
-			paths[match[1]] = true
-		}
-		return paths
-	}
-	pushPaths := pathSet(push)
-	pullRequestPaths := pathSet(pullRequest)
-	requiredPaths := []string{
-		"plugins/kube-scheduler/cmd/lease-gate-controller/**",
-		"plugins/kube-scheduler/cmd/lease-controller/**",
-		"pkg/leaseagent/**",
-		"pkg/extender/**",
-		"pkg/admission/**",
-		"pkg/lease/**",
-		"pkg/model/**",
-		"pkg/reconcile/**",
-		"pkg/feasibility/**",
-		"pkg/telemetry/**",
-		"pkg/cardownership/**",
-		"api/**",
-		"internal/**",
-		"cmd/gpu-reconcile-scheduler/**",
-		"deploy/helm/gpu-reconcile-scheduler/**",
-		"deploy/images/Dockerfile.extender",
-		"deploy/images/Dockerfile.lease-controller",
-		"deploy/images/Dockerfile.lease-gate-controller",
-		"deploy/images/Dockerfile.collector",
-		"hack/build-images.sh",
-		"test/e2e/active-loop/**",
-		"test/e2e/kind/scheduler-config.yaml",
-		"plugins/kube-scheduler/go.mod",
-		"plugins/kube-scheduler/go.sum",
-		"go.mod",
-		"go.sum",
-		".github/workflows/active-loop-e2e.yml",
-	}
-	for _, path := range requiredPaths {
-		if !pushPaths[path] {
-			t.Errorf("active-loop-e2e.yml push paths are missing %q", path)
-		}
-		if !pullRequestPaths[path] {
-			t.Errorf("active-loop-e2e.yml pull_request paths are missing %q", path)
-		}
-	}
-	for path := range pushPaths {
-		if !pullRequestPaths[path] {
-			t.Errorf("active-loop-e2e.yml pull_request paths are missing push path %q", path)
-		}
-	}
-	for path := range pullRequestPaths {
-		if !pushPaths[path] {
-			t.Errorf("active-loop-e2e.yml push paths are missing pull_request path %q", path)
+	for _, forbidden := range []string{"\n  push:", "\n  pull_request:"} {
+		if strings.Contains(workflow, forbidden) {
+			t.Errorf("active-loop-e2e.yml must not contain %q", strings.TrimSpace(forbidden))
 		}
 	}
 	for _, want := range []string{
@@ -643,9 +576,10 @@ func TestActiveLoopWorkflowScheduleAndPathFilters(t *testing.T) {
 		"transcript.log",
 		"failure-logs.txt",
 		"retention-days: 30",
+		"version: v3.17.3",
 	} {
 		if !strings.Contains(workflow, want) {
-			t.Errorf("active-loop-e2e.yml artifact contract is missing %q", want)
+			t.Errorf("active-loop-e2e.yml contract is missing %q", want)
 		}
 	}
 }

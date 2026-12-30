@@ -1,22 +1,22 @@
 name: e2e
 
 # The e2e smoke is optional and is not part of the required ci gate. Path
-# filters mean GitHub shows no run at all when no matching file changed; a
-# label event only re-evaluates the same filters. Add the `e2e` label and push
-# a matching path, dispatch the workflow manually, or wait for the weekly
-# schedule to force a run.
+# filters mean GitHub shows no run at all when no matching file changed;
+# adding the `e2e` label does not bypass them. Push a matching path, dispatch
+# the workflow manually, or wait for the weekly schedule to force a run.
 on:
   schedule:
     - cron: "23 4 * * 3"
   push:
     branches: [main]
     paths:
-      - "pkg/extender/**"
       - "cmd/gpu-reconcile-scheduler/**"
       - "pkg/**"
       - "internal/**"
       - "plugins/**"
       - "api/**"
+      - "backends/etcd/**"
+      - "experiments/eviction-smoke/**"
       - "deploy/**"
       - "test/e2e/**"
       - "go.mod"
@@ -25,12 +25,13 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
-      - "pkg/extender/**"
       - "cmd/gpu-reconcile-scheduler/**"
       - "pkg/**"
       - "internal/**"
       - "plugins/**"
       - "api/**"
+      - "backends/etcd/**"
+      - "experiments/eviction-smoke/**"
       - "deploy/**"
       - "test/e2e/**"
       - "go.mod"
@@ -53,6 +54,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Create kind cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
