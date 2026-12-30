@@ -662,13 +662,13 @@ jobs:
         run: helm lint deploy/helm/gpu-reconcile-scheduler
 
       - name: Helm template
-        run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler >/dev/null
+        run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --kube-version 1.35.0 >/dev/null
 
       - name: Helm lint collector
         run: helm lint deploy/helm/gpu-reconcile-scheduler --set collector.enabled=true --set collector.image.repository=registry.example/collector --set collector.image.tag=ci --set admin.enabled=true --set admin.existingSecret=ci-admin
 
       - name: Helm template collector
-        run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --set collector.enabled=true --set collector.image.repository=registry.example/collector --set collector.image.tag=ci --set admin.enabled=true --set admin.existingSecret=ci-admin >/dev/null
+        run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --kube-version 1.35.0 --set collector.enabled=true --set collector.image.repository=registry.example/collector --set collector.image.tag=ci --set admin.enabled=true --set admin.existingSecret=ci-admin >/dev/null
 
       - name: Helm render fixtures
         run: bash hack/verify-chart.sh

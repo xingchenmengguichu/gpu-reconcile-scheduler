@@ -22,7 +22,7 @@ fail() {
   exit 1
 }
 render() {
-  helm template gpu-reconcile-scheduler "$chart" "$@"
+  helm template gpu-reconcile-scheduler "$chart" --kube-version 1.35.0 "$@"
 }
 check_security_context() {
   local py=python
@@ -1707,7 +1707,7 @@ users:
   user: {}
 EOF
 render_with_fake_api() {
-  KUBECONFIG="$tmp/fake-kubeconfig" helm template gpu-reconcile-scheduler "$chart" "$@" --dry-run=server --disable-openapi-validation
+  KUBECONFIG="$tmp/fake-kubeconfig" helm template gpu-reconcile-scheduler "$chart" --kube-version 1.35.0 "$@" --dry-run=server --disable-openapi-validation
 }
 if lookup_output="$(render_with_fake_api "${active_loop_req[@]}" 2>&1)"; then
   fail "activeLoop install must fail when the retained admission PVC exists without existingClaim"

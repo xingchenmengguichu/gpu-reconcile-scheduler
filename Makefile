@@ -134,7 +134,7 @@ images:
 	bash hack/build-images.sh
 
 helm:
-	helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler >/dev/null
+	helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --kube-version 1.35.0 >/dev/null
 	bash hack/verify-chart.sh
 
 version:
