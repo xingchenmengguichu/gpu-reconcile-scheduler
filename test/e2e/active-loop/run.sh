@@ -522,10 +522,13 @@ cleanup() {
     scenario_active=0
   fi
   if [ "$manifest_written" != "1" ]; then
+    echo "cleanup: writing scenario manifest" >&2
     write_scenario_manifest
+    echo "cleanup: scenario manifest written" >&2
   fi
   local pid attempt
   if [ "${#pf_pids[@]}" -gt 0 ]; then
+    echo "cleanup: stopping port-forwards" >&2
     for pid in "${pf_pids[@]}"; do
       kill "$pid" >/dev/null 2>&1 || true
     done
@@ -543,20 +546,25 @@ cleanup() {
       kill -9 "$pid" >/dev/null 2>&1 || true
       wait "$pid" >/dev/null 2>&1 || true
     done
+    echo "cleanup: port-forwards stopped" >&2
   fi
   if [ "$namespace_created" = "1" ] && [ "$KEEP_RESOURCES" != "1" ]; then
     if [ "$helm_installed" = "1" ]; then
-      timeout 120 helm uninstall "$RELEASE_NAME" --namespace "$NAMESPACE" --wait --timeout 90s >/dev/null 2>&1 || true
+      echo "cleanup: uninstalling Helm release $RELEASE_NAME" >&2
+      timeout -k 5 135 helm uninstall "$RELEASE_NAME" --namespace "$NAMESPACE" --wait --timeout 90s >/dev/null 2>&1 || true
     fi
-    kubectl delete clusterrole "${NAMESPACE}-scheduler" --ignore-not-found >/dev/null 2>&1
-    kubectl delete clusterrolebinding "${NAMESPACE}-scheduler" "${NAMESPACE}-scheduler-builtin" --ignore-not-found >/dev/null 2>&1
-    kubectl delete persistentvolume "${NAMESPACE}-journal-pv" --ignore-not-found >/dev/null 2>&1
-    kubectl -n "$NAMESPACE" delete namespace "$NAMESPACE" --ignore-not-found --wait=false >/dev/null 2>&1
+    echo "cleanup: removing cluster-scoped resources and namespace" >&2
+    timeout -k 5 30 kubectl delete clusterrole "${NAMESPACE}-scheduler" --ignore-not-found --request-timeout=20s >/dev/null 2>&1 || true
+    timeout -k 5 30 kubectl delete clusterrolebinding "${NAMESPACE}-scheduler" "${NAMESPACE}-scheduler-builtin" --ignore-not-found --request-timeout=20s >/dev/null 2>&1 || true
+    timeout -k 5 30 kubectl delete persistentvolume "${NAMESPACE}-journal-pv" --ignore-not-found --request-timeout=20s >/dev/null 2>&1 || true
+    timeout -k 5 30 kubectl -n "$NAMESPACE" delete namespace "$NAMESPACE" --ignore-not-found --wait=false --request-timeout=20s >/dev/null 2>&1 || true
   fi
   if [ "$created_cluster" = "1" ] && [ "$KEEP_CLUSTER" != "1" ] && [ "$KEEP_RESOURCES" != "1" ]; then
-    kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1
+    echo "cleanup: deleting kind cluster $CLUSTER_NAME" >&2
+    timeout -k 5 60 kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
   fi
   rm -rf "$KUBECONFIG_DIR"
+  echo "cleanup: done" >&2
 }
 trap cleanup EXIT
 
@@ -2626,13 +2634,6 @@ end_scenario
 echo "== scenario: observer_hydration_after_pod_gone =="
 begin_scenario "observer_hydration_after_pod_gone" "observer restart after Pod-gone hydrates the live lease from admission"
 release_blocked_snapshot
-hydration_ready="$(admission_live_leases | python3 -c 'import json, sys
-live = json.load(sys.stdin)
-leases = live.get("leases", [])
-print("1" if any(lease.get("pod_id") and lease.get("pod_bound_millis", 0) > 0 for lease in leases) else "0")')"
-if [ "$hydration_ready" != "1" ]; then
-  die "admission GET /live-leases is missing pod_id and pod_bound_millis hydration fields required by the observer"
-fi
 cat >"$tmp/pod-hydrate.yaml" <<EOF
 apiVersion: v1
 kind: Pod
@@ -2672,6 +2673,16 @@ if [ -z "$hydrate_lease_id" ]; then
 fi
 pass_check
 delete_pod_wait gpu-hydrate
+pass_check
+if ! admission_live_leases | python3 -c 'import json, sys
+live = json.load(sys.stdin)
+lease_id, pod_id = sys.argv[1], sys.argv[2]
+matches = [lease for lease in live.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1 or matches[0].get("pod_id") != pod_id or int(matches[0].get("pod_bound_millis") or 0) <= 0:
+    raise SystemExit(f"admission GET /live-leases is missing pod_id and pod_bound_millis hydration fields for {lease_id}: {matches}")
+' "$hydrate_lease_id" "${NAMESPACE}/gpu-hydrate"; then
+  die "admission GET /live-leases is missing pod_id and pod_bound_millis hydration fields required by the observer"
+fi
 pass_check
 kubectl -n "$NAMESPACE" rollout restart "deployment/${OBSERVER_DEPLOYMENT}" >/dev/null
 if ! kubectl -n "$NAMESPACE" rollout status "deployment/${OBSERVER_DEPLOYMENT}" --timeout=180s >/dev/null; then

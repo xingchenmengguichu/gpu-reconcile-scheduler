@@ -35,8 +35,9 @@ require a code-owner review while the project is solo.
 
 `main` and `dev` require three contexts. `ci gate` is the aggregate job in
 [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that waits for
-`build and test`, `modules and provenance`, `repository guards`, and `dco
-sign-off`. A failure in any of them fails the gate. Only `dco sign-off` may
+`build and test`, `modules and provenance`, `repository guards`, `image matrix
+build and smoke`, `dco sign-off`, and `kind active-loop chart`. A failure in any
+of them fails the gate. Only `dco sign-off` may
 skip, and only on a non-pull-request event; any other skipped result fails the
 gate. The `historical checks` job runs on the same workflow triggers but is not
 required and is not a dependency of `ci gate`. `dependency review` runs on

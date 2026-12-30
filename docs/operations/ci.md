@@ -59,8 +59,10 @@ workflow avoids `continue-on-error` for correctness checks.
 | `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs (ADR 0028 and active-loop artifacts), action-pin guard and self-test, strict MkDocs build, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
 | `ci` | `main pull request source guard` | inside `repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
-guards`, `image matrix build and smoke`, `dco sign-off`, and
-`kind active-loop chart`. It fails when a
+| `ci` | `historical checks` | same as `ci` | none; optional full history suite: full gofmt, root vet and race tests, version, evidence reproduction, historical docs, layout, action pins, rulesets, chart version, image pins, release helper tests, real etcd integration, golangci-lint (root and nested modules), govulncheck, goreleaser, actionlint, markdownlint, MkDocs, dashboards, observability, Helm, and kustomize checks | - | no |
+| `ci` | `image matrix build and smoke` | same as `ci` | none; builds every image from `hack/build-images.sh --list` with BuildKit (load only, no push), checks non-root users and OCI version/revision labels, runs entrypoint smoke checks, validates digests, and runs release helper script tests | - | yes |
+| `ci` | `kind active-loop chart` | same as `ci` | none; builds the image matrix and installs the packaged `activeLoop` Helm chart in single-node kind, runs the strict active-loop scenario manifest with synthetic telemetry/device-release fixtures | - | yes |
+| `ci` | `ci gate` | after `build and test`, `modules and provenance`, `repository guards`, `image matrix build and smoke`, `dco sign-off`, and `kind active-loop chart`; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
 | `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`, `analyze go (etcd-backend)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
 | `dependency review` | `dependency review` | pull request | none | - | no; required context |
@@ -80,11 +82,15 @@ guards`, `image matrix build and smoke`, `dco sign-off`, and
 ## What the gate does not cover
 
 `ci gate` depends on `build and test`, `modules and provenance`,
-guards`, `image matrix build and smoke`, `dco sign-off`, and
-`kind active-loop chart`. It fails when a
-`dependency review` and CodeQL run on every pull request with no path filter
-and are required. A green `ci gate` therefore means the active package
-verification, root and nested-module lint, active fuzz smoke, single-node
+`repository guards`, `image matrix build and smoke`, `dco sign-off`, and
+`kind active-loop chart`. `historical checks`, `plugin`, `e2e`,
+`active-loop-e2e`, `dra-e2e`, `observability-live`, `release-dry-run`,
+`fuzz-nightly`, `publish-images`, and Scorecard are separate or non-required
+checks and remain optional contexts; kind e2e is path-filtered, has a weekly
+schedule, and needs Docker and kind. `dependency review` and CodeQL run on every
+pull request with no path filter and are required. A green `ci gate` therefore
+means the active package verification, root and nested-module lint, active fuzz
+smoke, single-node
 runner tests, static observability and dashboard tests, observability asset and
 Prometheus rule unit tests, provenance locks, nested module unit checks, the
 lightweight repository guards including action pins and strict MkDocs, the full
