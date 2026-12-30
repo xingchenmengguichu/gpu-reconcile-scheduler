@@ -86,10 +86,6 @@ func newWebhookMuxWithConfig(config webhookConfig) *http.ServeMux {
 	return mux
 }
 
-func handleMutatePod(w http.ResponseWriter, r *http.Request) {
-	handleMutatePodWithConfig(w, r, webhookConfig{})
-}
-
 func handleMutatePodWithConfig(w http.ResponseWriter, r *http.Request, config webhookConfig) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -137,10 +133,6 @@ func recordWebhookRequest(config webhookConfig, outcome string) {
 	if config.Registry != nil {
 		config.Registry.Add("lease_gate_controller_webhook_requests_total", metrics.Labels{"outcome": outcome}, 1)
 	}
-}
-
-func mutatePodAdmission(request *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
-	return mutatePodAdmissionWithConfig(request, webhookConfig{})
 }
 
 func mutatePodAdmissionWithConfig(request *admissionv1.AdmissionRequest, config webhookConfig) *admissionv1.AdmissionResponse {
