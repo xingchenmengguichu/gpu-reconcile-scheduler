@@ -15,6 +15,11 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 type fakeLiveLeaseReader struct {
@@ -185,6 +190,297 @@ func TestObserverReconcileRequiresPodGoneAndIndependentRelease(t *testing.T) {
 	if releases.loadCount() != 5 {
 		t.Fatalf("device release loads = %d, want one per reconcile pass (5)", releases.loadCount())
 	}
+}
+
+type fakePodGetter struct {
+	mu    sync.Mutex
+	pods  map[string]*corev1.Pod
+	err   error
+	calls []string
+}
+
+func newFakePodGetter() *fakePodGetter {
+	return &fakePodGetter{pods: make(map[string]*corev1.Pod)}
+}
+
+func podGetterKey(namespace, name string) string {
+	return namespace + "/" + name
+}
+
+func (g *fakePodGetter) set(pod *corev1.Pod) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pods[podGetterKey(pod.Namespace, pod.Name)] = pod.DeepCopy()
+}
+
+func (g *fakePodGetter) remove(namespace, name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.pods, podGetterKey(namespace, name))
+}
+
+func (g *fakePodGetter) setError(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.err = err
+}
+
+func (g *fakePodGetter) callCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.calls)
+}
+
+func (g *fakePodGetter) GetPod(_ context.Context, namespace, name string) (*corev1.Pod, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls = append(g.calls, podGetterKey(namespace, name))
+	if g.err != nil {
+		return nil, g.err
+	}
+	pod, ok := g.pods[podGetterKey(namespace, name)]
+	if !ok {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, name)
+	}
+	return pod.DeepCopy(), nil
+}
+
+func kubePodForObserver(namespace, name, uid string, phase corev1.PodPhase, leaseID string) *corev1.Pod {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace,
+			Name:      name,
+			UID:       types.UID(uid),
+		},
+		Status: corev1.PodStatus{Phase: phase},
+	}
+	if leaseID != "" {
+		pod.Annotations = map[string]string{
+			leaseagent.AnnotationLeaseID:     leaseID,
+			leaseagent.AnnotationLeaseCardID: "card-a",
+			leaseagent.AnnotationLeaseNode:   "node-a",
+		}
+	}
+	return pod
+}
+
+func TestObserverDirectLookupConfirmsPodGone(t *testing.T) {
+	t.Run("cache miss keeps pod present until API deletion", func(t *testing.T) {
+		live := &fakeLiveLeaseReader{}
+		live.set(observerLiveLease("lease-1", "uid-1", model.LeaseActive))
+		releases := newFakeDeviceReleaseProbe()
+		releases.set("card-a", "node-a", 8_500, true)
+		agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 500})
+		client := &keyedLeaseClient{}
+		getter := newFakePodGetter()
+		getter.set(kubePodForObserver("default", "pod-uid-1", "uid-1", corev1.PodRunning, ""))
+		observer := newObserverReconciler(client, live, releases, agent, metrics.New())
+		observer.podLookup = getter
+
+		if err := observer.Reconcile(context.Background(), nil, 1_000); err != nil {
+			t.Fatal(err)
+		}
+		if err := observer.Reconcile(context.Background(), nil, 7_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("cache miss produced action = %+v, want none", client.calls)
+		}
+		if getter.callCount() != 2 {
+			t.Fatalf("pod lookup calls = %d, want one per pass", getter.callCount())
+		}
+
+		getter.remove("default", "pod-uid-1")
+		if err := observer.Reconcile(context.Background(), nil, 8_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("deleted pod before grace produced action = %+v, want none", client.calls)
+		}
+		if err := observer.Reconcile(context.Background(), nil, 9_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 1 || client.calls[0].Kind != leaseagent.ActionAbort ||
+			client.calls[0].Evidence == nil {
+			t.Fatalf("deleted pod after grace calls = %+v, want one abort with evidence", client.calls)
+		}
+		ev := client.calls[0].Evidence
+		if ev.PodUID != "uid-1" || ev.LeaseID != "lease-1" || ev.PodGoneAtMillis != 8_000 ||
+			ev.DeviceReleasedAtMillis != 8_500 || ev.ObservedAtMillis != 8_500 {
+			t.Fatalf("direct lookup evidence = %+v, want pod-gone 8000 and release 8500", ev)
+		}
+	})
+
+	t.Run("recreated same name different uid confirms old uid gone", func(t *testing.T) {
+		live := &fakeLiveLeaseReader{}
+		live.set(observerLiveLease("lease-recreated", "uid-old", model.LeaseActive))
+		releases := newFakeDeviceReleaseProbe()
+		releases.set("card-a", "node-a", 1_050, true)
+		agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 500})
+		client := &keyedLeaseClient{}
+		getter := newFakePodGetter()
+		getter.set(kubePodForObserver("default", "pod-uid-old", "uid-new", corev1.PodRunning, ""))
+		observer := newObserverReconciler(client, live, releases, agent, nil)
+		observer.podLookup = getter
+
+		if err := observer.Reconcile(context.Background(), nil, 1_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("recreated pod before grace calls = %+v, want none", client.calls)
+		}
+		if err := observer.Reconcile(context.Background(), nil, 1_600); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 1 || client.calls[0].Kind != leaseagent.ActionAbort ||
+			client.calls[0].Evidence == nil {
+			t.Fatalf("recreated pod after grace calls = %+v, want abort with evidence", client.calls)
+		}
+		ev := client.calls[0].Evidence
+		if ev.PodUID != "uid-old" || ev.LeaseID != "lease-recreated" ||
+			ev.PodGoneAtMillis != 1_000 || ev.DeviceReleasedAtMillis != 1_050 {
+			t.Fatalf("recreated pod evidence = %+v, want old UID gone at 1000", ev)
+		}
+	})
+
+	t.Run("selection finds replacement pod claiming this lease is blocked", func(t *testing.T) {
+		live := &fakeLiveLeaseReader{}
+		live.set(observerLiveLease("lease-claim", "uid-original", model.LeaseActive))
+		releases := newFakeDeviceReleaseProbe()
+		releases.set("card-a", "node-a", 1_050, true)
+		agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+		client := &keyedLeaseClient{}
+		registry := metrics.New()
+		getter := newFakePodGetter()
+		getter.set(kubePodForObserver("default", "pod-uid-original", "uid-replacement", corev1.PodRunning, "lease-claim"))
+		observer := newObserverReconciler(client, live, releases, agent, registry)
+		observer.podLookup = getter
+
+		if err := observer.Reconcile(context.Background(), nil, 1_000); err != nil {
+			t.Fatal(err)
+		}
+		if err := observer.Reconcile(context.Background(), nil, 2_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("replacement lease claimant calls = %+v, want none", client.calls)
+		}
+		if text := leaseMetricsText(t, registry); !strings.Contains(text, `reason="annotation_conflict"`) {
+			t.Fatalf("metrics missing annotation conflict:\n%s", text)
+		}
+	})
+
+	t.Run("lookup failure fails closed", func(t *testing.T) {
+		live := &fakeLiveLeaseReader{}
+		live.set(observerLiveLease("lease-error", "uid-error", model.LeaseActive))
+		releases := newFakeDeviceReleaseProbe()
+		releases.set("card-a", "node-a", 1_050, true)
+		agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+		client := &keyedLeaseClient{}
+		registry := metrics.New()
+		getter := newFakePodGetter()
+		getter.setError(errors.New("api unavailable"))
+		observer := newObserverReconciler(client, live, releases, agent, registry)
+		observer.podLookup = getter
+
+		if err := observer.Reconcile(context.Background(), nil, 1_000); err != nil {
+			t.Fatal(err)
+		}
+		if err := observer.Reconcile(context.Background(), nil, 2_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("lookup failure calls = %+v, want none", client.calls)
+		}
+		text := leaseMetricsText(t, registry)
+		for _, want := range []string{`operation="pod_lookup"`, `reason="pod_lookup_error"`} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("metrics missing %q:\n%s", want, text)
+			}
+		}
+	})
+}
+
+func TestObserverDirectLookupRejectsIdentityMismatch(t *testing.T) {
+	t.Run("observed name conflicts with live lease pod id", func(t *testing.T) {
+		live := &fakeLiveLeaseReader{}
+		live.set(observerLiveLease("lease-name", "uid-name", model.LeaseActive))
+		releases := newFakeDeviceReleaseProbe()
+		releases.set("card-a", "node-a", 1_050, true)
+		agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+		client := &keyedLeaseClient{}
+		registry := metrics.New()
+		getter := newFakePodGetter()
+		observer := newObserverReconciler(client, live, releases, agent, registry)
+		observer.podLookup = getter
+		mismatch := observerPod("uid-name", "lease-name", "card-a", "node-a", leaseagent.PodSucceeded)
+		mismatch.Name = "pod-renamed"
+		if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{mismatch}, 1_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("identity mismatch calls = %+v, want none", client.calls)
+		}
+		if getter.callCount() != 0 {
+			t.Fatalf("identity mismatch used pod lookup %d times, want 0", getter.callCount())
+		}
+		if text := leaseMetricsText(t, registry); !strings.Contains(text, `reason="identity_mismatch"`) {
+			t.Fatalf("metrics missing identity mismatch:\n%s", text)
+		}
+	})
+
+	t.Run("lookup result with same uid but wrong name is blocked", func(t *testing.T) {
+		live := &fakeLiveLeaseReader{}
+		live.set(observerLiveLease("lease-wrong-name", "uid-wrong-name", model.LeaseActive))
+		releases := newFakeDeviceReleaseProbe()
+		agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+		client := &keyedLeaseClient{}
+		registry := metrics.New()
+		getter := newFakePodGetter()
+		getter.set(kubePodForObserver("default", "pod-uid-wrong-name", "uid-wrong-name", corev1.PodRunning, ""))
+		observer := newObserverReconciler(client, live, releases, agent, registry)
+		observer.podLookup = getter
+		// Make the returned object carry a different name than the lookup key.
+		getter.mu.Lock()
+		getter.pods[podGetterKey("default", "pod-uid-wrong-name")].Name = "pod-other"
+		getter.mu.Unlock()
+		if err := observer.Reconcile(context.Background(), nil, 1_000); err != nil {
+			t.Fatal(err)
+		}
+		if err := observer.Reconcile(context.Background(), nil, 2_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("wrong-name lookup calls = %+v, want none", client.calls)
+		}
+		if text := leaseMetricsText(t, registry); !strings.Contains(text, `reason="identity_mismatch"`) {
+			t.Fatalf("metrics missing identity mismatch:\n%s", text)
+		}
+	})
+
+	t.Run("annotation claimant with different uid is blocked", func(t *testing.T) {
+		live := &fakeLiveLeaseReader{}
+		live.set(observerLiveLease("lease-annotation", "uid-owner", model.LeaseActive))
+		releases := newFakeDeviceReleaseProbe()
+		releases.set("card-a", "node-a", 1_050, true)
+		agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+		client := &keyedLeaseClient{}
+		registry := metrics.New()
+		getter := newFakePodGetter()
+		getter.set(kubePodForObserver("default", "pod-uid-owner", "uid-owner", corev1.PodRunning, "other-lease"))
+		observer := newObserverReconciler(client, live, releases, agent, registry)
+		observer.podLookup = getter
+		stale := observerPod("uid-other", "lease-annotation", "card-a", "node-a", leaseagent.PodRunning)
+		if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{stale}, 1_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("annotation claimant calls = %+v, want none", client.calls)
+		}
+		if text := leaseMetricsText(t, registry); !strings.Contains(text, `reason="annotation_conflict"`) {
+			t.Fatalf("metrics missing annotation conflict:\n%s", text)
+		}
+	})
 }
 
 func TestObserverLoadsDeviceReleaseSnapshotOncePerPass(t *testing.T) {

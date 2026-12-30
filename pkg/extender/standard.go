@@ -518,6 +518,7 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.strictPreemptUnsupported(pod) {
+		h.recordPreemptionRejection("standard_preempt")
 		writeJSON(w, ExtenderPreemptionResult{
 			NodeNameToMetaVictims: map[string]*MetaVictims{},
 			Reason:                ReasonLeasePreemptUnsupported,

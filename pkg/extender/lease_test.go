@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -641,7 +642,8 @@ func TestLegacyFilterRejectsMissingDeclaredProvenanceInStrictMode(t *testing.T) 
 }
 
 func TestLegacyPreemptFailsClosedForStrictGPUPods(t *testing.T) {
-	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, metrics.New())
+	registry := metrics.New()
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, registry)
 	if err := handler.ConfigureLease(&staticLiveLeases{}, true); err != nil {
 		t.Fatalf("ConfigureLease: %v", err)
 	}
@@ -662,6 +664,14 @@ func TestLegacyPreemptFailsClosedForStrictGPUPods(t *testing.T) {
 	}
 	if result.Feasible || result.Reason != ReasonLeasePreemptUnsupported || len(result.Order) != 0 {
 		t.Fatalf("legacy strict preempt = %+v, want fail closed with %q", result, ReasonLeasePreemptUnsupported)
+	}
+	var metricOut strings.Builder
+	if err := registry.WritePrometheus(&metricOut); err != nil {
+		t.Fatal(err)
+	}
+	wantMetric := `extender_preemption_rejections_total{method="preempt",reason="lease_preempt_unsupported"} 1`
+	if !strings.Contains(metricOut.String(), wantMetric) {
+		t.Fatalf("metrics missing %q:\n%s", wantMetric, metricOut.String())
 	}
 
 	// A CPU-only request keeps the existing planning path.
@@ -684,7 +694,9 @@ func TestStandardPreemptFailsClosedForStrictGPUPods(t *testing.T) {
 	path := standardSnapshot(t, []map[string]any{
 		standardCard("card-a", "node-a", 2, 10240, 8192, 2048),
 	})
-	handler := standardHandler(t, path)
+	registry := metrics.New()
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, registry)
+	handler.snapshotPath = path
 	if err := handler.ConfigureLease(&staticLiveLeases{}, true); err != nil {
 		t.Fatalf("ConfigureLease: %v", err)
 	}
@@ -703,6 +715,14 @@ func TestStandardPreemptFailsClosedForStrictGPUPods(t *testing.T) {
 	}
 	if len(result.NodeNameToMetaVictims) != 0 || result.Reason != ReasonLeasePreemptUnsupported {
 		t.Fatalf("standard strict preempt = %+v, want fail closed with %q", result, ReasonLeasePreemptUnsupported)
+	}
+	var metricOut strings.Builder
+	if err := registry.WritePrometheus(&metricOut); err != nil {
+		t.Fatal(err)
+	}
+	wantMetric := `extender_preemption_rejections_total{method="standard_preempt",reason="lease_preempt_unsupported"} 1`
+	if !strings.Contains(metricOut.String(), wantMetric) {
+		t.Fatalf("metrics missing %q:\n%s", wantMetric, metricOut.String())
 	}
 
 	cpuResponse := postPath(t, handler.Mux(), "/extender/preempt", map[string]any{

@@ -2,6 +2,11 @@
 // leases. The owner role heartbeats live leases and cleans up legacy pending
 // leases; the observer role submits complete terminal release evidence using
 // the dedicated evidence_observer credential.
+//
+// Each role is a single-replica, single-writer process without leader election
+// or high availability. Strict GPU preemption is not implemented by the closed
+// loop: the lease-aware extender rejects it fail-closed. Metrics describe one
+// process only.
 package main
 
 import (
@@ -162,6 +167,7 @@ func run(args []string) error {
 	if *role == "observer" {
 		observer := newObserverReconciler(leaseClient, liveReader, releaseProbe, agent, registry)
 		observer.namespace = *namespace
+		observer.podLookup = kubePodGetter{client: kubeClient}
 		reconcile = func(ctx context.Context, source podSource, nowMillis int64) error {
 			return reconcileObserverSource(ctx, source, observer, nowMillis, registry)
 		}

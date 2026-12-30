@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 )
 
 func webhookPod(containers ...corev1.Container) *corev1.Pod {
@@ -344,6 +345,298 @@ func TestWebhookDecodeRejectsDuplicateKeysAndUnknownFields(t *testing.T) {
 			t.Fatalf("response = %+v, want denied", response.Response)
 		}
 	})
+}
+
+func decodedPatchOperations(t *testing.T, response *admissionv1.AdmissionResponse) []jsonPatchOperation {
+	t.Helper()
+	if response == nil {
+		t.Fatal("admission response is nil")
+	}
+	if response.PatchType == nil || *response.PatchType != admissionv1.PatchTypeJSONPatch {
+		t.Fatalf("patch type = %v, want JSONPatch", response.PatchType)
+	}
+	var operations []jsonPatchOperation
+	if err := json.Unmarshal(response.Patch, &operations); err != nil {
+		t.Fatalf("decode patch %s: %v", response.Patch, err)
+	}
+	return operations
+}
+
+func schedulerEnrollmentConfig() webhookConfig {
+	return webhookConfig{
+		SchedulerName:    "gpu-reconcile-scheduler",
+		EnforceScheduler: true,
+	}
+}
+
+func TestWebhookSchedulerEnrollmentDefaults(t *testing.T) {
+	config := schedulerEnrollmentConfig()
+	cases := []struct {
+		name       string
+		pod        *corev1.Pod
+		wantPatch  []string
+		wantValues map[string]string
+	}{
+		{
+			name:       "empty scheduler gets gate and configured scheduler",
+			pod:        webhookPod(gpuContainer()),
+			wantPatch:  []string{"/spec/schedulingGates", "/spec/schedulerName"},
+			wantValues: map[string]string{"/spec/schedulerName": "gpu-reconcile-scheduler"},
+		},
+		{
+			name: "default scheduler gets gate and configured scheduler",
+			pod: func() *corev1.Pod {
+				pod := webhookPod(gpuContainer())
+				pod.Spec.SchedulerName = corev1.DefaultSchedulerName
+				return pod
+			}(),
+			wantPatch:  []string{"/spec/schedulingGates", "/spec/schedulerName"},
+			wantValues: map[string]string{"/spec/schedulerName": "gpu-reconcile-scheduler"},
+		},
+		{
+			name: "already gated empty scheduler gets scheduler only",
+			pod: func() *corev1.Pod {
+				pod := webhookPod(gpuContainer())
+				pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: schedulingGateName}}
+				return pod
+			}(),
+			wantPatch:  []string{"/spec/schedulerName"},
+			wantValues: map[string]string{"/spec/schedulerName": "gpu-reconcile-scheduler"},
+		},
+		{
+			name: "already gated default scheduler gets scheduler only",
+			pod: func() *corev1.Pod {
+				pod := webhookPod(gpuContainer())
+				pod.Spec.SchedulerName = corev1.DefaultSchedulerName
+				pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: schedulingGateName}}
+				return pod
+			}(),
+			wantPatch:  []string{"/spec/schedulerName"},
+			wantValues: map[string]string{"/spec/schedulerName": "gpu-reconcile-scheduler"},
+		},
+		{
+			name: "configured scheduler without gate gets gate only",
+			pod: func() *corev1.Pod {
+				pod := webhookPod(gpuContainer())
+				pod.Spec.SchedulerName = "gpu-reconcile-scheduler"
+				return pod
+			}(),
+			wantPatch: []string{"/spec/schedulingGates"},
+		},
+		{
+			name: "already enrolled pod gets no patch",
+			pod: func() *corev1.Pod {
+				pod := webhookPod(gpuContainer())
+				pod.Spec.SchedulerName = "gpu-reconcile-scheduler"
+				pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: schedulingGateName}}
+				return pod
+			}(),
+		},
+		{
+			name: "other existing gate appends lease gate and sets scheduler",
+			pod: func() *corev1.Pod {
+				pod := webhookPod(gpuContainer())
+				pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "other.example/gate"}}
+				return pod
+			}(),
+			wantPatch:  []string{"/spec/schedulingGates/-", "/spec/schedulerName"},
+			wantValues: map[string]string{"/spec/schedulerName": "gpu-reconcile-scheduler"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, tc.pod))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			if response.Response == nil || !response.Response.Allowed {
+				t.Fatalf("response = %+v, want allowed", response.Response)
+			}
+			if len(tc.wantPatch) == 0 {
+				if len(response.Response.Patch) != 0 || response.Response.PatchType != nil {
+					t.Fatalf("patch = %s type = %v, want none", response.Response.Patch, response.Response.PatchType)
+				}
+				return
+			}
+			operations := decodedPatchOperations(t, response.Response)
+			if len(operations) != len(tc.wantPatch) {
+				t.Fatalf("operations = %+v, want paths %v", operations, tc.wantPatch)
+			}
+			byPath := make(map[string]jsonPatchOperation, len(operations))
+			for _, operation := range operations {
+				byPath[operation.Path] = operation
+			}
+			for _, path := range tc.wantPatch {
+				operation, ok := byPath[path]
+				if !ok {
+					t.Fatalf("patch missing %q: %+v", path, operations)
+				}
+				if value, ok := tc.wantValues[path]; ok && operation.Value != value {
+					t.Fatalf("patch %q value = %v, want %q", path, operation.Value, value)
+				}
+			}
+		})
+	}
+}
+
+func TestWebhookSchedulerEnrollmentDeniesExplicitOtherScheduler(t *testing.T) {
+	config := schedulerEnrollmentConfig()
+	for _, schedulerName := range []string{"other-scheduler", "custom-scheduler"} {
+		t.Run(schedulerName, func(t *testing.T) {
+			pod := webhookPod(gpuContainer())
+			pod.Spec.SchedulerName = schedulerName
+			rec, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, pod))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			if response.Response == nil || response.Response.Allowed {
+				t.Fatalf("response = %+v, want denied", response.Response)
+			}
+			if response.Response.Result == nil || !strings.Contains(response.Response.Result.Message, "closed-loop scheduler") {
+				t.Fatalf("result = %+v, want scheduler denial message", response.Response.Result)
+			}
+		})
+	}
+
+	t.Run("already gated wrong scheduler is denied", func(t *testing.T) {
+		pod := webhookPod(gpuContainer())
+		pod.Spec.SchedulerName = "other-scheduler"
+		pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: schedulingGateName}}
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || response.Response.Allowed {
+			t.Fatalf("response = %+v, want denied", response.Response)
+		}
+	})
+}
+
+func TestWebhookSchedulerExemptionAndEnforcementSemantics(t *testing.T) {
+	config := schedulerEnrollmentConfig()
+	config.ExemptionLabelKey = "gpu-reconcile/scheduler-exempt"
+	config.ExemptionLabelValue = "true"
+
+	t.Run("matching exemption allows explicit other scheduler unchanged", func(t *testing.T) {
+		pod := webhookPod(gpuContainer())
+		pod.Spec.SchedulerName = "other-scheduler"
+		pod.Labels = map[string]string{"gpu-reconcile/scheduler-exempt": "true"}
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || !response.Response.Allowed {
+			t.Fatalf("response = %+v, want allowed", response.Response)
+		}
+		if len(response.Response.Patch) != 0 || response.Response.PatchType != nil {
+			t.Fatalf("exempt pod patch = %s type = %v, want none", response.Response.Patch, response.Response.PatchType)
+		}
+	})
+
+	t.Run("matching exemption skips enrollment for empty scheduler", func(t *testing.T) {
+		pod := webhookPod(gpuContainer())
+		pod.Labels = map[string]string{"gpu-reconcile/scheduler-exempt": "true"}
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || !response.Response.Allowed || len(response.Response.Patch) != 0 {
+			t.Fatalf("response = %+v, want allowed without patch", response.Response)
+		}
+	})
+
+	t.Run("wrong exemption value still denies", func(t *testing.T) {
+		pod := webhookPod(gpuContainer())
+		pod.Spec.SchedulerName = "other-scheduler"
+		pod.Labels = map[string]string{"gpu-reconcile/scheduler-exempt": "false"}
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || response.Response.Allowed {
+			t.Fatalf("response = %+v, want denied", response.Response)
+		}
+	})
+
+	t.Run("enforcement disabled passes explicit other scheduler unchanged", func(t *testing.T) {
+		disabled := config
+		disabled.EnforceScheduler = false
+		pod := webhookPod(gpuContainer())
+		pod.Spec.SchedulerName = "other-scheduler"
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(disabled), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || !response.Response.Allowed || len(response.Response.Patch) != 0 {
+			t.Fatalf("response = %+v, want allowed without patch", response.Response)
+		}
+	})
+}
+
+func TestWebhookSchedulerBehaviorsLeaveCPUDRANonCreateAndGateOnlyUnchanged(t *testing.T) {
+	config := schedulerEnrollmentConfig()
+	draPod := webhookPod(gpuContainer())
+	draPod.Spec.SchedulerName = "other-scheduler"
+	draPod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu-claim"}}
+	cases := []struct {
+		name   string
+		config webhookConfig
+		review func(t *testing.T) admissionv1.AdmissionReview
+	}{
+		{name: "cpu pod wrong scheduler", config: config, review: func(t *testing.T) admissionv1.AdmissionReview {
+			pod := webhookPod(corev1.Container{Name: "cpu"})
+			pod.Spec.SchedulerName = "other-scheduler"
+			return podAdmissionReview(t, admissionv1.Create, pod)
+		}},
+		{name: "dra pod wrong scheduler", config: config, review: func(t *testing.T) admissionv1.AdmissionReview {
+			return podAdmissionReview(t, admissionv1.Create, draPod)
+		}},
+		{name: "update wrong scheduler", config: config, review: func(t *testing.T) admissionv1.AdmissionReview {
+			pod := webhookPod(gpuContainer())
+			pod.Spec.SchedulerName = "other-scheduler"
+			return podAdmissionReview(t, admissionv1.Update, pod)
+		}},
+		{name: "gate only path ignores explicit scheduler", config: webhookConfig{}, review: func(t *testing.T) admissionv1.AdmissionReview {
+			pod := webhookPod(gpuContainer())
+			pod.Spec.SchedulerName = "other-scheduler"
+			return podAdmissionReview(t, admissionv1.Create, pod)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec, response := postAdmissionReview(t, newWebhookMuxWithConfig(tc.config), tc.review(t))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			if response.Response == nil || !response.Response.Allowed {
+				t.Fatalf("response = %+v, want allowed", response.Response)
+			}
+			if tc.name == "gate only path ignores explicit scheduler" {
+				operations := decodedPatchOperations(t, response.Response)
+				if len(operations) != 1 || operations[0].Path != "/spec/schedulingGates" {
+					t.Fatalf("gate-only patch = %+v, want only /spec/schedulingGates", operations)
+				}
+				return
+			}
+			if len(response.Response.Patch) != 0 || response.Response.PatchType != nil {
+				t.Fatalf("patch = %s type = %v, want none", response.Response.Patch, response.Response.PatchType)
+			}
+		})
+	}
+}
+
+func TestWebhookRequestMetricRecordsAllowedAndDenied(t *testing.T) {
+	registry := metrics.New()
+	config := schedulerEnrollmentConfig()
+	config.Registry = registry
+	handler := newWebhookMuxWithConfig(config)
+	allowed := webhookPod(gpuContainer())
+	if _, response := postAdmissionReview(t, handler, podAdmissionReview(t, admissionv1.Create, allowed)); response.Response == nil || !response.Response.Allowed {
+		t.Fatalf("allowed response = %+v", response.Response)
+	}
+	denied := webhookPod(gpuContainer())
+	denied.Spec.SchedulerName = "other-scheduler"
+	if _, response := postAdmissionReview(t, handler, podAdmissionReview(t, admissionv1.Create, denied)); response.Response == nil || response.Response.Allowed {
+		t.Fatalf("denied response = %+v", response.Response)
+	}
+	var out strings.Builder
+	if err := registry.WritePrometheus(&out); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{
+		`lease_gate_controller_webhook_requests_total{outcome="allowed"} 1`,
+		`lease_gate_controller_webhook_requests_total{outcome="denied"} 1`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("metrics missing %q:\n%s", want, text)
+		}
+	}
 }
 
 func TestServeWebhookTLSIntegrationCallsMutate(t *testing.T) {

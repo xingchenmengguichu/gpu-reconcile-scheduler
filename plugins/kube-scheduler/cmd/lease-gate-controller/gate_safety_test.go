@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	admission "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +27,15 @@ type fixedPodSource struct {
 
 func (s fixedPodSource) ListPods(context.Context) ([]*corev1.Pod, error) {
 	return s.pods, nil
+}
+
+func gateMetricsText(t *testing.T, registry *metrics.Registry) string {
+	t.Helper()
+	var out strings.Builder
+	if err := registry.WritePrometheus(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
 }
 
 func annotatedGPUPod(name, uid, leaseID, card, node, resourceVersion string) *corev1.Pod {
@@ -473,6 +484,9 @@ func TestUnscheduledTimeoutDeletesOnlyActiveLeasePodWithPreconditions(t *testing
 	if len(leases) != 1 || leases[0].State != model.LeaseActive {
 		t.Fatalf("lease after timeout delete = %+v, want unchanged active for observer release", leases)
 	}
+	if text := gateMetricsText(t, controller.registry); !strings.Contains(text, `lease_gate_controller_unscheduled_timeout_total{lease_state="active"} 1`) {
+		t.Fatalf("metrics missing active unscheduled timeout:\n%s", text)
+	}
 }
 
 func TestUnscheduledTimeoutDisabledAndSafeCases(t *testing.T) {
@@ -538,7 +552,7 @@ func TestUnscheduledTimeoutDisabledAndSafeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("pending lease pod is not deleted", func(t *testing.T) {
+	t.Run("bound pending lease pod is deleted after timeout", func(t *testing.T) {
 		fixture := newAdmissionFixture(t)
 		reserved, err := fixture.client.Reserve(context.Background(), admission.AdmitRequest{
 			Pod:       protocol.Pod{ID: "default/gpu-pod", PodUID: "uid-timeout-pending", Slices: 1, MemoryMiB: 1024},
@@ -548,6 +562,9 @@ func TestUnscheduledTimeoutDisabledAndSafeCases(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if reserved.Lease.State != string(model.LeasePending) || reserved.Lease.PodUID != "uid-timeout-pending" {
+			t.Fatalf("reserved lease = %+v, want bound pending", reserved.Lease)
 		}
 		pod := annotatedGPUPod("gpu-pod", "uid-timeout-pending", reserved.Lease.ID, "card-a", "node-a", "1")
 		pod.Spec.SchedulingGates = nil
@@ -559,8 +576,42 @@ func TestUnscheduledTimeoutDisabledAndSafeCases(t *testing.T) {
 		if err := controller.ReconcileOnce(context.Background()); err != nil {
 			t.Fatalf("ReconcileOnce: %v", err)
 		}
-		if _, err := kube.CoreV1().Pods("default").Get(context.Background(), "gpu-pod", metav1.GetOptions{}); err != nil {
-			t.Fatalf("pending-lease pod deleted by unscheduled timeout: %v", err)
+		if _, err := kube.CoreV1().Pods("default").Get(context.Background(), "gpu-pod", metav1.GetOptions{}); err == nil {
+			t.Fatal("bound pending lease pod was not deleted after unscheduled timeout")
+		}
+		leases := fixtureLeases(fixture)
+		if len(leases) != 1 || leases[0].State != model.LeasePending {
+			t.Fatalf("lease after pending timeout delete = %+v, want unchanged pending for observer", leases)
+		}
+		if text := gateMetricsText(t, controller.registry); !strings.Contains(text, `lease_gate_controller_unscheduled_timeout_total{lease_state="pending"} 1`) {
+			t.Fatalf("metrics missing pending unscheduled timeout:\n%s", text)
+		}
+	})
+
+	t.Run("unbound pending lease pod is refused", func(t *testing.T) {
+		fixture := newAdmissionFixture(t)
+		reserved, err := fixture.client.Reserve(context.Background(), admission.AdmitRequest{
+			Pod:       protocol.Pod{ID: "default/gpu-pod", Slices: 1, MemoryMiB: 1024},
+			Node:      "node-a",
+			CardID:    "card-a",
+			RequestID: "reserve-unbound-pending-timeout",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod := annotatedGPUPod("gpu-pod", "uid-timeout-unbound", reserved.Lease.ID, "card-a", "node-a", "1")
+		pod.Spec.SchedulingGates = nil
+		kube := k8sfake.NewSimpleClientset(pod)
+		controller := newFakeController(t, kube, fixture.client, "node-a", "card-a", nil)
+		controller.now = func() time.Time { return time.UnixMilli(*fixture.clock) }
+		controller.unscheduledTimeout = time.Second
+		*fixture.clock = 10_000
+		err = controller.ReconcileOnce(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "unscheduled timeout refused") {
+			t.Fatalf("ReconcileOnce error = %v, want unbound pending refusal", err)
+		}
+		if _, getErr := kube.CoreV1().Pods("default").Get(context.Background(), "gpu-pod", metav1.GetOptions{}); getErr != nil {
+			t.Fatalf("unbound pending lease pod was deleted: %v", getErr)
 		}
 	})
 
@@ -580,6 +631,33 @@ func TestUnscheduledTimeoutDisabledAndSafeCases(t *testing.T) {
 		}
 		if _, getErr := kube.CoreV1().Pods("default").Get(context.Background(), "gpu-pod", metav1.GetOptions{}); getErr != nil {
 			t.Fatalf("conflicting active lease pod was deleted: %v", getErr)
+		}
+	})
+}
+
+func TestGateControllerReconcileMetricReportsOutcome(t *testing.T) {
+	t.Run("ok", func(t *testing.T) {
+		fixture := newAdmissionFixture(t)
+		pod := gatedGPUPod("gpu-pod", "uid-metric-ok")
+		kube := k8sfake.NewSimpleClientset(pod)
+		controller := newFakeController(t, kube, fixture.client, "node-a", "card-a", newTestClock())
+		if err := controller.ReconcileOnce(context.Background()); err != nil {
+			t.Fatalf("ReconcileOnce: %v", err)
+		}
+		if text := gateMetricsText(t, controller.registry); !strings.Contains(text, `lease_gate_controller_reconcile_total{outcome="ok"} 1`) {
+			t.Fatalf("metrics missing ok reconcile:\n%s", text)
+		}
+	})
+
+	t.Run("error", func(t *testing.T) {
+		pod := gatedGPUPod("gpu-pod", "uid-metric-error")
+		kube := k8sfake.NewSimpleClientset(pod)
+		controller := newFakeController(t, kube, rejectingAdmissionClient{status: http.StatusServiceUnavailable}, "node-a", "card-a", newTestClock())
+		if err := controller.ReconcileOnce(context.Background()); err == nil {
+			t.Fatal("ReconcileOnce succeeded with a rejecting admission client")
+		}
+		if text := gateMetricsText(t, controller.registry); !strings.Contains(text, `lease_gate_controller_reconcile_total{outcome="error"} 1`) {
+			t.Fatalf("metrics missing error reconcile:\n%s", text)
 		}
 	})
 }
