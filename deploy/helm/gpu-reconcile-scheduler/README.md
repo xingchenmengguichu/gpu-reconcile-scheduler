@@ -28,6 +28,19 @@ persistent journal storage, webhook TLS, or telemetry volume is missing.
 The frozen `dra-driver` compatibility image is not part of the active-loop
 profile.
 
+### Metrics and readiness
+
+Each active-loop Deployment carries the standard pod scrape annotations
+(`prometheus.io/scrape`, `prometheus.io/port`, `prometheus.io/path`) and
+publishes its listener on the matching Service. The lease-gate controller
+listens on `leaseGateController.metricsPort` (default `9094`) for `/metrics`,
+`/healthz`, and `/readyz`; its Service exposes both the webhook port and the
+metrics port. The controller readiness probe reads `/readyz` and its liveness
+probe reads `/healthz` on the metrics port, so readiness reflects the controller
+cache sync (or the webhook-only serving state) instead of only the webhook TLS
+socket. Set `leaseGateController.metricsPort` to a different port other than
+the webhook port when `9094` collides with another listener.
+
 ### Retained admission PVC
 
 `activeLoop.admission.persistence.keepOnUninstall` defaults to true, so the
@@ -55,8 +68,12 @@ The chart references existing Secrets and never renders Secret content. The
 | `observer-token` | `evidence_observer` bearer token used by the observer |
 | `reader-token` | `read_only` bearer token used by the extender and observer reads |
 
-The named-caller file must contain a non-observer creator, an
-`evidence_observer` caller, and a `read_only` caller. Shared-token admission
+Admission validates at startup that the named-caller file contains a
+non-observer creator and an `evidence_observer` caller; `read_only` is not
+required by admission validation. The `activeLoop` profile also expects a
+`read_only` caller because the strict lease-aware extender and the observer use
+the reader token for admission reads (`GET /live-leases`); the `read_only` role
+permits only `GET /status` and `GET /live-leases`. Shared-token admission
 (`auth.existingSecret` or `ADMISSION_AUTH_TOKEN`) is rejected in this profile.
 The four key names must be distinct.
 
@@ -72,6 +89,17 @@ Secret read-only and writes `caBundle` into the `MutatingWebhookConfiguration`;
 it does not generate, rotate, or render certificates. The webhook fails closed
 (`failurePolicy: Fail`), selects Pod CREATE in the configured
 `namespaceSelector`, and defaults that selector to the active-loop namespace.
+`activeLoop.leaseGateController.webhook.path` must be `/mutate`, the only
+handler the controller serves; rendering rejects other paths instead of
+leaving the API server with a missing handler under `failurePolicy: Fail`.
+
+The lease-gate controller watches only the configured active-loop namespace
+and renders its RBAC there. The webhook `namespaceSelector` therefore accepts
+only an empty value (which renders
+`matchLabels: kubernetes.io/metadata.name: <namespace>`) or that exact
+single-entry selector. `matchExpressions`, additional labels, and selectors for
+another namespace fail render because matching Pods would be enrolled in
+namespaces the controller does not watch.
 
 The webhook renders `-webhook-scheduler-name`, `-webhook-enforce-scheduler`,
 optional `-webhook-exemption-label`, optional
@@ -103,6 +131,11 @@ when no declared file is supplied; allocator state requires the declared file
 with identity, epoch, sequence, and timestamp). Strict admission and extender
 validate the explicit source and allocator freshness directly from the shared
 snapshot.
+
+The collector DaemonSet carries a `checksum/collector-config` Pod-template
+annotation derived from the rendered `collect.sh` inputs, so changing
+`activeLoop.collector` values or the telemetry snapshot path triggers a Pod
+rollout when the ConfigMap script changes.
 
 The observer renders `-device-release-source=<resolved source>`.
 `activeLoop.observer.deviceReleaseSource` overrides the value when set;

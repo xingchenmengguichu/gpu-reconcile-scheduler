@@ -29,8 +29,13 @@ func TestCompactTombstoneReplaysAsRequestCompacted(t *testing.T) {
 	if err != nil || removed != 1 {
 		t.Fatalf("compact removed=%d err=%v", removed, err)
 	}
-	if _, _, err := store.AdmitWithOptions(pod, placement, card, 2500, CreateOptions{RequestID: "req-1", Caller: "caller-a"}); !errors.Is(err, ErrRequestCompacted) {
-		t.Fatalf("replay after compaction err = %v, want ErrRequestCompacted", err)
+	_, _, replayErr := store.AdmitWithOptions(pod, placement, card, 2500, CreateOptions{RequestID: "req-1", Caller: "caller-a"})
+	if !errors.Is(replayErr, ErrRequestCompacted) {
+		t.Fatalf("replay after compaction err = %v, want ErrRequestCompacted", replayErr)
+	}
+	var compacted *RequestCompactedError
+	if !errors.As(replayErr, &compacted) || compacted.LeaseID != created.ID || compacted.RequestID != "req-1" || compacted.State != model.LeaseReleased {
+		t.Fatalf("replay after compaction error = %#v, want RequestCompactedError for lease %q", replayErr, created.ID)
 	}
 	if _, _, err := store.AdmitWithOptions(pod, placement, card, 2500, CreateOptions{RequestID: "req-1", Caller: "caller-b"}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("other-caller replay err = %v, want ErrForbidden", err)

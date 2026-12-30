@@ -33,6 +33,9 @@ type liveLeaseReader interface {
 	LiveLeases(ctx context.Context, node string) ([]model.Lease, error)
 }
 
+// observerPodTerminal reports whether the observed Pod phase is terminal.
+// A Pod carrying a deletion timestamp is neither terminal nor gone until its
+// phase is Succeeded/Failed or the API confirms its UID is absent.
 func observerPodTerminal(pod leaseagent.PodObservation) bool {
 	return pod.Phase == leaseagent.PodSucceeded || pod.Phase == leaseagent.PodFailed
 }
@@ -96,10 +99,11 @@ func observerAnnotationsConsistent(pod leaseagent.PodObservation, live model.Lea
 
 // observerReconciler hydrates active and bound-pending leases from admission,
 // matches them to observed Pods by lease ID and Pod UID, records Pod-gone time
-// per lease, and submits complete terminal evidence through the observer
-// credential only after a fresh independent device-release sample at or after
-// Pod-gone. Pod annotations are consistency assertions, never the source of
-// lease identity.
+// per lease only for a terminal Pod phase or API-confirmed absence/replacement
+// of the bound Pod UID, and submits complete terminal evidence through the
+// observer credential only after a fresh independent device-release sample at
+// or after Pod-gone. A deletion timestamp alone is not Pod-gone. Pod
+// annotations are consistency assertions, never the source of lease identity.
 type observerReconciler struct {
 	mu            sync.Mutex
 	closed        map[string]struct{}
@@ -356,6 +360,7 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 		}
 
 		pod, present := podsByUID[liveLease.PodUID]
+		var lookupReplacement *leaseagent.PodObservation
 		leasePodID := strings.TrimSpace(liveLease.PodID)
 		knownPodID := strings.TrimSpace(r.knownPodID[leaseID])
 		if leasePodID != "" && knownPodID != "" && leasePodID != knownPodID {
@@ -418,18 +423,23 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 					// A replacement Pod with the same name claims this lease.
 					r.recordBlocked("observe", "annotation_conflict")
 					continue
+				} else {
+					// A different UID at the same name proves the bound Pod UID
+					// is absent from the API. The replacement belongs to another
+					// Pod; if it is active on the lease node, the same-name
+					// replacement check below still blocks release.
+					replacement := fetchedObs
+					lookupReplacement = &replacement
 				}
 			}
 		}
 
+		// A still-present Pod is Pod-gone only in a terminal phase. A
+		// deletion timestamp alone leaves the Pod present and occupies capacity.
 		leaseGone := true
-		if present {
-			if observerPodTerminal(pod) || pod.Deleting {
-				leaseGone = true
-			} else {
-				leaseGone = false
-				delete(r.podGoneAt, leaseID)
-			}
+		if present && !observerPodTerminal(pod) {
+			leaseGone = false
+			delete(r.podGoneAt, leaseID)
 		}
 		if leaseGone {
 			if _, recorded := r.podGoneAt[leaseID]; !recorded {
@@ -460,11 +470,15 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 			blockedLeaseIDs[leaseID] = observerReasonCompetingLiveLease
 		}
 		if blockedReason == "" && effectivePodID != "" {
-			for _, candidate := range podsByName[effectivePodID] {
+			candidates := podsByName[effectivePodID]
+			if lookupReplacement != nil {
+				candidates = append(append([]leaseagent.PodObservation(nil), candidates...), *lookupReplacement)
+			}
+			for _, candidate := range candidates {
 				if candidate.UID == liveLease.PodUID {
 					continue
 				}
-				if observerPodTerminal(candidate) || candidate.Deleting {
+				if observerPodTerminal(candidate) {
 					continue
 				}
 				// A same-name Pod that is not scheduled on the lease's node

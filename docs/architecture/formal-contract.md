@@ -224,6 +224,10 @@ placement or admission (`pkg/extender`, `pkg/admission/handler.go`).
 - **Lease status views** (`/status` lease views and `/live-leases`) preserve
   `pod_bound_millis` when a Pod UID is bound, so a bound-pending timeout and
   release-evidence checks use the bind time rather than the reservation start.
+- **Pod-gone** for a bound Pod requires either a terminal Pod phase
+  (`Succeeded` or `Failed`) or direct API confirmation that the bound Pod UID
+  is absent or replaced. A Pod that the API still returns with the bound UID
+  and a deletion timestamp remains present and keeps capacity committed.
 - An active terminal transition requires
   `TerminalEvidence{PodGone: true, DeviceReleased: true}` with a valid
   non-future timestamp. Incomplete or invalid evidence is rejected and capacity
@@ -313,7 +317,10 @@ pending lease is never timer-reclaimed and requires release evidence before
 terminalization. An active lease cannot become terminal unless
 `TerminalEvidence{PodGone: true, DeviceReleased: true}` with a valid non-future
 timestamp is supplied; missing or invalid evidence is rejected and capacity
-remains committed. Supplied evidence identity fields (`lease_id`, `pod_uid`,
+remains committed. Pod-gone means the bound Pod reached a terminal phase
+(`Succeeded` or `Failed`) or direct API confirmation showed its UID is absent
+or replaced; a still-present Pod with a deletion timestamp is not Pod-gone.
+Supplied evidence identity fields (`lease_id`, `pod_uid`,
 `card_id`, `node`, `device_id`, `partition_id`, `claim_uid`) must match the
 lease, and the observation timestamp must not precede activation or the Pod
 bind clock. Active leases are never timer-reclaimed. Terminal evidence
@@ -360,7 +367,9 @@ observer, and a collector sharing one atomic telemetry snapshot volume.
 Deployment accepts digest references (`repository@sha256:...`). ADR 0029 also
 adds an explicit declared source (`static-capacity` or `allocator`), one live
 lease per card in `activeLoop`, and observer release evidence only after the
-bound Pod UID is gone. ADR 0030 hardens admission and deployment: invalid
+bound Pod UID is confirmed gone by a terminal phase or direct API
+absence/replacement check (a still-present Pod with a deletion timestamp is not
+gone). ADR 0030 hardens admission and deployment: invalid
 scheduled windows are rejected before lease state or journal revision changes;
 an idempotent create replay that resolves to a terminal lease is reported
 distinctly so a controller chooses a fresh request ID; `/status` and

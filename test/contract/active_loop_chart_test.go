@@ -26,6 +26,7 @@ func TestActiveLoopChartValuesDefineProfileAndDigestImages(t *testing.T) {
 		"evidenceMaxAge: 30s",
 		"journalPath: /var/lib/gpu-reconcile/journal/leases.json",
 		"leaseGateController:",
+		"metricsPort: 9094",
 		"unscheduledTimeout: 5m",
 		"caBundle: \"\"",
 		"enforceSchedulerName: true",
@@ -102,6 +103,9 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"activeLoop.observer.deviceReleaseSource",
 		"webhookExemptNamespaces",
 		"webhookExemptionLabel",
+		"webhook.path must be /mutate",
+		"namespaceSelector",
+		"kubernetes.io/metadata.name",
 	} {
 		if !strings.Contains(admission, want) {
 			t.Errorf("active-loop-admission.yaml is missing %q", want)
@@ -155,13 +159,25 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"-webhook-exempt-namespaces=",
 		"webhookExemptNamespaces",
 		"webhookExemptionLabel",
+		"-metrics-addr=0.0.0.0:{{ $metricsPort }}",
+		"metricsPort",
+		"prometheus.io/scrape: \"true\"",
+		"prometheus.io/port: \"{{ $metricsPort }}\"",
+		"prometheus.io/path: \"/metrics\"",
+		"name: metrics",
+		"containerPort: {{ $metricsPort }}",
+		"path: /readyz",
+		"port: metrics",
+		"path: /healthz",
 		"maxUnavailable: 0",
-		"tcpSocket:",
 		"type: Recreate",
 	} {
 		if !strings.Contains(gate, want) {
 			t.Errorf("active-loop-lease-gate-controller.yaml is missing %q", want)
 		}
+	}
+	if strings.Contains(gate, "tcpSocket:") {
+		t.Error("active-loop-lease-gate-controller.yaml must probe the controller metrics listener instead of the webhook socket")
 	}
 
 	webhook := readFixtureFile(t, base+"active-loop-webhook.yaml")
@@ -224,6 +240,8 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"-declared-file",
 		"-output",
 		"shared atomic telemetry snapshot",
+		"checksum/collector-config",
+		"sha256sum",
 	} {
 		if !strings.Contains(collector, want) {
 			t.Errorf("active-loop-collector.yaml is missing %q", want)
@@ -282,7 +300,12 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"-webhook-exempt-namespaces=",
 		"deviceReleaseSource",
 		"-device-release-source=",
+		"leaseGateController.metricsPort",
+		"prometheus.io/port",
+		"/readyz",
 		"dra-driver",
+		"/mutate",
+		"checksum/collector-config",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("chart README is missing %q", want)
@@ -306,6 +329,11 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"activeLoop.observer.deviceReleaseSource",
 		"-webhook-exempt-namespaces=",
 		"-device-release-source=",
+		"leaseGateController.metricsPort",
+		"-metrics-addr=0.0.0.0:9094",
+		"activeLoop gate metrics",
+		"prometheus.io/port",
+		"gate metrics port collision",
 		"activeLoop: rendered field assertions passed",
 		"--dry-run=server",
 		"--is-upgrade",
@@ -313,6 +341,11 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"existingClaim=ci-journal",
 		"admission.persistence.existingClaim",
 		"fake-kube-api.py",
+		"non-mutate webhook path",
+		"unsupported namespace selector label",
+		"unsupported namespace selector matchExpressions",
+		"namespace selector for unwatched namespace",
+		"checksum/collector-config",
 	} {
 		if !strings.Contains(chartScript, want) {
 			t.Errorf("hack/verify-chart.sh is missing %q", want)

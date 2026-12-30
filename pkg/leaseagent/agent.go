@@ -44,7 +44,10 @@ type PodObservation struct {
 	UID       string
 	NodeName  string
 	Phase     PodPhase
-	Deleting  bool
+	// Deleting reports that the Pod carries a deletion timestamp. It is not a
+	// Pod-gone signal: a still-present terminating Pod keeps capacity occupied
+	// until it reaches a terminal phase or is confirmed absent from the API.
+	Deleting bool
 	// LeaseID, LeaseCardID, and LeaseNode carry the gate controller's Pod
 	// annotations that associate the Pod with its admission lease.
 	LeaseID     string
@@ -361,14 +364,9 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 		}, lease, nowMillis)
 	}
 	delete(a.missingSince, lease.ID)
-	if pod.Deleting {
-		a.markPodGone(lease.ID, nowMillis)
-		return a.withTerminalEvidence(Action{
-			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
-			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_deleting", ""),
-			Reason:    "pod_deleting",
-		}, lease, nowMillis)
-	}
+	// A deletion timestamp alone is not Pod-gone. A terminating Pod with a
+	// non-terminal phase is still present and keeps the lease occupied; only a
+	// terminal phase (or a caller-confirmed absence) reaches a terminal action.
 	switch pod.Phase {
 	case PodSucceeded:
 		a.markPodGone(lease.ID, nowMillis)

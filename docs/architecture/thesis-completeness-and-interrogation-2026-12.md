@@ -1,6 +1,6 @@
 # Thesis completeness and design interrogation (2026-12)
 
-> Module: thesis completeness and design audit ｜ Maintainer: repo owner ｜ Status: working synthesis; local contract evidence recorded; production path not closed ｜ Last updated: 2026-12-22.
+> Module: thesis completeness and design audit ｜ Maintainer: repo owner ｜ Status: working synthesis; local contract evidence recorded; production path not closed ｜ Last updated: 2026-12-30.
 >
 > Scope: compares the approved title and the restored concise-thesis plan (archive `gpu-sched-helper`, commit `6e7bbd63`) with the active `gpu-reconcile-scheduler` repository. It adds no measurement, edits no external thesis file, and does not merge archive numbers into active evidence.
 
@@ -83,7 +83,7 @@ Status applies to the active claim, not to the archive plan. The six dimensions 
 | Framework and chain (框架与链路) | partial | Extender, tagged framework adapter, single-writer admission, reservation controller, DRA synthetic path, Flow v2, opt-in two-phase local flow. | No real kube-scheduler runtime/conformance, device enforcement, deployed two-phase controller, HA, or registry/digest default; G-106 in-progress. |
 | Comparison and effect experiments (对照与效果实验) | partial | Reimplemented baseline arms, dense/comparison/trace/scale matrices, real-gap anchors, negative/cost ledger. | No upstream same-workload run; archive 146 classes archive-only; synthetic/single-host; external/fleet validity unproven; G-06 owner-blocked. |
 | Reproduction and provenance (复现与溯源) | Local strong | Pre-registration, byte-identical repeats, SHA-256/frozen tests, clean sidecars, 45 deterministic artifacts, provenance guards. | Timing/live-cluster excluded; historical sidecars allowlisted; durable raw logs/metadata open (G-101); local reproducibility is not fleet reproducibility. |
-| Production and real environment (生产与真实环境) | not done | Protocols and harnesses, local real-etcd tests, synthetic kind/k3s smoke, Helm render fixtures. | Real cluster/GPU/MIG/DRA/CDI/telemetry/TLS/ACL/HA/backup/audit/registry/security certification absent; G-04/05/06/07/16/30 blocked; G-26 in-progress; G-100/101/105 open. |
+| Production and real environment (生产与真实环境) | not done | Protocols and harnesses, local real-etcd tests, synthetic kind/k3s smoke, Helm render fixtures; v0.0.8 GitHub Release and five registry images published. | Real cluster/GPU/MIG/DRA/CDI/telemetry/TLS/ACL/HA/backup/audit/security certification and target-cluster digest-pinned deployment absent; G-04/05/06/07/16/30 blocked; G-26 in-progress; G-100/101/105 open. |
 
 **Old-plan items that cannot be claimed as landed:**
 
@@ -93,7 +93,7 @@ Status applies to the active claim, not to the archive plan. The six dimensions 
 - Governance, quota/queue, production fairness wiring, production idle detection, and production trust checks; active versions are
   libraries/opt-in paths.
 - The 146-class × 3-load × 20-repeat result set; archive-only, with a smaller active matrix.
-- Real-cluster/kube-scheduler/device/two-phase/HA/registry/security results; owner-gated or open, with G-106 in-progress.
+- Real-cluster/kube-scheduler/device/two-phase/HA/security results and target-cluster digest-pinned deployment; owner-gated or open, with G-106 in-progress.
 - A machine-checked proof; active work is proof sketches plus bounded executable checks.
 
 ## 4. Interrogation: questions a reviewer will ask
@@ -174,7 +174,7 @@ Status applies to the active claim, not to the archive plan. The six dimensions 
 13. **What is still not landed?** Missing or unclosed items include the full archive scope (GVD row-level view, four-dimensional
     scoring/power-mean, multi-leg, governance/quota/queue), real kube-scheduler runtime and custom-scheduler conformance, real device
     enforcement and GPU/MIG/NVIDIA DRA/CDI, live DCGM/Prometheus telemetry, owner-cluster etcd HA/TLS/ACL with backup and shared audit, a
-    deployed two-phase/Eviction controller, registry/digest deployment, full RBAC and tamper-evident audit, and machine-checked proof. G-26
+    deployed two-phase/Eviction controller, target-cluster digest-pinned deployment, full RBAC and tamper-evident audit, and machine-checked proof. G-26
     and G-106 are in-progress; G-100, G-101, and G-105 are open; G-04/05/06/07/16/30 are owner-blocked. These are tracked in the
     [gap register](../operations/gap-register.md), not hidden behind "implemented" wording.
 14. **What do the active comparison experiments actually support?** They support mechanism behavior and trade-offs, not an upstream win. On
@@ -228,7 +228,7 @@ Follow the completion roadmap Gate L order:
 4. G-05/G-30 real GPU/MIG/DRA/kube-scheduler conformance, including real Eviction.
 5. G-26 owner-cluster two-replica etcd/TLS/ACL, backup, and shared audit.
 6. G-06 same-workload upstream comparison with fixed versions, digests, and raw bundles.
-7. G-07 registry image and digest-pinned deployment.
+7. G-07 digest-pinned target-cluster deployment (v0.0.8 images are published).
 
 Until then, keep these items as limitations and do not label a local or kind run as real-cluster evidence. The owner has reported no
 available cluster/GPU environment, so planning should not assume these runs will land before the defense.

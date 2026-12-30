@@ -252,9 +252,45 @@
 {{- if or (lt $webhookPort 1) (gt $webhookPort 65535) }}
 {{- fail "activeLoop.leaseGateController.webhook.port must be between 1 and 65535" }}
 {{- end }}
+{{- $gateMetricsPortRaw := .Values.leaseGateController.metricsPort }}
+{{- if or (kindIs "string" $gateMetricsPortRaw) (kindIs "bool" $gateMetricsPortRaw) }}
+{{- fail "leaseGateController.metricsPort must be an integer" }}
+{{- end }}
+{{- $gateMetricsPort := int $gateMetricsPortRaw }}
+{{- if or (lt $gateMetricsPort 1) (gt $gateMetricsPort 65535) }}
+{{- fail "leaseGateController.metricsPort must be between 1 and 65535" }}
+{{- end }}
+{{- if eq $gateMetricsPort $webhookPort }}
+{{- fail "leaseGateController.metricsPort must not equal activeLoop.leaseGateController.webhook.port" }}
+{{- end }}
 {{- $webhookPath := trim (toString ($webhook.path | default "")) }}
 {{- if or (eq $webhookPath "") (not (hasPrefix "/" $webhookPath)) }}
 {{- fail "activeLoop.leaseGateController.webhook.path must be an absolute HTTP path" }}
+{{- end }}
+{{- if ne $webhookPath "/mutate" }}
+{{- fail "activeLoop.leaseGateController.webhook.path must be /mutate; the lease-gate-controller webhook serves only /mutate" }}
+{{- end }}
+{{- $namespaceSelector := $webhook.namespaceSelector | default dict }}
+{{- if not (kindIs "map" $namespaceSelector) }}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector must be a label selector map" }}
+{{- end }}
+{{- if $namespaceSelector }}
+{{- $selectorKeys := keys $namespaceSelector | sortAlpha }}
+{{- if ne (join "," $selectorKeys) "matchLabels" }}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector supports only matchLabels selecting the watched namespace" }}
+{{- end }}
+{{- $selectorLabels := index $namespaceSelector "matchLabels" }}
+{{- if not (kindIs "map" $selectorLabels) }}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchLabels must be a label map" }}
+{{- end }}
+{{- $labelKeys := keys $selectorLabels | sortAlpha }}
+{{- if ne (join "," $labelKeys) "kubernetes.io/metadata.name" }}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchLabels must contain only kubernetes.io/metadata.name" }}
+{{- end }}
+{{- $selectedNamespace := trim (toString (index $selectorLabels "kubernetes.io/metadata.name")) }}
+{{- if ne $selectedNamespace $watchedNamespace }}
+{{- fail (printf "activeLoop.leaseGateController.webhook.namespaceSelector must select the watched namespace %q, not %q" $watchedNamespace $selectedNamespace) }}
+{{- end }}
 {{- end }}
 {{- $webhookFailurePolicy := trim (toString ($webhook.failurePolicy | default "")) }}
 {{- if ne $webhookFailurePolicy "Fail" }}

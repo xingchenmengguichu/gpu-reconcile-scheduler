@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import http.server
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -1315,8 +1316,6 @@ class ClosedLoopProtocolTests(unittest.TestCase):
         self.assertIn("-telemetry-snapshot=/etc/gpu/telemetry/snapshot.json", admission_manifest)
         self.assertIn("-max-live-leases-per-card=1", admission_manifest)
         self.assertIn("-declared-max-age-millis=30000", admission_manifest)
-        self.assertIn("-require-declared-source=true", admission_manifest)
-        self.assertIn("-expected-declared-source=static-capacity", admission_manifest)
         self.assertIn("path: /tmp/telemetry-a", admission_manifest)
         self.assertIn("path: /tmp/journal-a", admission_manifest)
         self.assertIn("-journal=/var/lib/gpu-reconcile/leases.json", admission_manifest)
@@ -1327,8 +1326,6 @@ class ClosedLoopProtocolTests(unittest.TestCase):
         self.assertIn("-lease-admission-url=http://admission:8080", extender_manifest)
         self.assertIn("-lease-token-env=ADMISSION_LEASE_TOKEN", extender_manifest)
         self.assertIn("-declared-max-age-millis=30000", extender_manifest)
-        self.assertIn("-require-declared-source=true", extender_manifest)
-        self.assertIn("-expected-declared-source=static-capacity", extender_manifest)
         self.assertIn("key: reader-token", extender_manifest)
         self.assertIn("name: gpu-reconcile-scheduler", extender_manifest)
         runner.kubectl.reset_mock()
@@ -1373,6 +1370,130 @@ class ClosedLoopProtocolTests(unittest.TestCase):
         self.assertIn("kind: MutatingWebhookConfiguration", webhook_manifest)
         self.assertIn("caBundle: Y2EtYnVuZGxl", webhook_manifest)
         self.assertTrue(runner.closed_loop_webhook_created)
+
+
+class ClosedLoopFlagParityTests(unittest.TestCase):
+    """Guard closed-loop manifest flags against the current binary and chart."""
+
+    FLAG_LINE = re.compile(
+        r"^\s*(?:-\s+)?-([a-z][a-z0-9-]*)(?:=|\s|$)", re.MULTILINE
+    )
+    COMPONENTS = {
+        "admission": {
+            "source": "internal/cli/serve.go",
+            "chart": "deploy/helm/gpu-reconcile-scheduler/templates/active-loop-admission.yaml",
+        },
+        "extender": {
+            "source": "internal/cli/extender.go",
+            "chart": "deploy/helm/gpu-reconcile-scheduler/templates/active-loop-extender.yaml",
+        },
+        "lease_gate_controller": {
+            "source": "plugins/kube-scheduler/cmd/lease-gate-controller/main.go",
+            "chart": "deploy/helm/gpu-reconcile-scheduler/templates/active-loop-lease-gate-controller.yaml",
+        },
+        "observer": {
+            "source": "plugins/kube-scheduler/cmd/lease-controller/main.go",
+            "chart": "deploy/helm/gpu-reconcile-scheduler/templates/active-loop-observer.yaml",
+        },
+        "collector": {
+            "source": "internal/cli/telemetry.go",
+            "chart": "deploy/helm/gpu-reconcile-scheduler/templates/active-loop-collector.yaml",
+        },
+    }
+
+    def go_flag_names(self, relative_path: str) -> set[str]:
+        source = (REPOSITORY_ROOT / relative_path).read_text(encoding="utf-8")
+        variables = set(
+            re.findall(
+                r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:=\s*flag\.NewFlagSet\s*\(",
+                source,
+            )
+        )
+        self.assertTrue(
+            variables, f"{relative_path} has no flag.NewFlagSet declaration"
+        )
+        definitions: set[str] = set()
+        for variable in variables:
+            pattern = re.compile(
+                r"\b"
+                + re.escape(variable)
+                + r'\.(?:String|Bool|Int|Int64|Uint|Uint64|Float64|Duration)\(\s*"([^"]+)"'
+            )
+            definitions.update(pattern.findall(source))
+        self.assertTrue(
+            definitions,
+            f"{relative_path} declares no typed flags on {sorted(variables)}",
+        )
+        return definitions
+
+    def template_flags(self, relative_path: str) -> set[str]:
+        content = (REPOSITORY_ROOT / relative_path).read_text(encoding="utf-8")
+        return set(self.FLAG_LINE.findall(content))
+
+    def manifest_flags(self, manifest: str) -> set[str]:
+        return set(self.FLAG_LINE.findall(manifest))
+
+    def closed_loop_manifests(self) -> dict[str, str]:
+        """Render the same component manifests used by command_closed_loop."""
+        runner = object.__new__(harness.ClusterRunner)
+        runner.extender_image = "registry/extender:test"
+        runner.lease_controller_image = "registry/lease-controller:test"
+        runner.lease_gate_controller_image = "registry/gate-controller:test"
+        runner.collector_image = "registry/collector:test"
+        runner.namespace = "namespace-a"
+        runner.node = "node-a"
+        runner.telemetry_host_path = Path("/tmp/telemetry-a")
+        runner.closed_loop_journal_host_path = Path("/tmp/journal-a")
+        runner.closed_loop_cluster_role_base = "cluster-role-a"
+        runner.closed_loop_cluster_role_created = False
+        runner.closed_loop_webhook_ca_bundle = ""
+        runner.closed_loop_webhook_created = False
+        runner.kubectl = mock.Mock(
+            return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
+        )
+        manifests: dict[str, str] = {}
+        for name, apply_method in (
+            ("admission", runner._apply_closed_loop_admission),
+            ("extender", runner._apply_closed_loop_extender),
+            ("lease_gate_controller", runner._apply_closed_loop_gate_controller),
+            ("observer", lambda: runner._apply_closed_loop_observer(2048)),
+            ("collector", runner._apply_closed_loop_collector),
+        ):
+            runner.kubectl.reset_mock()
+            apply_method()
+            manifests[name] = runner.kubectl.call_args_list[0].kwargs[
+                "input_text"
+            ]
+        return manifests
+
+    def test_closed_loop_manifest_flags_match_binary_and_chart(self) -> None:
+        manifests = self.closed_loop_manifests()
+        for component, configuration in self.COMPONENTS.items():
+            with self.subTest(component=component):
+                emitted = self.manifest_flags(manifests[component])
+                self.assertTrue(
+                    emitted, f"{component} manifest emits no flags"
+                )
+                binary_flags = self.go_flag_names(configuration["source"])
+                chart_flags = self.template_flags(configuration["chart"])
+                self.assertEqual(
+                    sorted(emitted - binary_flags),
+                    [],
+                    f"{component} manifest flags are not accepted by "
+                    f"{configuration['source']}",
+                )
+                self.assertEqual(
+                    sorted(emitted - chart_flags),
+                    [],
+                    f"{component} harness manifest flags are missing from "
+                    f"{configuration['chart']}",
+                )
+                self.assertEqual(
+                    sorted(chart_flags - binary_flags),
+                    [],
+                    f"{component} chart flags are not accepted by "
+                    f"{configuration['source']}",
+                )
 
 
 class LeaseOnlyPathTests(unittest.TestCase):

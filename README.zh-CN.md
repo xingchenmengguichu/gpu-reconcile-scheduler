@@ -27,8 +27,10 @@
 > （`extender`、`lease-controller`、`lease-gate-controller`、`collector` 以及冻结兼容镜像
 > `dra-driver`；`activeLoop` 支持前四个）。registry 发布是独立的 owner 门控工作流，chart
 > 接受 digest 固定引用，OpenSSF Scorecard 的结构性限制按限制记录而不规避，供应链认证仍
-> 不在范围内。Kustomize 仍只是 legacy 仅准入示例，DRA、MIG、多节点与 HA 仍冻结。在
-> owner 门控工作流运行、发布并验证之前，不声明任何 release 资产或 registry digest。
+> 不在范围内。v0.0.8 已于 2026-12-30 发布为带签名资产与 provenance 的 GitHub Release，
+> 其五个矩阵镜像由 owner 门控工作流推送到 `ghcr.io`；已核验的 digest 与剩余边界见
+> [v0.0.8 发布记录](docs/operations/releases/v0.0.8.md)。Kustomize 仍只是 legacy 仅准入
+> 示例，DRA、MIG、多节点与 HA 仍冻结；后续发布仍需相同 owner 审批。
 
 Kubernetes 按声明请求调度 GPU。卡上可能已有请求看不见的显存和算力占用。声明能过的 Pod，启动时仍可能失败；敏感任务可能落在吵闹邻居旁边；容量可能被一条没有终态的占用记录占着。
 
@@ -83,13 +85,13 @@ bound-pending 超时使用绑定时间。默认 extender 本身不创建租约�
 
 ### 冻结的历史集成
 
-下面的本地 `flow` 命令、预约控制器、DRA driver 和可观测性记录均为历史保留，
-不在 active 范围，也不属于 required CI 主张。
+下面的本地 `flow` 命令、预约控制器、DRA driver 和可观测性记录作为 v0.0.8 之前的
+历史保留，不在 active 范围，也不属于 required CI 主张。
 
 本地 `flow` 命令已能在一条确定性时间线里串起真实包：拓扑约束放置、准入 HTTP
 服务、精确设备租约与 DRA 分配、预约估算/hold/提醒、租约生命周期心跳与完成、
 本地通知 outbox 和控制台 flow 视图。它使用合成设备、loopback HTTP、假时钟和本地
-捕获 sender；可部署运行路径仍缺真实集群/GPU/MIG/HA 与外部邮件验证。
+捕获 sender；当时可部署运行路径仍缺真实集群/GPU/MIG/HA 与外部邮件验证。
 [端到端流程审计](docs/architecture/end-to-end-flow.md) 与
 [ADR 0012](docs/adr/0012-end-to-end-closure.md) 记录了链路和剩余边界，原始输出见
 [evidence/full-flow-local.md](evidence/full-flow-local.md)。
@@ -116,9 +118,11 @@ whole-GPU/MIG CDI 夹具校验；它不是 NVML、NVIDIA DRA 或真实 CDI runti
 [ADR 0025](docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md)、
 [ADR 0026](docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md)、
 [reservation-controller-local.md](evidence/reservation-controller-local.md) 与
-[reservation-runtime-local.md](evidence/reservation-runtime-local.md)。G-106 仍为
-`in-progress`；真实 GPU/MIG、owner 集群 etcd/HA、外部 SMTP、registry 与安全认证
-证据仍未提供。
+[reservation-runtime-local.md](evidence/reservation-runtime-local.md)。当时 G-106 仍为
+`in-progress`，真实 GPU/MIG、owner 集群 etcd/HA、外部 SMTP、registry 与安全认证证据
+仍未提供。v0.0.8 后来发布了 GitHub Release 与 registry 镜像，记录见
+[v0.0.8 发布记录](docs/operations/releases/v0.0.8.md)；这些冻结集成、目标集群部署与
+安全认证仍不在 active 主张内。
 
 ## 60 秒证明
 
