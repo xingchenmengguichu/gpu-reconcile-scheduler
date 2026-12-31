@@ -40,7 +40,7 @@ func TestOverviewReadyWithLeasesAndCards(t *testing.T) {
 	if !got.Cards.Available || got.Cards.Summary == nil {
 		t.Fatalf("cards = %+v, want available summary", got.Cards)
 	}
-	wantSummary := cardsSummary{Total: 2, Stale: 1, GapPositive: 1, GapTotalMiB: 2048, LiveLeases: 1}
+	wantSummary := cardsSummary{Total: 2, Nodes: 1, Zones: 1, Stale: 1, GapPositive: 1, GapTotalMiB: 2048, LiveLeases: 1}
 	if *got.Cards.Summary != wantSummary {
 		t.Fatalf("card summary = %+v, want %+v", *got.Cards.Summary, wantSummary)
 	}
@@ -440,7 +440,7 @@ func TestCardsComputationAndDegradedStates(t *testing.T) {
 		t.Fatalf("cards = %+v", got)
 	}
 	first := got.Cards[0]
-	if first.ID != "node-a/card-a" || first.Node != "node-a" || first.UUID != "GPU-AAAA" || first.PCIAddress != "0000:01:00.0" ||
+	if first.ID != "node-a/card-a" || first.Node != "node-a" || first.Zone != "zone-a" || first.UUID != "GPU-AAAA" || first.PCIAddress != "0000:01:00.0" ||
 		first.Form != "timeslice" || first.SliceCount != 4 || first.UsedSlices != 1 || first.MemoryMiB != 8192 ||
 		first.DeclaredFreeMiB != 6144 || first.MeasuredFreeMiB != 4096 || first.MeasuredUsedMiB != 4096 ||
 		first.MeasuredAtMillis != 999000 || first.Stale || first.DeclaredSource != "static-capacity" ||
@@ -454,7 +454,7 @@ func TestCardsComputationAndDegradedStates(t *testing.T) {
 	if !second.Stale || second.GapMiB != 0 || second.FreshnessAgeMillis == nil || *second.FreshnessAgeMillis != 100000 {
 		t.Fatalf("card[1] = %+v", second)
 	}
-	wantSummary := cardsSummary{Total: 2, Stale: 1, GapPositive: 1, GapTotalMiB: 2048, LiveLeases: 1}
+	wantSummary := cardsSummary{Total: 2, Nodes: 1, Zones: 1, Stale: 1, GapPositive: 1, GapTotalMiB: 2048, LiveLeases: 1}
 	if *got.Summary != wantSummary {
 		t.Fatalf("summary = %+v, want %+v", *got.Summary, wantSummary)
 	}
@@ -871,7 +871,7 @@ func TestUpstreamTimeoutsReturnGatewayTimeout(t *testing.T) {
 	}
 	admission := newFakeAdmission(t, handlers)
 	server := newTestServer(t, admission.server.URL, func(cfg *Config) { cfg.Timeout = 30 * time.Millisecond })
-	for _, path := range []string{"/api/overview", "/api/leases", "/api/leases/lease-a", "/api/cards", "/api/events"} {
+	for _, path := range []string{"/api/overview", "/api/leases", "/api/leases/lease-a", "/api/cards", "/api/topology", "/api/events"} {
 		start := time.Now()
 		rec := serve(server.Handler(), http.MethodGet, path)
 		if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
@@ -947,9 +947,9 @@ func TestTokenNeverAppearsInUserVisibleResponses(t *testing.T) {
 	server := newTestServer(t, admission.server.URL)
 	handler := server.Handler()
 	paths := []string{
-		"/", "/overview", "/leases", "/cards", "/components", "/events",
+		"/", "/overview", "/leases", "/cards", "/topology", "/components", "/events",
 		"/static/app.js", "/static/style.css", "/healthz",
-		"/api/overview", "/api/leases", "/api/leases/lease-b", "/api/cards", "/api/events", "/api/components",
+		"/api/overview", "/api/leases", "/api/leases/lease-b", "/api/cards", "/api/topology", "/api/events", "/api/components",
 	}
 	for _, path := range paths {
 		rec := serve(handler, http.MethodGet, path)
@@ -987,8 +987,8 @@ func TestConcurrentRequests(t *testing.T) {
 	defer panelServer.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
 	paths := []string{
-		"/api/overview", "/api/leases", "/api/leases/lease-b", "/api/cards",
-		"/api/events?limit=2", "/api/components", "/overview", "/static/app.js", "/healthz",
+		"/api/overview", "/api/leases", "/api/leases/lease-b", "/api/cards", "/api/topology",
+		"/api/events?limit=2", "/api/components", "/overview", "/topology", "/static/app.js", "/healthz",
 	}
 	var wait sync.WaitGroup
 	errors := make(chan error, 12)
@@ -1067,5 +1067,86 @@ func TestEmptyLeasesAndCardsState(t *testing.T) {
 	}
 	if !overview.Cards.Available || overview.Cards.Summary == nil || overview.Cards.Summary.Total != 0 {
 		t.Fatalf("empty overview cards = %+v", overview.Cards)
+	}
+}
+
+func TestTopologyGroupingAndDegradedStates(t *testing.T) {
+	payload := `{"cards":[
+		{"id":"node-a/card-1","node":"node-a","zone":"zone-a","declared_free_mib":4096,"measured_free_mib":3072,"measured_at_millis":999000,"stale":false,"live_leases":1},
+		{"id":"node-a/card-2","node":"node-a","zone":"zone-a","declared_free_mib":2048,"measured_free_mib":2048,"measured_at_millis":900000,"stale":true,"live_leases":0},
+		{"id":"node-b/card-1","node":"node-b","zone":"zone-b","declared_free_mib":8192,"measured_free_mib":4096,"measured_at_millis":999000,"stale":false,"live_leases":0},
+		{"id":"node-c/card-1","node":"node-c","declared_free_mib":1024,"measured_free_mib":1024,"measured_at_millis":999000,"stale":false,"live_leases":0}
+	]}`
+	handlers := standardHandlers(testBearer)
+	handlers["/cards"] = requireBearer(testBearer, jsonHandler(payload))
+	admission := newFakeAdmission(t, handlers)
+	server := newTestServer(t, admission.server.URL)
+	rec := serve(server.Handler(), http.MethodGet, "/api/topology")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/topology = %d %s", rec.Code, rec.Body.String())
+	}
+	got := decodeBody[topologyResponse](t, rec)
+	if !got.Available || got.NodeCount != 3 || got.ZoneCount != 3 || len(got.Nodes) != 3 || len(got.Zones) != 3 {
+		t.Fatalf("topology = %+v", got)
+	}
+	if got.Nodes[0].Node != "node-a" || got.Nodes[0].Zone != "zone-a" || got.Nodes[0].Cards != 2 ||
+		got.Nodes[0].Stale != 1 || got.Nodes[0].GapPositive != 1 || got.Nodes[0].GapTotalMiB != 1024 ||
+		got.Nodes[0].DeclaredFreeMiB != 6144 || got.Nodes[0].MeasuredFreeMiB != 5120 || got.Nodes[0].LiveLeases != 1 {
+		t.Fatalf("node-a summary = %+v", got.Nodes[0])
+	}
+	if got.Nodes[1].Node != "node-b" || got.Nodes[1].GapTotalMiB != 4096 || got.Nodes[1].Zone != "zone-b" {
+		t.Fatalf("node-b summary = %+v", got.Nodes[1])
+	}
+	if got.Nodes[2].Node != "node-c" || got.Nodes[2].Zone != "" {
+		t.Fatalf("node-c summary = %+v", got.Nodes[2])
+	}
+	zones := make(map[string]topologyZone, len(got.Zones))
+	for _, zone := range got.Zones {
+		zones[zone.Zone] = zone
+	}
+	if zones["zone-a"].Nodes != 1 || zones["zone-a"].Cards != 2 || zones["zone-a"].Stale != 1 ||
+		zones["zone-a"].GapTotalMiB != 1024 || zones["zone-a"].LiveLeases != 1 {
+		t.Fatalf("zone-a = %+v", zones["zone-a"])
+	}
+	if zones["zone-b"].Cards != 1 || zones["zone-b"].GapTotalMiB != 4096 {
+		t.Fatalf("zone-b = %+v", zones["zone-b"])
+	}
+	if zones[""].Nodes != 1 || zones[""].Cards != 1 {
+		t.Fatalf("unassigned zone = %+v", zones[""])
+	}
+	if strings.Contains(rec.Body.String(), testBearer) {
+		t.Fatal("topology response leaked token")
+	}
+	requests := admission.recorded()
+	if len(requests) != 1 || requests[0].path != "/cards" || requests[0].method != http.MethodGet || requests[0].auth != "Bearer "+testBearer {
+		t.Fatalf("topology upstream requests = %+v", requests)
+	}
+
+	if rec := serve(server.Handler(), http.MethodGet, "/api/topology?unknown=1"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid topology query status = %d, want 400", rec.Code)
+	}
+
+	notFoundHandlers := standardHandlers(testBearer)
+	notFoundHandlers["/cards"] = requireBearer(testBearer, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "cards unavailable", http.StatusNotFound)
+	})
+	notFoundAdmission := newFakeAdmission(t, notFoundHandlers)
+	notFoundServer := newTestServer(t, notFoundAdmission.server.URL)
+	unavailableRec := serve(notFoundServer.Handler(), http.MethodGet, "/api/topology")
+	if unavailableRec.Code != http.StatusOK {
+		t.Fatalf("unavailable topology status = %d %s", unavailableRec.Code, unavailableRec.Body.String())
+	}
+	unavailable := decodeBody[topologyResponse](t, unavailableRec)
+	if unavailable.Available || unavailable.State != "unavailable" || !strings.Contains(unavailable.Message, "/cards") {
+		t.Fatalf("unavailable topology = %+v", unavailable)
+	}
+
+	invalidHandlers := standardHandlers(testBearer)
+	invalidHandlers["/cards"] = requireBearer(testBearer, jsonHandler(`{"cards":null}`))
+	invalidAdmission := newFakeAdmission(t, invalidHandlers)
+	invalidServer := newTestServer(t, invalidAdmission.server.URL)
+	invalidRec := serve(invalidServer.Handler(), http.MethodGet, "/api/topology")
+	if invalidRec.Code != http.StatusBadGateway {
+		t.Fatalf("invalid topology upstream status = %d, want 502", invalidRec.Code)
 	}
 }

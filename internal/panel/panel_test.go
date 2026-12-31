@@ -160,14 +160,14 @@ const standardStatusJSON = `{
 const standardCardsJSON = `{
   "cards": [
     {
-      "id": "node-a/card-a", "node": "node-a", "uuid": "GPU-AAAA", "pci_address": "0000:01:00.0",
+      "id": "node-a/card-a", "node": "node-a", "zone": "zone-a", "uuid": "GPU-AAAA", "pci_address": "0000:01:00.0",
       "form": "timeslice", "slice_count": 4, "used_slices": 1, "memory_mib": 8192,
       "declared_free_mib": 6144, "measured_free_mib": 4096, "measured_used_mib": 4096,
       "measured_at_millis": 999000, "stale": false, "declared_source": "static-capacity",
       "declared_sampled_at_millis": 998000, "live_leases": 1
     },
     {
-      "id": "node-a/card-b", "node": "node-a", "uuid": "GPU-BBBB", "pci_address": "0000:02:00.0",
+      "id": "node-a/card-b", "node": "node-a", "zone": "zone-a", "uuid": "GPU-BBBB", "pci_address": "0000:02:00.0",
       "form": "whole", "slice_count": 1, "used_slices": 0, "memory_mib": 4096,
       "declared_free_mib": 2048, "measured_free_mib": 2048, "measured_used_mib": 2048,
       "measured_at_millis": 900000, "stale": true, "declared_source": "allocator",
@@ -235,6 +235,7 @@ func TestPagesAssetsAndSecurityHeaders(t *testing.T) {
 		"/overview":   {"Overview", "<h1>Overview</h1>"},
 		"/leases":     {"Leases", "<h1>Leases</h1>"},
 		"/cards":      {"Cards", "<h1>Cards</h1>"},
+		"/topology":   {"Topology", "<h1>Nodes and zones</h1>"},
 		"/components": {"Components", "<h1>Components</h1>"},
 		"/events":     {"Events / Audit", "<h1>Events / Audit</h1>"},
 	}
@@ -266,6 +267,7 @@ func TestPagesAssetsAndSecurityHeaders(t *testing.T) {
 			`href="/overview"`,
 			`href="/leases"`,
 			`href="/cards"`,
+			`href="/topology"`,
 			`href="/components"`,
 			`href="/events"`,
 			`Read-only`,
@@ -376,8 +378,8 @@ func TestUnknownPathsAndReadOnlyMethods(t *testing.T) {
 	}
 
 	paths := []string{
-		"/api/overview", "/api/leases", "/api/leases/lease-a", "/api/cards", "/api/events",
-		"/api/components", "/overview", "/healthz", "/static/app.js", "/static/style.css",
+		"/api/overview", "/api/leases", "/api/leases/lease-a", "/api/cards", "/api/topology", "/api/events",
+		"/api/components", "/overview", "/topology", "/healthz", "/static/app.js", "/static/style.css",
 	}
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		for _, path := range paths {

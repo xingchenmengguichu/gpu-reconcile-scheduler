@@ -75,6 +75,12 @@ var pageSpecs = map[string]pageSpec{
 		description: "Per-card capacity, declared and measured free memory, gap, freshness age in seconds, and live lease count. Units: MiB and seconds.",
 		content:     "cards",
 	},
+	"topology": {
+		title:       "Topology",
+		heading:     "Nodes and zones",
+		description: "Card capacity, stale telemetry, gap, and live leases grouped by node and availability zone. The panel is read-only.",
+		content:     "topology",
+	},
 	"components": {
 		title:       "Components",
 		heading:     "Components",
@@ -212,6 +218,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.servePage(w, r, "leases")
 	case path == "/cards":
 		s.servePage(w, r, "cards")
+	case path == "/topology":
+		s.servePage(w, r, "topology")
 	case path == "/components":
 		s.servePage(w, r, "components")
 	case path == "/events":

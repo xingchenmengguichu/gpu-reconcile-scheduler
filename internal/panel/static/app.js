@@ -364,6 +364,8 @@
       var cardSummary = cards.summary;
       var cardList = create('dl', 'detail-grid');
       appendDefinition(cardList, 'Cards', formatNumber(cardSummary.total));
+      appendDefinition(cardList, 'Nodes', formatNumber(cardSummary.nodes));
+      appendDefinition(cardList, 'Zones', formatNumber(cardSummary.zones));
       appendDefinition(cardList, 'Stale cards', cardSummary.stale > 0 ? badge(formatNumber(cardSummary.stale), 'warning') : formatNumber(cardSummary.stale));
       appendDefinition(cardList, 'Cards with positive gap', formatNumber(cardSummary.gap_positive));
       appendDefinition(cardList, 'Total gap (MiB)', formatNumber(cardSummary.gap_total_mib));
@@ -569,7 +571,8 @@
       }
       var cards = data.cards || [];
       var summary = data.summary || {};
-      summaryNode.textContent = formatNumber(summary.total) + ' cards · ' + formatNumber(summary.stale) + ' stale · ' +
+      summaryNode.textContent = formatNumber(summary.total) + ' cards · ' + formatNumber(summary.nodes) + ' nodes · ' +
+        formatNumber(summary.zones) + ' zones · ' + formatNumber(summary.stale) + ' stale · ' +
         formatNumber(summary.gap_positive) + ' with positive gap · ' + formatNumber(summary.live_leases) + ' live leases';
       if (cards.length === 0) {
         setStatus(statusNode, 'empty', 'Admission reported no cards.');
@@ -583,6 +586,7 @@
         return [
           textValue(card.id),
           textValue(card.node),
+          card.zone || '—',
           card.uuid || '—',
           card.pci_address || '—',
           textValue(card.form),
@@ -601,11 +605,69 @@
       });
       tableNode.appendChild(buildTable(
         [
-          'Card ID', 'Node', 'UUID', 'PCI address', 'Form', 'Slices (used / total)', 'Memory (MiB)',
+          'Card ID', 'Node', 'Zone', 'UUID', 'PCI address', 'Form', 'Slices (used / total)', 'Memory (MiB)',
           'Declared free (MiB)', 'Measured free (MiB)', 'Gap (MiB)', 'Measured used (MiB)',
           'Freshness age (s)', 'Stale', 'Live leases', 'Declared source', 'Declared sampled (UTC)'
         ],
         rows
+      ));
+    }).catch(function (error) {
+      handleRequestError(request, statusNode, error);
+    });
+  }
+
+  function loadTopology() {
+    var statusNode = byId('page-status');
+    var summaryNode = byId('topology-summary');
+    var zonesNode = byId('topology-zones');
+    var nodesNode = byId('topology-nodes');
+    var request = beginRequest();
+    setLoading(statusNode, 'Loading nodes and zones…');
+    fetchJSON('/api/topology', request.signal).then(function (data) {
+      if (!isCurrent(request)) {
+        return;
+      }
+      setUpdated(byId('last-updated'));
+      clearNode(zonesNode);
+      clearNode(nodesNode);
+      if (!data.available) {
+        summaryNode.textContent = '';
+        setStatus(statusNode, 'unavailable', data.message || 'The topology view is not available.');
+        return;
+      }
+      var zones = data.zones || [];
+      var nodes = data.nodes || [];
+      summaryNode.textContent = formatNumber(data.node_count) + ' nodes · ' + formatNumber(data.zone_count) + ' zones';
+      if (nodes.length === 0) {
+        setStatus(statusNode, 'empty', 'Admission reported no cards.');
+        return;
+      }
+      setStatus(statusNode, 'ok', '');
+      var zoneRows = zones.map(function (zone) {
+        return [
+          textValue(zone.zone), formatNumber(zone.nodes), formatNumber(zone.cards),
+          zone.stale > 0 ? badge(formatNumber(zone.stale), 'warning') : formatNumber(zone.stale),
+          formatNumber(zone.gap_positive), formatNumber(zone.gap_total_mib),
+          formatNumber(zone.declared_free_mib), formatNumber(zone.measured_free_mib),
+          formatNumber(zone.live_leases)
+        ];
+      });
+      zonesNode.appendChild(buildTable(
+        ['Zone', 'Nodes', 'Cards', 'Stale', 'Positive gap cards', 'Total gap (MiB)', 'Declared free (MiB)', 'Measured free (MiB)', 'Live leases'],
+        zoneRows
+      ));
+      var nodeRows = nodes.map(function (node) {
+        return [
+          textValue(node.node), node.zone || '—', formatNumber(node.cards),
+          node.stale > 0 ? badge(formatNumber(node.stale), 'warning') : formatNumber(node.stale),
+          formatNumber(node.gap_positive), formatNumber(node.gap_total_mib),
+          formatNumber(node.declared_free_mib), formatNumber(node.measured_free_mib),
+          formatNumber(node.live_leases)
+        ];
+      });
+      nodesNode.appendChild(buildTable(
+        ['Node', 'Zone', 'Cards', 'Stale', 'Positive gap cards', 'Total gap (MiB)', 'Declared free (MiB)', 'Measured free (MiB)', 'Live leases'],
+        nodeRows
       ));
     }).catch(function (error) {
       handleRequestError(request, statusNode, error);
@@ -802,6 +864,9 @@
     } else if (page === 'cards') {
       setupControls(loadCards);
       loadCards();
+    } else if (page === 'topology') {
+      setupControls(loadTopology);
+      loadTopology();
     } else if (page === 'components') {
       setupControls(loadComponents);
       loadComponents();

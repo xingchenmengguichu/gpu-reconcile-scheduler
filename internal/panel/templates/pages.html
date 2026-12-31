@@ -77,6 +77,30 @@
 <div id="cards-table"></div>
 {{end}}
 
+{{define "topology"}}
+<header class="page-head">
+  <div>
+    <h1>{{.Heading}}</h1>
+    <p class="page-description">{{.Description}}</p>
+  </div>
+  <div class="page-actions">
+    <label class="toggle"><input type="checkbox" id="auto-refresh"> Auto-refresh (15 s)</label>
+    <button type="button" id="refresh-button" class="button">Refresh</button>
+  </div>
+</header>
+<p class="updated">Last updated (UTC): <span id="last-updated">—</span></p>
+<div id="page-status" class="status-region" role="status" aria-live="polite"></div>
+<p id="topology-summary" class="summary-line"></p>
+<section class="panel-section" aria-labelledby="topology-zones-title">
+  <h2 id="topology-zones-title">Zones</h2>
+  <div id="topology-zones"></div>
+</section>
+<section class="panel-section" aria-labelledby="topology-nodes-title">
+  <h2 id="topology-nodes-title">Nodes</h2>
+  <div id="topology-nodes"></div>
+</section>
+{{end}}
+
 {{define "components"}}
 <header class="page-head">
   <div>
