@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -92,6 +93,46 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 		return nil, snapshot, err
 	}
 	return ParseSnapshot(data, nowMillis, maxAgeMillis)
+}
+
+// LoadDir loads every *.json snapshot in dir in sorted filename order and
+// merges their cards. Each file is validated with the same rules as Load, so a
+// stale node snapshot marks only its own cards stale. Duplicate card IDs across
+// files and identity conflicts are rejected fail-closed. The returned snapshot
+// carries the newest file timestamp; callers that need per-card ages use the
+// card timestamps.
+func LoadDir(dir string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, error) {
+	matches, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		return nil, Snapshot{}, fmt.Errorf("telemetry: snapshot directory: %w", err)
+	}
+	if len(matches) == 0 {
+		return nil, Snapshot{}, fmt.Errorf("telemetry: snapshot directory %q has no *.json snapshots", dir)
+	}
+	sort.Strings(matches)
+	var merged Snapshot
+	cards := make([]model.Card, 0, len(matches))
+	sources := make(map[string]string)
+	for _, path := range matches {
+		loaded, snapshot, err := Load(path, nowMillis, maxAgeMillis)
+		if err != nil {
+			return nil, Snapshot{}, fmt.Errorf("telemetry: load snapshot %s: %w", path, err)
+		}
+		for _, card := range loaded {
+			if previous, duplicate := sources[card.ID]; duplicate {
+				return nil, Snapshot{}, fmt.Errorf("telemetry: duplicate card id %q in %s and %s", card.ID, previous, path)
+			}
+			sources[card.ID] = path
+			cards = append(cards, card)
+		}
+		if snapshot.SampledAtMillis > merged.SampledAtMillis {
+			merged.SampledAtMillis = snapshot.SampledAtMillis
+		}
+	}
+	if err := model.ValidateCardIdentities(cards); err != nil {
+		return nil, Snapshot{}, fmt.Errorf("telemetry: %w", err)
+	}
+	return cards, merged, nil
 }
 
 // ParseSnapshot validates snapshot bytes and returns cards ready for the gate,

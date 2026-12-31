@@ -15,6 +15,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	corev1 "k8s.io/api/core/v1"
 )
 
 const (
@@ -45,6 +46,18 @@ type selectionRequest struct {
 	AllocationID string       `json:"allocation_id"`
 	RequestID    string       `json:"request_id"`
 	Source       string       `json:"source"`
+	// Zone optionally carries the Pod's topology.kubernetes.io/zone node
+	// selector so admission restricts selection to cards on nodes in that zone.
+	Zone string `json:"zone,omitempty"`
+}
+
+const zoneNodeSelectorKey = "topology.kubernetes.io/zone"
+
+func podSelectionZone(pod *corev1.Pod) string {
+	if pod == nil {
+		return ""
+	}
+	return strings.TrimSpace(pod.Spec.NodeSelector[zoneNodeSelectorKey])
 }
 
 // selectionClient is the admission selection-and-reservation surface.

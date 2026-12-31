@@ -19,14 +19,18 @@ import (
 // feasible card and exact device with the trusted sources under its writer
 // lock and returns the resulting pending lease.
 type SelectionRequest struct {
-	Pod                  protocol.Pod `json:"pod"`
-	ClaimID              string       `json:"claim_id"`
-	AllocationID         string       `json:"allocation_id"`
-	RequestID            string       `json:"request_id,omitempty"`
-	Source               string       `json:"source,omitempty"`
-	ScheduledStartMillis int64        `json:"scheduled_start_millis,omitempty"`
-	ScheduledEndMillis   int64        `json:"scheduled_end_millis,omitempty"`
-	HardEndMillis        int64        `json:"hard_end_millis,omitempty"`
+	Pod          protocol.Pod `json:"pod"`
+	ClaimID      string       `json:"claim_id"`
+	AllocationID string       `json:"allocation_id"`
+	RequestID    string       `json:"request_id,omitempty"`
+	Source       string       `json:"source,omitempty"`
+	// Zone optionally restricts selection to cards whose node maps to this
+	// availability zone in the configured node-zone catalog. Empty keeps all
+	// feasible cards eligible.
+	Zone                 string `json:"zone,omitempty"`
+	ScheduledStartMillis int64  `json:"scheduled_start_millis,omitempty"`
+	ScheduledEndMillis   int64  `json:"scheduled_end_millis,omitempty"`
+	HardEndMillis        int64  `json:"hard_end_millis,omitempty"`
 }
 
 // ReserveSelectionRequest is the alternative name for SelectionRequest used by
@@ -60,7 +64,7 @@ func (h *Handler) reserveSelection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, field := range []struct{ name, value string }{
-		{"claim_id", req.ClaimID}, {"allocation_id", req.AllocationID}, {"source", req.Source},
+		{"claim_id", req.ClaimID}, {"allocation_id", req.AllocationID}, {"source", req.Source}, {"zone", req.Zone},
 	} {
 		if err := validateOptionalToken(field.name, field.value); err != nil {
 			h.rejectSelection(now, identity, req, err.Error())
@@ -114,7 +118,7 @@ func (h *Handler) reserveSelection(w http.ResponseWriter, r *http.Request) {
 			HardEndMillis: req.HardEndMillis,
 		},
 		SelectAt: func(leases []model.Lease, commitNow int64) (lease.Selection, error) {
-			return h.selectPlacementAt(commitNow, pod, leases, identity)
+			return h.selectPlacementAt(commitNow, pod, leases, identity, req.Zone)
 		},
 	}
 	created, replayed, err := store.ReserveSelectionWithOptions(pod, now, opts)
@@ -154,7 +158,7 @@ func (h *Handler) rejectSelection(now int64, identity callerIdentity, req Select
 // enforces ownership and the per-card live-lease limit, and delegates gate,
 // feasibility, exact-device availability, and deterministic scoring to
 // placement.Planner.
-func (h *Handler) selectPlacementAt(commitNow int64, pod model.Pod, leases []model.Lease, identity callerIdentity) (lease.Selection, error) {
+func (h *Handler) selectPlacementAt(commitNow int64, pod model.Pod, leases []model.Lease, identity callerIdentity, zone string) (lease.Selection, error) {
 	if h.cards == nil {
 		return lease.Selection{}, &requestError{status: http.StatusServiceUnavailable, message: "selection: trusted card source is unavailable"}
 	}
@@ -187,6 +191,24 @@ func (h *Handler) selectPlacementAt(commitNow int64, pod model.Pod, leases []mod
 	}
 	if len(candidates) == 0 {
 		return lease.Selection{}, &requestError{status: http.StatusConflict, message: "selection: the card source has no valid cards"}
+	}
+	if zone != "" {
+		if len(h.nodeZones) == 0 {
+			return lease.Selection{}, &requestError{status: http.StatusBadRequest, message: "selection: zone filtering is not configured"}
+		}
+		zoned := make([]model.Card, 0, len(candidates))
+		for _, card := range candidates {
+			if h.nodeZones[card.Node] == zone {
+				zoned = append(zoned, card)
+			}
+		}
+		if len(zoned) == 0 {
+			return lease.Selection{}, &requestError{
+				status:  http.StatusConflict,
+				message: fmt.Sprintf("selection: no card is available in zone %q", zone),
+			}
+		}
+		candidates = zoned
 	}
 	if h.ownership != nil {
 		owner := cardownership.CardOwnerLease

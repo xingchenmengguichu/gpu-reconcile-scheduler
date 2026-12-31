@@ -102,6 +102,11 @@ type Config struct {
 	// this source and rejects a device that is unknown or does not belong to
 	// the resolved card/partition.
 	Devices DeviceSource
+	// NodeZones optionally maps node names to availability-zone names. When a
+	// /reserve-selection request carries a zone, only cards whose node maps to
+	// that zone are candidates; an empty map rejects zone-filtered selections
+	// fail-closed instead of ignoring the constraint.
+	NodeZones map[string]string
 	// AllowRequestCards accepts cards from the request body. This is an explicit
 	// insecure development mode: callers can forge capacity and measurements.
 	// It is rejected at startup when Ownership is configured because the
@@ -155,6 +160,7 @@ type Handler struct {
 	checker                 feasibility.Checker
 	cards                   CardSource
 	devices                 DeviceSource
+	nodeZones               map[string]string
 	allowRequestCards       bool
 	ownership               *cardownership.Policy
 	requireFreshness        bool
@@ -465,6 +471,9 @@ func newHandler(cfg Config) (*Handler, error) {
 	if cfg.AllowRequestCards && cfg.Ownership != nil {
 		return nil, fmt.Errorf("admission: ownership cannot be combined with request-supplied cards")
 	}
+	if err := ValidateNodeZones(cfg.NodeZones); err != nil {
+		return nil, fmt.Errorf("admission: %w", err)
+	}
 	if cfg.Cards == nil && !cfg.AllowRequestCards {
 		return nil, fmt.Errorf("admission: a card source is required unless request cards are explicitly allowed")
 	}
@@ -515,6 +524,7 @@ func newHandler(cfg Config) (*Handler, error) {
 		checker:                 cfg.Checker,
 		cards:                   cfg.Cards,
 		devices:                 cfg.Devices,
+		nodeZones:               copyNodeZones(cfg.NodeZones),
 		allowRequestCards:       cfg.AllowRequestCards,
 		ownership:               cfg.Ownership,
 		requireFreshness:        cfg.RequireFreshness,

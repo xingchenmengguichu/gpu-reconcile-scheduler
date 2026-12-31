@@ -71,6 +71,7 @@ kubeconfig. Run one cluster-producing script at a time, use a unique
 |---|---|---|
 | `bash test/e2e/multicard-spike/run.sh` | L1 synthetic DRA exact-binding spike: gated Pod, exact claim, synthetic `gpu-0`/`gpu-1`, wrong-selector negatives, and driver cleanup | Creates a uniquely named kind cluster and deletes it on exit; no admission service or lease activation; no `KEEP_CLUSTER` option |
 | `bash test/e2e/multicard/run.sh` | Multi-card gate integration on one kind node with the synthetic DRA driver and a fake admission fixture: webhook enrollment, exact claims, one card per Pod, occupied third Pod staying gated, and cleanup | Builds local images, creates a uniquely named kind cluster, and deletes it on exit; fake admission is not the production authority; no real multi-card, NVIDIA DRA, or claim-grade result |
+| `bash test/e2e/multinode/run.sh` | Two-node multi-zone synthetic gate integration with the production admission service, real multi-card gate controller, synthetic DRA driver, and evidence observer: zone-filtered selection, cross-node cards, zone saturation, unzoned placement, and evidence-gated capacity return | Builds local images, creates a uniquely named two-node kind cluster, and deletes it on exit; synthetic devices and static snapshots only; no real multi-node hardware, NVIDIA DRA, or claim-grade result |
 | `bash test/e2e/active-loop/run.sh` | Packaged Helm `activeLoop` closed-loop wiring with synthetic telemetry and device-release fixtures | Creates a uniquely named single-node kind cluster by default; uninstalls the release, removes owned resources, and deletes the cluster on exit unless `KEEP_CLUSTER=1` or `KEEP_RESOURCES=1` is set |
 | `bash test/e2e/kind/run.sh` | Optional historical extender smoke | Defaults to the fixed `gpu-reconcile-e2e` cluster name; set a unique `CLUSTER_NAME`; cleans up on exit unless `KEEP_CLUSTER=1` |
 | `bash test/e2e/dra/run.sh`, `run-multi.sh`, `combined.sh` | Optional historical synthetic DRA conformance and combined wiring | These are not required contexts; check each script's header for its defaults and cleanup before running |
@@ -100,10 +101,10 @@ Risks and cleanup:
   runtime outputs, not tracked evidence.
 
 Pack B results are synthetic functional wiring only. The active-loop kind job
-is required CI (`kind active-loop chart`); the multicard spike and other DRA
-kind scripts are optional checks, not required contexts. A Pack B pass does
-not claim real multi-card hardware, NVIDIA DRA, real device release, or
-claim-grade behavior.
+is required CI (`kind active-loop chart`); the multicard spike, multicard gate,
+multinode script, and other DRA kind scripts are optional checks, not required
+contexts. A Pack B pass does not claim real multi-card or multi-node hardware,
+NVIDIA DRA, real device release, or claim-grade behavior.
 
 ## Pack C: owner, GPU, or platform-limited
 

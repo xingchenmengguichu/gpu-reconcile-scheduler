@@ -27,7 +27,10 @@ type ServerOptions struct {
 	Cards   CardSource
 	// Devices optionally supplies the exact DRA device/partition inventory
 	// required for requests that carry device_id or partition_id.
-	Devices           DeviceSource
+	Devices DeviceSource
+	// NodeZones optionally maps node names to zone names for zone-filtered
+	// /reserve-selection requests. Empty leaves zone filtering unconfigured.
+	NodeZones         map[string]string
 	AllowRequestCards bool
 	// RequireFreshness opts into strict freshness validation: MaxAgeMillis must
 	// be positive unless AllowNoMaxAge is set, and decision paths require a
@@ -143,6 +146,9 @@ func (o ServerOptions) validate() error {
 		if err := o.Ownership.Validate(); err != nil {
 			return fmt.Errorf("admission: ownership: %w", err)
 		}
+	}
+	if err := ValidateNodeZones(o.NodeZones); err != nil {
+		return fmt.Errorf("admission: %w", err)
 	}
 	if (o.TLSCert == "") != (o.TLSKey == "") {
 		return fmt.Errorf("admission: TLS certificate and key are required together")
@@ -467,6 +473,7 @@ func serve(ctx context.Context, opts ServerOptions, active bool) error {
 		Checker:                 opts.Checker,
 		Cards:                   opts.Cards,
 		Devices:                 opts.Devices,
+		NodeZones:               opts.NodeZones,
 		AllowRequestCards:       opts.AllowRequestCards,
 		RequireFreshness:        opts.RequireFreshness,
 		AllowNoMaxAge:           opts.AllowNoMaxAge,

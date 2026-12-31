@@ -48,6 +48,7 @@
 - [`docs/adr/0029-deployable-active-loop.md`](adr/0029-deployable-active-loop.md)
 - [`docs/adr/0030-release-assurance-and-active-loop-hardening.md`](adr/0030-release-assurance-and-active-loop-hardening.md)
 - [`docs/adr/0031-multicard-dra-claim-and-lease.md`](adr/0031-multicard-dra-claim-and-lease.md)
+- [`docs/adr/0032-multinode-multizone-active-loop.md`](adr/0032-multinode-multizone-active-loop.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -70,6 +71,7 @@
 - [`docs/architecture/math-model.md`](architecture/math-model.md)
 - [`docs/architecture/math-model-frozen.md`](architecture/math-model-frozen.md)
 - [`docs/architecture/multicard-flow.md`](architecture/multicard-flow.md)
+- [`docs/architecture/multinode-flow.md`](architecture/multinode-flow.md)
 - [`docs/architecture/negative-results.md`](architecture/negative-results.md)
 - [`docs/architecture/open-boundaries.md`](architecture/open-boundaries.md)
 - [`docs/architecture/overview.md`](architecture/overview.md)

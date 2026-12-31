@@ -7,9 +7,14 @@
 {{- $collectorImageConfig := $collectorTop.image | default dict }}
 {{- $collectorImage := include "gpu-reconcile-scheduler.imageReference" (dict "registry" "" "repository" ($collectorImageConfig.repository | default "") "tag" ($collectorImageConfig.tag | default "") "digest" ($collectorImageConfig.digest | default "") "prefixRegistry" false) }}
 {{- $collectorName := printf "%s-collector" $activeName }}
+{{- $multiNode := $active.multiNode | default dict }}
+{{- $multiNodeEnabled := $multiNode.enabled | default false }}
 {{- $telemetryMountPath := trim (toString ($telemetry.mountPath | default "")) }}
 {{- $snapshotFile := trim (toString ($telemetry.snapshotFile | default "")) }}
 {{- $snapshotPath := printf "%s/%s" $telemetryMountPath $snapshotFile }}
+{{- if $multiNodeEnabled }}
+{{- $snapshotPath = printf "%s/$NODE_NAME.json" $telemetryMountPath }}
+{{- end }}
 {{- $telemetryHostPath := trim (toString ($telemetry.hostPath | default "")) }}
 {{- $telemetryClaim := trim (toString ($telemetry.existingClaim | default "")) }}
 {{- $declaredSource := trim (toString ($telemetry.declaredSource | default "")) }}

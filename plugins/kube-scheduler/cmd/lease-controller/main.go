@@ -79,6 +79,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	retryMax := fs.Duration("retry-max", time.Duration(leaseagent.DefaultRetryMaxMillis)*time.Millisecond, "maximum retry backoff")
 	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "owner role: defer evidence-bound terminal actions to the observer; observer role always requires complete terminal evidence")
 	deviceReleaseSnapshot := fs.String("device-release-snapshot", "", "telemetry snapshot path for independent device-release observation (required for observer role)")
+	deviceReleaseSnapshotDir := fs.String("device-release-snapshot-dir", "", "directory of per-node *.json telemetry snapshots for independent device-release observation; mutually exclusive with -device-release-snapshot")
 	deviceReleaseSource := fs.String("device-release-source", "", "expected declared_source provenance for device-release snapshots: static-capacity or allocator (required for observer role)")
 	deviceReleaseMaxAge := fs.Duration("device-release-max-age", 30*time.Second, "maximum telemetry snapshot age for device-release observation")
 	evidenceMaxAge := fs.Duration("evidence-max-age", 30*time.Second, "maximum age of terminal evidence accepted at admission commit")
@@ -132,8 +133,11 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	if *role == "observer" {
 		policy.RequireTerminalEvidence = true
 		policy.DeferTerminalEvidence = false
-		if strings.TrimSpace(*deviceReleaseSnapshot) == "" {
-			return errors.New("lease-controller: observer role requires -device-release-snapshot")
+		if strings.TrimSpace(*deviceReleaseSnapshot) == "" && strings.TrimSpace(*deviceReleaseSnapshotDir) == "" {
+			return errors.New("lease-controller: observer role requires -device-release-snapshot or -device-release-snapshot-dir")
+		}
+		if strings.TrimSpace(*deviceReleaseSnapshot) != "" && strings.TrimSpace(*deviceReleaseSnapshotDir) != "" {
+			return errors.New("lease-controller: -device-release-snapshot and -device-release-snapshot-dir are mutually exclusive")
 		}
 		declaredSource := strings.TrimSpace(*deviceReleaseSource)
 		if !model.KnownDeclaredSource(declaredSource) {
@@ -157,6 +161,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	if *role == "observer" {
 		source := telemetrySnapshotDeviceReleaseSource{
 			Path:               *deviceReleaseSnapshot,
+			Dir:                *deviceReleaseSnapshotDir,
 			DeclaredSource:     strings.TrimSpace(*deviceReleaseSource),
 			MaxAgeMillis:       deviceReleaseMaxAge.Milliseconds(),
 			BaselineFile:       *deviceReleaseBaselineFile,

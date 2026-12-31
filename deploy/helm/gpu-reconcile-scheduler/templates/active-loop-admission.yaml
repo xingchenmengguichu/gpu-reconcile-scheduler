@@ -57,16 +57,29 @@
 {{- end }}
 
 {{- $node := trim (toString ($active.node | default "")) }}
-{{- if eq $node "" }}
-{{- fail "activeLoop.node is required for the single-node active loop" }}
-{{- end }}
+{{- $card := trim (toString ($active.card | default "")) }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requireBoolean" (dict "name" "activeLoop.multiCard.enabled" "value" $multiCard.enabled) }}
 {{- $multiCardEnabled := $multiCard.enabled }}
+{{- $multiNode := $active.multiNode | default dict }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireBoolean" (dict "name" "activeLoop.multiNode.enabled" "value" $multiNode.enabled) }}
+{{- $multiNodeEnabled := $multiNode.enabled }}
+{{- if $multiNodeEnabled }}
+{{- if not $multiCardEnabled }}
+{{- fail "activeLoop.multiNode.enabled=true requires activeLoop.multiCard.enabled=true" }}
+{{- end }}
+{{- if ne $node "" }}
+{{- fail "activeLoop.node must be empty when activeLoop.multiNode.enabled=true; selection chooses the node" }}
+{{- end }}
+{{- else if eq $node "" }}
+{{- fail "activeLoop.node is required for the single-node active loop" }}
+{{- end }}
 {{- $multiCardDeviceClass := trim (toString ($multiCard.deviceClass | default "")) }}
 {{- $multiCardDriverName := trim (toString ($multiCard.driverName | default "")) }}
 {{- $multiCardAttributeDomain := trim (toString ($multiCard.attributeDomain | default "")) }}
 {{- $multiCardClaimPrefix := trim (toString ($multiCard.claimPrefix | default "")) }}
-{{- $card := trim (toString ($active.card | default "")) }}
+{{- $multiCardDeviceMapConfigMap := trim (toString ($multiCard.deviceMapExistingConfigMap | default "")) }}
+{{- $multiCardDeviceMapKey := trim (toString ($multiCard.deviceMapKey | default "device-map.json")) }}
+{{- $multiCardDeviceMapMountPath := trim (toString ($multiCard.deviceMapMountPath | default "/etc/gpu-reconcile/device-map")) }}
 {{- if $multiCardEnabled }}
 {{- if ne $card "" }}
 {{- fail "activeLoop.card must be empty when activeLoop.multiCard.enabled=true; multi-card mode selects cards through admission" }}
@@ -83,9 +96,36 @@
 {{- if or (eq $multiCardClaimPrefix "") (gt (len $multiCardClaimPrefix) 40) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $multiCardClaimPrefix)) }}
 {{- fail "activeLoop.multiCard.claimPrefix must be a DNS label of at most 40 characters" }}
 {{- end }}
+{{- if or (eq $multiCardDeviceMapConfigMap "") (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $multiCardDeviceMapConfigMap)) }}
+{{- fail "activeLoop.multiCard.deviceMapExistingConfigMap is required when activeLoop.multiCard.enabled=true and must be a DNS subdomain name" }}
+{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireFileName" (dict "name" "activeLoop.multiCard.deviceMapKey" "value" $multiCardDeviceMapKey) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.multiCard.deviceMapMountPath" "value" $multiCardDeviceMapMountPath) }}
 {{- else }}
 {{- if eq $card "" }}
 {{- fail "activeLoop.card is required for the single-node active loop; set activeLoop.multiCard.enabled=true for the multi-card DRA path" }}
+{{- end }}
+{{- end }}
+{{- $multiNodeZones := $multiNode.nodeZones | default dict }}
+{{- $multiNodeZonesDocument := "" }}
+{{- if $multiNodeEnabled }}
+{{- if not (kindIs "map" $multiNodeZones) }}
+{{- fail "activeLoop.multiNode.nodeZones must be a map of node name to zone name" }}
+{{- end }}
+{{- $zones := dict }}
+{{- range $nodeName := (keys $multiNodeZones | sortAlpha) }}
+{{- $nodeKey := trim (toString $nodeName) }}
+{{- $zoneValue := trim (toString (index $multiNodeZones $nodeName)) }}
+{{- if eq $nodeKey "" }}
+{{- fail "activeLoop.multiNode.nodeZones node names must not be empty" }}
+{{- end }}
+{{- if or (eq $zoneValue "") (contains " " $zoneValue) }}
+{{- fail (printf "activeLoop.multiNode.nodeZones.%s must be a non-empty zone name without spaces" $nodeKey) }}
+{{- end }}
+{{- $_ := set $zones $nodeKey $zoneValue }}
+{{- end }}
+{{- if gt (len $zones) 0 }}
+{{- $multiNodeZonesDocument = toJson (dict "zones" $zones) }}
 {{- end }}
 {{- end }}
 {{- $schedulerName := trim (toString ($active.schedulerName | default "")) }}
@@ -266,6 +306,20 @@
 {{- if or (eq $persistenceMountPath $telemetryMountPath) (hasPrefix (printf "%s/" $persistenceMountPath) $telemetryMountPath) (hasPrefix (printf "%s/" $telemetryMountPath) $persistenceMountPath) }}
 {{- fail "activeLoop.admission.persistence.mountPath must not collide with activeLoop.telemetry.mountPath" }}
 {{- end }}
+{{- if $multiCardEnabled }}
+{{- if or (eq $multiCardDeviceMapMountPath $callersMountPath) (hasPrefix (printf "%s/" $multiCardDeviceMapMountPath) $callersMountPath) (hasPrefix (printf "%s/" $callersMountPath) $multiCardDeviceMapMountPath) }}
+{{- fail "activeLoop.multiCard.deviceMapMountPath must not collide with activeLoop.credentials.callersMountPath" }}
+{{- end }}
+{{- if or (eq $multiCardDeviceMapMountPath $telemetryMountPath) (hasPrefix (printf "%s/" $multiCardDeviceMapMountPath) $telemetryMountPath) (hasPrefix (printf "%s/" $telemetryMountPath) $multiCardDeviceMapMountPath) }}
+{{- fail "activeLoop.multiCard.deviceMapMountPath must not collide with activeLoop.telemetry.mountPath" }}
+{{- end }}
+{{- if or (eq $multiCardDeviceMapMountPath $persistenceMountPath) (hasPrefix (printf "%s/" $multiCardDeviceMapMountPath) $persistenceMountPath) (hasPrefix (printf "%s/" $persistenceMountPath) $multiCardDeviceMapMountPath) }}
+{{- fail "activeLoop.multiCard.deviceMapMountPath must not collide with activeLoop.admission.persistence.mountPath" }}
+{{- end }}
+{{- end }}
+{{- if and $multiNodeEnabled (or (eq "/etc/gpu-reconcile/node-zones" $callersMountPath) (hasPrefix "/etc/gpu-reconcile/node-zones/" $callersMountPath) (hasPrefix (printf "%s/" $callersMountPath) "/etc/gpu-reconcile/node-zones")) }}
+{{- fail "activeLoop.credentials.callersMountPath must not collide with the activeLoop.multiNode node-zone catalog mount" }}
+{{- end }}
 
 {{- $webhookPortRaw := $webhook.port }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.leaseGateController.webhook.port" "value" $webhookPortRaw) }}
@@ -340,10 +394,16 @@
 {{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.leaseGateController.retryMax" "value" $gateRetryMax) }}
 
 {{- $observerSnapshot := trim (toString ($observer.deviceReleaseSnapshot | default "")) }}
+{{- if $multiNodeEnabled }}
+{{- if ne $observerSnapshot "" }}
+{{- fail "activeLoop.observer.deviceReleaseSnapshot must be empty when activeLoop.multiNode.enabled=true; the observer reads the shared telemetry directory" }}
+{{- end }}
+{{- else }}
 {{- if eq $observerSnapshot "" }}{{- $observerSnapshot = $snapshotPath }}{{- end }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.observer.deviceReleaseSnapshot" "value" $observerSnapshot) }}
 {{- if and (eq $observerSnapshot $snapshotPath) (ne $deviceReleaseSource $declaredSource) }}
 {{- fail (printf "activeLoop.observer.deviceReleaseSource %q conflicts with activeLoop.telemetry.declaredSource %q for the shared collector snapshot %q; set a distinct activeLoop.observer.deviceReleaseSnapshot when the observer uses a different source" $deviceReleaseSource $declaredSource $snapshotPath) }}
+{{- end }}
 {{- end }}
 {{- $deviceReleaseMaxAge := trim (toString ($observer.deviceReleaseMaxAge | default "")) }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.observer.deviceReleaseMaxAge" "value" $deviceReleaseMaxAge) }}
@@ -502,6 +562,18 @@ spec:
       storage: {{ $persistenceSize }}
 ---
 {{- end }}
+{{- if $multiNodeZonesDocument }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $activeName }}-node-zones
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admission
+data:
+  zones.json: {{ $multiNodeZonesDocument | quote }}
+---
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -556,7 +628,17 @@ spec:
           args:
             - -addr=:8080
             - -journal={{ $journalPath }}
+            {{- if $multiNodeEnabled }}
+            - -telemetry-dir={{ $telemetryMountPath }}
+            {{- else }}
             - -telemetry-snapshot={{ $snapshotPath }}
+            {{- end }}
+            {{- if $multiCardEnabled }}
+            - -device-map={{ $multiCardDeviceMapMountPath }}/device-map.json
+            {{- end }}
+            {{- if $multiNodeZonesDocument }}
+            - -node-zones-file=/etc/gpu-reconcile/node-zones/zones.json
+            {{- end }}
             - -margin-mib={{ $admissionMargin }}
             - -max-age={{ $telemetryMaxAge }}
             - -declared-max-age-millis={{ $declaredMaxAgeMillis }}
@@ -619,6 +701,16 @@ spec:
             - name: telemetry
               mountPath: {{ $telemetryMountPath }}
               readOnly: true
+            {{- if $multiCardEnabled }}
+            - name: multi-card-device-map
+              mountPath: {{ $multiCardDeviceMapMountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if $multiNodeZonesDocument }}
+            - name: node-zones
+              mountPath: /etc/gpu-reconcile/node-zones
+              readOnly: true
+            {{- end }}
       volumes:
         - name: admission-auth-config
           secret:
@@ -638,6 +730,19 @@ spec:
             path: {{ $telemetryHostPath }}
             type: DirectoryOrCreate
           {{- end }}
+        {{- if $multiCardEnabled }}
+        - name: multi-card-device-map
+          configMap:
+            name: {{ $multiCardDeviceMapConfigMap }}
+            items:
+              - key: {{ $multiCardDeviceMapKey }}
+                path: device-map.json
+        {{- end }}
+        {{- if $multiNodeZonesDocument }}
+        - name: node-zones
+          configMap:
+            name: {{ $activeName }}-node-zones
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

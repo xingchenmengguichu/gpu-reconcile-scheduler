@@ -4,6 +4,8 @@
 {{- $credentials := $active.credentials | default dict }}
 {{- $telemetry := $active.telemetry | default dict }}
 {{- $observer := $active.observer | default dict }}
+{{- $multiNode := $active.multiNode | default dict }}
+{{- $multiNodeEnabled := $multiNode.enabled | default false }}
 {{- $leaseController := .Values.leaseController | default dict }}
 {{- $leaseControllerImageConfig := $leaseController.image | default dict }}
 {{- $observerImage := include "gpu-reconcile-scheduler.imageReference" (dict "registry" .Values.registry "repository" ($leaseControllerImageConfig.repository | default "") "tag" ($leaseControllerImageConfig.tag | default "") "digest" ($leaseControllerImageConfig.digest | default "") "prefixRegistry" true) }}
@@ -136,7 +138,11 @@ spec:
             - -lease-read-token-env=ADMISSION_READ_TOKEN
             - -namespace={{ $watchedNamespace }}
             - -require-terminal-evidence=true
+            {{- if $multiNodeEnabled }}
+            - -device-release-snapshot-dir={{ $telemetryMountPath }}
+            {{- else }}
             - -device-release-snapshot={{ $observerSnapshot }}
+            {{- end }}
             - -device-release-source={{ $deviceReleaseSource }}
             - -device-release-max-age={{ $deviceReleaseMaxAge }}
             - -evidence-max-age={{ $evidenceMaxAge }}
