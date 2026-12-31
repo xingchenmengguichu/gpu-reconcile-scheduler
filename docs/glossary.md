@@ -21,7 +21,9 @@ field and validation details live on the [lease state machine page](architecture
 | Measured state | The device view: free and used memory read from the GPU, with a sample timestamp and freshness flag. |
 | Pending lease | A lease before activation. It may expire at timeout unless it accepted a bound Pod, device, or claim identity; after that binding it requires release evidence before terminalization. |
 | Pod-gone | The bound Pod reached a terminal phase (`Succeeded` or `Failed`) or the API confirmed the bound Pod UID is absent or replaced. A still-present Pod with a deletion timestamp is not Pod-gone. |
+| Paired group | One or more prefill/decode member pairs placed all-or-none; a group holds all member capacity until terminal evidence releases the whole group. |
 | Plan version | A monotonic regional fencing value carried by ledger transactions; an older plan version fails closed. |
+| Prefill/decode role group | A paired placement and lifecycle unit with immutable prefill/decode roles, KV topology constraints, and group-level failure/release states. |
 | Pre-bind gate | The check that rejects a missing, stale, future, or short measured sample before a pod is bound, followed by declared provenance, optional declared freshness, and optional measured slice accounting. |
 | Region epoch | A monotonic regional fencing value for ledger transactions; a stale epoch fails closed and cannot mutate balances. |
 | Reclaim | The idle-timeout path for pending leases. It returns capacity once; active leases are never timer-reclaimed and end only through an evidence-gated terminal transition. |
