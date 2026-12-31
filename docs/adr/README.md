@@ -38,6 +38,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0030](0030-release-assurance-and-active-loop-hardening.md) | Release assurance and active-loop hardening | Accepted |
 | [0031](0031-multicard-dra-claim-and-lease.md) | Multi-card DRA exact claim binding and per-card leases | Accepted |
 | [0032](0032-multinode-multizone-active-loop.md) | Multi-node and multi-zone active loop within one cluster | Accepted |
+| [0033](0033-capacity-quota-ledger-and-regional-reconciliation.md) | Capacity and quota ledger with regional fencing and reconciliation | Accepted |
 
 ## Format
 

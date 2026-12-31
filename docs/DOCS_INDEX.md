@@ -49,12 +49,14 @@
 - [`docs/adr/0030-release-assurance-and-active-loop-hardening.md`](adr/0030-release-assurance-and-active-loop-hardening.md)
 - [`docs/adr/0031-multicard-dra-claim-and-lease.md`](adr/0031-multicard-dra-claim-and-lease.md)
 - [`docs/adr/0032-multinode-multizone-active-loop.md`](adr/0032-multinode-multizone-active-loop.md)
+- [`docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md`](adr/0033-capacity-quota-ledger-and-regional-reconciliation.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
 ### docs/architecture
 
 - [`docs/architecture/assessment-2026-12.md`](architecture/assessment-2026-12.md)
+- [`docs/architecture/capacity-ledger.md`](architecture/capacity-ledger.md)
 - [`docs/architecture/closed-loop-trace.md`](architecture/closed-loop-trace.md)
 - [`docs/architecture/contribution-and-closure.md`](architecture/contribution-and-closure.md)
 - [`docs/architecture/design-implementation-and-evidence.md`](architecture/design-implementation-and-evidence.md)
