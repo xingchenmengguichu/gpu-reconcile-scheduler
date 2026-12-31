@@ -87,8 +87,12 @@ func (c *Controller) continueMultiCardAnnotatedPod(ctx context.Context, pod *cor
 	if annotatedCard == "" || annotatedNode == "" {
 		return fmt.Errorf("lease annotation %q is missing %s or %s", leaseID, annotationLeaseCardID, annotationLeaseNode)
 	}
-	if annotatedNode != node {
-		return fmt.Errorf("lease annotation node %q does not match resolved node %q", annotatedNode, node)
+	resolvedNode := strings.TrimSpace(node)
+	if resolvedNode != "" && annotatedNode != resolvedNode {
+		return fmt.Errorf("lease annotation node %q does not match resolved node %q", annotatedNode, resolvedNode)
+	}
+	if resolvedNode == "" {
+		resolvedNode = annotatedNode
 	}
 	record, found, err := c.findMultiCardLease(ctx, leaseID)
 	if err != nil {
@@ -97,9 +101,9 @@ func (c *Controller) continueMultiCardAnnotatedPod(ctx context.Context, pod *cor
 	if !found {
 		return fmt.Errorf("annotated lease %q was not found at admission", leaseID)
 	}
-	if record.Placement.Node != node || record.Placement.CardID != annotatedCard {
+	if record.Placement.Node != resolvedNode || record.Placement.CardID != annotatedCard {
 		return fmt.Errorf("annotated lease %q placement %s/%s does not match annotations %s/%s",
-			leaseID, record.Placement.Node, record.Placement.CardID, node, annotatedCard)
+			leaseID, record.Placement.Node, record.Placement.CardID, resolvedNode, annotatedCard)
 	}
 	if record.Source != "" && record.Source != multiCardSelectionSource {
 		return fmt.Errorf("annotated lease %q has source %q, want %q", leaseID, record.Source, multiCardSelectionSource)
@@ -176,6 +180,7 @@ func (c *Controller) selectMultiCardLease(ctx context.Context, pod *corev1.Pod, 
 		selection := selectionRequest{
 			Pod:     selectionPod{ID: request.id, Slices: request.slices, MemoryMiB: request.memoryMiB},
 			ClaimID: claimID, AllocationID: allocationID, RequestID: requestID, Source: multiCardSelectionSource,
+			Zone: podSelectionZone(pod),
 		}
 		response, err := c.multiCard.Selection.ReserveSelection(ctx, selection)
 		if err == nil {
@@ -183,7 +188,10 @@ func (c *Controller) selectMultiCardLease(ctx context.Context, pod *corev1.Pod, 
 		}
 		if err == nil {
 			view := response.Lease
-			if view.Node != node {
+			if strings.TrimSpace(view.Node) == "" {
+				return admission.LeaseView{}, fmt.Errorf("selected lease %q has no node", view.ID)
+			}
+			if strings.TrimSpace(node) != "" && view.Node != strings.TrimSpace(node) {
 				return admission.LeaseView{}, fmt.Errorf("selected lease %q is on node %q, not %q", view.ID, view.Node, node)
 			}
 			if view.PodUID != "" && view.PodUID != uid {

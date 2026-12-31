@@ -42,6 +42,7 @@ type multiCardAdmissionFixture struct {
 	server       *httptest.Server
 	store        *lease.Store
 	source       *mutableCardSource
+	nodeZones    map[string]string
 	client       *admissionclient.Client
 	selection    *selectionHTTPClient
 	clock        *int64
@@ -72,21 +73,27 @@ func multiCardDeviceForCard(cardID string) string {
 
 func newMultiCardAdmissionFixture(t *testing.T) *multiCardAdmissionFixture {
 	t.Helper()
+	return newMultiCardAdmissionFixtureWith(t, multiCardTestCards(), admission.StaticDeviceSource{
+		{PoolID: testMultiCardNode, DeviceID: "gpu-0", CardID: "card-a"},
+		{PoolID: testMultiCardNode, DeviceID: "gpu-1", CardID: "card-b"},
+	}, nil)
+}
+
+func newMultiCardAdmissionFixtureWith(t *testing.T, cards []model.Card, devices admission.StaticDeviceSource, nodeZones map[string]string) *multiCardAdmissionFixture {
+	t.Helper()
 	store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := &mutableCardSource{cards: multiCardTestCards()}
+	source := &mutableCardSource{cards: cards}
 	clock := new(int64)
 	*clock = 1500
 	handler, err := admission.NewActiveHandler(admission.Config{
-		Store: store,
-		Gate:  reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
-		Cards: source,
-		Devices: admission.StaticDeviceSource{
-			{PoolID: testMultiCardNode, DeviceID: "gpu-0", CardID: "card-a"},
-			{PoolID: testMultiCardNode, DeviceID: "gpu-1", CardID: "card-b"},
-		},
+		Store:     store,
+		Gate:      reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		Cards:     source,
+		Devices:   devices,
+		NodeZones: nodeZones,
 		Callers: []admission.Caller{
 			{Name: "owner", Token: "owner-token"},
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
@@ -97,7 +104,7 @@ func newMultiCardAdmissionFixture(t *testing.T) *multiCardAdmissionFixture {
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
 	}
-	fixture := &multiCardAdmissionFixture{store: store, source: source, clock: clock}
+	fixture := &multiCardAdmissionFixture{store: store, source: source, nodeZones: nodeZones, clock: clock}
 	fixture.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == multiCardSelectionPath && r.Method == http.MethodPost {
 			fixture.handleSelection(t, w, r, handler)
@@ -215,6 +222,9 @@ func (f *multiCardAdmissionFixture) handleSelection(t *testing.T, w http.Respons
 	for _, card := range cards {
 		device := multiCardDeviceForCard(card.ID)
 		if device == "" {
+			continue
+		}
+		if request.Zone != "" && f.nodeZones != nil && f.nodeZones[card.Node] != request.Zone {
 			continue
 		}
 		reserve := admission.AdmitRequest{
@@ -357,7 +367,12 @@ func (r *multiCardClaimRecorder) deleteRecords() []multiCardDeleteRecord {
 
 func newMultiCardController(t *testing.T, kube kubernetes.Interface, fixture *multiCardAdmissionFixture, clock *testClock) *Controller {
 	t.Helper()
-	controller := newController(kube, directPodSource{client: kube, namespace: "default"}, fixture.client, testMultiCardNode, "", 100*time.Millisecond, 400*time.Millisecond)
+	return newMultiCardControllerAtNode(t, kube, fixture, clock, testMultiCardNode)
+}
+
+func newMultiCardControllerAtNode(t *testing.T, kube kubernetes.Interface, fixture *multiCardAdmissionFixture, clock *testClock, node string) *Controller {
+	t.Helper()
+	controller := newController(kube, directPodSource{client: kube, namespace: "default"}, fixture.client, node, "", 100*time.Millisecond, 400*time.Millisecond)
 	controller.namespace = "default"
 	if clock != nil {
 		controller.now = clock.Now

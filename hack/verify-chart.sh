@@ -1358,9 +1358,15 @@ active_loop_multi_req=(
   "${active_loop_base_req[@]}"
   --set activeLoop.card=
   --set activeLoop.multiCard.enabled=true
+  --set activeLoop.multiCard.deviceMapExistingConfigMap=ci-device-map
   --set activeLoop.telemetry.hostPath=/var/lib/gpu-reconcile/telemetry
 )
 active_loop_multi="$(render "${active_loop_multi_req[@]}")"
+active_loop_multi_node="$(render "${active_loop_multi_req[@]}" \
+  --set activeLoop.node= \
+  --set activeLoop.multiNode.enabled=true \
+  --set activeLoop.multiNode.nodeZones.node-a=zone-a \
+  --set activeLoop.multiNode.nodeZones.node-b=zone-b)"
 active_loop_multi_baselines="$(render "${active_loop_multi_req[@]}" \
   --set activeLoop.multiCard.deviceClass=ci-gpu \
   --set activeLoop.multiCard.driverName=dra.ci.example \
@@ -1398,6 +1404,8 @@ grep -Fq -- '-claim-device-class=gpu-reconcile' <<<"$active_loop_multi" || fail 
 grep -Fq -- '-claim-driver=dra.gpu-reconcile.io' <<<"$active_loop_multi" || fail "multiCard default driverName flag missing"
 grep -Fq -- '-claim-attribute-domain=gpu-reconcile.io' <<<"$active_loop_multi" || fail "multiCard default attributeDomain flag missing"
 grep -Fq -- '-claim-prefix=gpu-reconcile' <<<"$active_loop_multi" || fail "multiCard default claimPrefix flag missing"
+grep -Fq -- '-device-map=/etc/gpu-reconcile/device-map/device-map.json' <<<"$active_loop_multi" || fail "multiCard admission device-map flag missing"
+grep -Fq 'name: ci-device-map' <<<"$active_loop_multi" || fail "multiCard device-map ConfigMap reference missing"
 if grep -Eq '^[[:space:]]*- -card=' <<<"$active_loop_multi"; then
   fail "multiCard render must omit -card"
 fi
@@ -1416,6 +1424,26 @@ if grep -Fq '/dra-driver' <<<"$active_loop_multi"; then
 fi
 if grep -Fq 'app.kubernetes.io/component: panel' <<<"$active_loop_multi"; then
   fail "multiCard render must keep the panel disabled by default"
+fi
+for expected in \
+  '-telemetry-dir=/var/lib/gpu-reconcile/telemetry' \
+  '-device-release-snapshot-dir=/var/lib/gpu-reconcile/telemetry' \
+  '-node-zones-file=/etc/gpu-reconcile/node-zones/zones.json' \
+  'name: gpu-reconcile-scheduler-node-zones' \
+  '"/var/lib/gpu-reconcile/telemetry/$NODE_NAME.json"' \
+  'node-a' \
+  'zone-a' \
+  'zone-b'; do
+  grep -Fq -- "$expected" <<<"$active_loop_multi_node" || fail "multiNode fixture missing $expected"
+done
+if grep -Fq -- '-telemetry-snapshot=' <<<"$active_loop_multi_node"; then
+  fail "multiNode render must read the telemetry directory instead of a shared snapshot file"
+fi
+if grep -Fq -- '-device-release-snapshot=' <<<"$active_loop_multi_node"; then
+  fail "multiNode observer must read the telemetry directory instead of a shared snapshot file"
+fi
+if grep -Eq '^[[:space:]]*- -node=' <<<"$active_loop_multi_node"; then
+  fail "multiNode gate controller must omit the fixed -node scope"
 fi
 for expected in \
   '-claim-device-class=ci-gpu' \
@@ -1693,8 +1721,12 @@ expect_active_loop_failure "namespace selector matchExpressions invalid namespac
 expect_active_loop_failure "enforceSchedulerName disabled" "enforceSchedulerName" --set activeLoop.leaseGateController.webhook.enforceSchedulerName=false
 expect_active_loop_failure "legacy admission mode enabled" "replaces admission.enabled" --set admission.enabled=true
 expect_active_loop_failure "unauthenticated admission" "allowUnauthenticated" --set admission.allowUnauthenticated=true
-expect_active_loop_failure "multiCard with card" "activeLoop.card must be empty" --set activeLoop.card=gpu-0 --set activeLoop.multiCard.enabled=true
-expect_active_loop_failure "multiCard without node" "activeLoop.node" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.node=
+expect_active_loop_failure "multiCard with card" "activeLoop.card must be empty" --set activeLoop.card=gpu-0 --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.deviceMapExistingConfigMap=ci-device-map
+expect_active_loop_failure "multiCard without node" "activeLoop.node" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.deviceMapExistingConfigMap=ci-device-map --set activeLoop.node=
+expect_active_loop_failure "multiCard without device map" "deviceMapExistingConfigMap" --set activeLoop.card= --set activeLoop.multiCard.enabled=true
+expect_active_loop_failure "multiNode without multiCard" "activeLoop.multiCard.enabled=true" --set activeLoop.node= --set activeLoop.multiNode.enabled=true
+expect_active_loop_failure "multiNode with node" "activeLoop.node must be empty" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.deviceMapExistingConfigMap=ci-device-map --set activeLoop.multiNode.enabled=true
+expect_active_loop_failure "multiNode with device release snapshot" "deviceReleaseSnapshot must be empty" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.deviceMapExistingConfigMap=ci-device-map --set activeLoop.node= --set activeLoop.multiNode.enabled=true --set activeLoop.observer.deviceReleaseSnapshot=/tmp/snapshot.json
 expect_active_loop_failure "string multiCard enabled" "multiCard.enabled must be a boolean" --set-string activeLoop.multiCard.enabled=true
 expect_active_loop_failure "invalid multiCard deviceClass" "activeLoop.multiCard.deviceClass" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.deviceClass=Bad_Class
 expect_active_loop_failure "invalid multiCard driverName" "activeLoop.multiCard.driverName" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.driverName=Bad_Driver
@@ -1731,10 +1763,11 @@ printf '%s\n' "$active_loop_selector_expression" >"$tmp/active-loop-selector-exp
 printf '%s\n' "$active_loop_collector_interval_minutes" >"$tmp/active-loop-collector-interval-minutes.yaml"
 printf '%s\n' "$active_loop_script_changed" >"$tmp/active-loop-script-changed.yaml"
 printf '%s\n' "$active_loop_multi" >"$tmp/active-loop-multi.yaml"
+printf '%s\n' "$active_loop_multi_node" >"$tmp/active-loop-multi-node.yaml"
 printf '%s\n' "$active_loop_multi_baselines" >"$tmp/active-loop-multi-baselines.yaml"
 printf '%s\n' "$active_loop_panel" >"$tmp/active-loop-panel.yaml"
 printf '%s\n' "$active_loop_panel_custom" >"$tmp/active-loop-panel-custom.yaml"
-check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml" "$tmp/active-loop.yaml" "$tmp/active-loop-dcgm.yaml" "$tmp/active-loop-multi.yaml" "$tmp/active-loop-multi-baselines.yaml" "$tmp/active-loop-panel.yaml" "$tmp/active-loop-panel-custom.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml" "$tmp/active-loop.yaml" "$tmp/active-loop-dcgm.yaml" "$tmp/active-loop-multi.yaml" "$tmp/active-loop-multi-node.yaml" "$tmp/active-loop-multi-baselines.yaml" "$tmp/active-loop-panel.yaml" "$tmp/active-loop-panel-custom.yaml"
 
 check_active_loop_render() {
   python - "$@" <<'PY' || fail "activeLoop rendered YAML assertions failed"

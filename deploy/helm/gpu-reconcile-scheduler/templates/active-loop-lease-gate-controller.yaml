@@ -124,7 +124,9 @@ spec:
           args:
             - -admission-url=http://{{ $activeName }}-admission:8080
             - -admission-token-env=ADMISSION_TOKEN
+            {{- if $node }}
             - -node={{ $node }}
+            {{- end }}
             {{- if $multiCardEnabled }}
             - -multi-card
             - -claim-driver={{ $multiCardDriverName }}

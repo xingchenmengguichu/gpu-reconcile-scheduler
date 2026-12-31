@@ -73,6 +73,9 @@ activeLoop:
     driverName: dra.gpu-reconcile.io
     attributeDomain: gpu-reconcile.io
     claimPrefix: gpu-reconcile
+    deviceMapExistingConfigMap: gpu-device-map
+    deviceMapKey: device-map.json
+    deviceMapMountPath: /etc/gpu-reconcile/device-map
   observer:
     deviceReleaseBaselines:
       gpu-0:
@@ -105,9 +108,30 @@ In this mode:
 - Scheduler RBAC includes `resourceclaims/status` update/patch for Kubernetes
   1.35 DRA allocation. The chart adds no Secret permissions.
 
-This mode does not claim N cards per Pod, multiple nodes, high availability,
-leader election, real GPU or NVIDIA DRA validation, or claim-grade evidence.
-The signature remains single-node, single-writer, and experimental.
+This mode does not claim N cards per Pod, high availability, leader election,
+real GPU or NVIDIA DRA validation, or claim-grade evidence. The default
+signature remains single-node, single-writer, and experimental.
+
+Multi-card renders require `activeLoop.multiCard.deviceMapExistingConfigMap`.
+The chart mounts that existing ConfigMap's `deviceMapKey` at
+`deviceMapMountPath` and passes `-device-map` to admission; a multi-card render
+without a device map fails closed.
+
+### Multi-node and multi-zone mode (experimental)
+
+`activeLoop.multiNode.enabled` defaults to false. Enable it with
+`activeLoop.multiCard.enabled=true`, `activeLoop.node` empty, and a shared
+telemetry volume visible on every node. Each collector writes
+`<mountPath>/<node-name>.json`; admission and extender receive
+`-telemetry-dir`, and the observer receives `-device-release-snapshot-dir`.
+The gate controller omits `-node` and accepts the node selected by admission.
+
+`activeLoop.multiNode.nodeZones` is an optional node-to-zone map. When set, the
+chart renders a ConfigMap and passes `-node-zones-file` to admission; Pods with
+`topology.kubernetes.io/zone` node selectors are constrained to matching nodes.
+`activeLoop.observer.deviceReleaseSnapshot` must be empty in this mode. The
+chart still runs one admission replica and one gate controller; it does not
+create shared storage, multi-cluster planning, or HA.
 
 ### Read-only panel
 

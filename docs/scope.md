@@ -71,18 +71,27 @@ deployable. Active engineering scope includes active-loop image build
 Helm `activeLoop` packaging and deployment, and packaged build/Helm/kind
 functional verification.
 
-An opt-in, default-off single-node multi-card experiment is defined in
+An opt-in, default-off multi-card path is defined in
 [ADR 0031](adr/0031-multicard-dra-claim-and-lease.md) and the
 [multi-card flow](architecture/multicard-flow.md). It covers one node with
 multiple physical cards, one card per Pod, one live lease per card
 (`max-live-leases-per-card=1`), exact DRA ResourceClaim binding, and arbitrary
-Pod webhook/gate enrollment. The synthetic deterministic model experiment and
-synthetic kind DRA spike are active engineering checks only; they do not
-validate real multi-card hardware, NVIDIA DRA, or claim-grade behavior. The
-default-off read-only panel is an operator view over admission read endpoints
-and does not change this contract or add a device enforcement claim. N cards
-per Pod, multi-node, HA, MIG, and real device enforcement remain outside
-scope; phase 2 assumptions are recorded in ADR 0031 without implementation.
+Pod webhook/gate enrollment.
+
+[ADR 0032](adr/0032-multinode-multizone-active-loop.md) and the
+[multi-node flow](architecture/multinode-flow.md) extend that path, default
+off, to one cluster with multiple nodes and availability zones: shared
+directory telemetry, optional zone-constrained selection, node-independent
+gate reconciliation, and per-node observer evidence. The synthetic
+deterministic model, synthetic kind spikes, and two-node synthetic kind run are
+active engineering checks only; they do not validate real multi-card or
+multi-node hardware, NVIDIA DRA, or claim-grade behavior.
+
+The default-off read-only panel is an operator view over admission read
+endpoints and does not change this contract or add a device enforcement claim.
+N cards per Pod, multiple clusters or regions, HA, MIG, and real device
+enforcement remain outside scope; phase 2 assumptions are recorded in ADR 0031
+without implementation.
 
 Helm `activeLoop` is the supported installer. It deploys named callers, a
 persistent admission journal, the strict lease-aware extender, the lease-gate
@@ -106,10 +115,12 @@ published digest is claimed until the owner-gated workflow runs and verifies
 it. Release environment approval gates asset attachment and registry pushes.
 Structural OpenSSF Scorecard limits (repository age, missing external reviewers,
 absent external contributors) are recorded as limits rather than gamed.
+
 Kustomize remains a legacy admission-only sample and is not a closed-loop
 installation claim. Supply-chain certification remains outside scope; DRA/MIG
-device integrations remain frozen except the default-off ADR 0031 synthetic
-multi-card experiment, and multi-node and HA remain frozen.
+device integrations remain frozen except the default-off ADR 0031 and ADR 0032
+synthetic multi-card and single-cluster multi-node paths, and HA and
+multi-cluster remain frozen.
 
 The prepared native closed-loop harness targets the same contracts with a
 declared `static-capacity` source (allocator state requires explicit allocator
@@ -167,7 +178,7 @@ not deleted until a separate cleanup decision.
 | Production control plane | operator console, MCP server, runtime configuration UI, audit backup | Not needed to validate the thesis claim on one node |
 | Device integrations | DRA fixture driver, partition planner, provider profile, device ownership maps, MIG | DRA and MIG device paths other than the default-off ADR 0031 synthetic multi-card experiment do not test the active single-node claim; real NVIDIA DRA/MIG remains owner-gated |
 | Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | The legacy adapter and reservation paths remain outside the default single-node claim; the `lease-gate-controller` and observer role implement the opt-in ADR 0027/0028/0029 closed loop and are covered by the required module checks |
-| Multi-node and high availability | multi-node scheduling, HA etcd, leader election, failover | ADR 0029 keeps the deployable loop single-node, single-writer, and non-HA; no multi-node or HA claim |
+| High availability and multi-cluster | HA etcd, leader election, failover, cross-cluster or regional placement, shared global ledger | The deployable loop remains single-writer and non-HA; ADR 0032 stays within one cluster with one admission authority and no multi-cluster claim |
 | Kustomize closed-loop deployment | `deploy/kustomize` overlays | Legacy admission-only sample, not a closed-loop installation claim; Helm `activeLoop` is the supported installer |
 | Supply-chain certification | security certifications, external audit attestations beyond recorded build provenance | No certification is claimed; release provenance, SBOMs, signatures, and registry verification remain engineering evidence, not certification |
 
@@ -194,15 +205,17 @@ Only these files define current claims and status:
 - `docs/adr/0027-active-single-node-closed-loop.md`,
   `docs/adr/0028-closed-loop-evidence-and-recovery.md`,
   `docs/adr/0029-deployable-active-loop.md`,
-  `docs/adr/0030-release-assurance-and-active-loop-hardening.md`, and
-  `docs/adr/0031-multicard-dra-claim-and-lease.md`: opt-in closed-loop
+  `docs/adr/0030-release-assurance-and-active-loop-hardening.md`,
+  `docs/adr/0031-multicard-dra-claim-and-lease.md`, and
+  `docs/adr/0032-multinode-multizone-active-loop.md`: opt-in closed-loop
   architecture, ordered evidence, recovery, strict-path boundary, deployable
   active-loop packaging and verification scope, release assurance boundaries,
-  and the default-off multi-card DRA exact-claim experiment.
-- `docs/architecture/multicard-flow.md` and
-  `docs/operations/local-testing.md`: multi-card hop and state flow, and the
-  local test-pack boundary that separates offline, Docker/kind, and
-  owner-gated GPU checks.
+  the default-off multi-card DRA exact-claim experiment, and the default-off
+  single-cluster multi-node/multi-zone extension.
+- `docs/architecture/multicard-flow.md`, `docs/architecture/multinode-flow.md`,
+  and `docs/operations/local-testing.md`: multi-card and multi-node hop and
+  state flows, and the local test-pack boundary that separates offline,
+  Docker/kind, and owner-gated GPU checks.
 - `paper/main.tex`: thesis argument and results.
 
 Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages
