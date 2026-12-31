@@ -616,6 +616,96 @@
     });
   }
 
+  function loadCatalog() {
+    var statusNode = byId('page-status');
+    var summaryNode = byId('catalog-summary');
+    var entriesNode = byId('catalog-entries');
+    var differencesNode = byId('catalog-differences');
+    var request = beginRequest();
+    setLoading(statusNode, 'Loading catalog reconciliation…');
+    fetchJSON('/api/catalog', request.signal).then(function (data) {
+      if (!isCurrent(request)) {
+        return;
+      }
+      setUpdated(byId('last-updated'));
+      clearNode(entriesNode);
+      clearNode(differencesNode);
+      if (!data.available) {
+        summaryNode.textContent = '';
+        setStatus(statusNode, 'unavailable', data.message || 'The catalog view is not available.');
+        return;
+      }
+      var entries = data.entries || [];
+      var differences = data.differences || [];
+      var summary = data.summary || {};
+      summaryNode.textContent = formatNumber(summary.total) + ' cards · ' +
+        formatNumber(summary.ok) + ' ok · ' + formatNumber(summary.stale) + ' stale · ' +
+        formatNumber(summary.missing_declared) + ' missing declared · ' +
+        formatNumber(summary.missing_measured) + ' missing measured · ' +
+        formatNumber(summary.conflicts) + ' conflicts · ' +
+        formatNumber(summary.available_free_mib) + ' MiB available · ' +
+        formatNumber(summary.positive_gap_entries) + ' positive gaps · ' +
+        formatNumber(differences.length) + ' differences';
+      if (entries.length === 0) {
+        setStatus(statusNode, 'empty', 'Admission reported no catalog entries.');
+        return;
+      }
+      setStatus(statusNode, 'ok', '');
+      var entryRows = entries.map(function (entry) {
+        var statusKind = entry.status === 'ok' ? 'ok' : (entry.status === 'conflict' ? 'error' : 'warning');
+        return [
+          textValue(entry.cluster),
+          textValue(entry.node),
+          textValue(entry.card_id),
+          entry.zone || '—',
+          badge(textValue(entry.status), statusKind),
+          formatNumber(entry.declared_free_mib),
+          formatNumber(entry.measured_free_mib),
+          formatNumber(entry.gap_mib),
+          formatNumber(entry.available_free_mib),
+          formatNumber(entry.declared_free_slices),
+          formatNumber(entry.measured_used_slices),
+          formatNumber(entry.available_free_slices),
+          formatNumber(entry.lease_memory_mib),
+          formatNumber(entry.lease_slices),
+          (entry.conflicts || []).join(', ') || '—'
+        ];
+      });
+      entriesNode.appendChild(buildTable(
+        [
+          'Cluster', 'Node', 'Card ID', 'Zone', 'Status', 'Declared free (MiB)', 'Measured free (MiB)',
+          'Gap (MiB)', 'Available (MiB)', 'Declared free slices', 'Measured used slices',
+          'Available slices', 'Lease memory (MiB)', 'Lease slices', 'Conflicts'
+        ],
+        entryRows
+      ));
+      if (differences.length === 0) {
+        differencesNode.appendChild(create('p', 'notice notice-empty', 'No differences reported.'));
+        return;
+      }
+      var differenceRows = differences.map(function (difference) {
+        var catalogValue = typeof difference.catalog === 'number' ? formatNumber(difference.catalog) : '—';
+        var leaseValue = typeof difference.lease === 'number' ? formatNumber(difference.lease) : '—';
+        return [
+          textValue(difference.kind),
+          textValue(difference.cluster),
+          textValue(difference.node),
+          difference.card_id || '—',
+          difference.lease_id || '—',
+          difference.resource || '—',
+          catalogValue,
+          leaseValue
+        ];
+      });
+      differencesNode.appendChild(buildTable(
+        ['Kind', 'Cluster', 'Node', 'Card', 'Lease', 'Resource', 'Catalog', 'Lease value'],
+        differenceRows
+      ));
+    }).catch(function (error) {
+      handleRequestError(request, statusNode, error);
+    });
+  }
+
   function loadTopology() {
     var statusNode = byId('page-status');
     var summaryNode = byId('topology-summary');
@@ -864,6 +954,9 @@
     } else if (page === 'cards') {
       setupControls(loadCards);
       loadCards();
+    } else if (page === 'catalog') {
+      setupControls(loadCatalog);
+      loadCatalog();
     } else if (page === 'topology') {
       setupControls(loadTopology);
       loadTopology();

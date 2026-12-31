@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/catalog"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -16,6 +17,9 @@ const (
 	defaultEventsLimit = 50
 	// maxEventsLimit bounds one GET /events response and its audit-log read.
 	maxEventsLimit = 200
+	// catalogClusterName labels the admission's single cluster in the
+	// read-only catalog projection.
+	catalogClusterName = "local"
 )
 
 // CardView is one trusted card snapshot entry returned by GET /cards. It never
@@ -50,6 +54,13 @@ type CardsResponse struct {
 // recent audit tail in ascending sequence order.
 type EventsResponse struct {
 	Events []AuditEvent `json:"events"`
+}
+
+// CatalogResponse is the GET /catalog response wrapper. Catalog is a read-only
+// declared/measured/lease reconciliation projection; it never mutates leases
+// or admission state.
+type CatalogResponse struct {
+	Catalog catalog.Snapshot `json:"catalog"`
 }
 
 // cardsView serves GET /cards from the trusted CardSource and the store
@@ -132,6 +143,109 @@ func toCardView(card model.Card, liveLeases int, zone string) CardView {
 		DeclaredSampledAtMillis: card.DeclaredSampledAtMillis,
 		LiveLeases:              liveLeases,
 	}
+}
+
+// catalogView serves GET /catalog from the trusted card source, the current
+// store lease snapshot, and the configured gate freshness. Only
+// full-visibility identities may read the complete catalog; a tenant-scoped
+// caller receives 403 because the response is not tenant filtered.
+func (h *Handler) catalogView(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
+	identity := identityFrom(r)
+	if len(identity.Tenants) > 0 {
+		writeError(w, http.StatusForbidden, fmt.Sprintf("caller %q is not allowed to read the catalog", identity.Name))
+		return
+	}
+	if r.ContentLength > 0 {
+		writeError(w, http.StatusBadRequest, "catalog does not accept a request body")
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusBadRequest, "catalog does not accept query parameters")
+		return
+	}
+	now := h.now()
+	if status, message := h.decisionClockError(now); status != 0 {
+		writeError(w, status, message)
+		return
+	}
+	if h.cards == nil {
+		writeError(w, http.StatusServiceUnavailable, "admission: trusted card source is unavailable")
+		return
+	}
+	if h.gate.MaxAgeMillis <= 0 {
+		writeError(w, http.StatusServiceUnavailable, "admission: catalog reconciliation requires a positive gate max age")
+		return
+	}
+	cards, err := h.cards.Cards(now)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "admission: card source: "+err.Error())
+		return
+	}
+	snap, err := h.store.Snapshot()
+	if err != nil {
+		h.writeLeaseError(w, "catalog", err)
+		return
+	}
+	declared, measured, leases := catalogSamples(cards, snap.Leases, h.nodeZones)
+	result, err := catalog.Reconcile(catalog.Config{
+		NowMillis:            now,
+		MaxAgeMillis:         h.gate.MaxAgeMillis,
+		DeclaredMaxAgeMillis: h.gate.DeclaredMaxAgeMillis,
+	}, declared, measured, leases)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "admission: catalog reconciliation: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, CatalogResponse{Catalog: result})
+}
+
+func catalogSamples(cards []model.Card, leases []model.Lease, zones map[string]string) ([]catalog.DeclaredSample, []catalog.MeasuredSample, []catalog.LeaseSample) {
+	declared := make([]catalog.DeclaredSample, 0, len(cards))
+	measured := make([]catalog.MeasuredSample, 0, len(cards))
+	for _, card := range cards {
+		zone := zones[card.Node]
+		freeSlices := 0
+		if card.MeasuredSliceKnown {
+			freeSlices = card.SliceCount - card.MeasuredUsedSlices
+		}
+		measured = append(measured, catalog.MeasuredSample{
+			Cluster: catalogClusterName, Node: card.Node, Zone: zone, CardID: card.ID,
+			UUID: card.UUID, PCIAddress: card.PCIAddress, Form: string(card.Form),
+			SliceCount: card.SliceCount, MemoryMiB: card.MemoryMiB,
+			FreeSlices: freeSlices, UsedSlices: card.MeasuredUsedSlices, SliceKnown: card.MeasuredSliceKnown,
+			FreeMemoryMiB: card.MeasuredFreeMiB, UsedMemoryMiB: card.MeasuredUsedMiB,
+			SampledAtMillis: card.MeasuredAtMillis,
+		})
+		if card.DeclaredKnown {
+			declared = append(declared, catalog.DeclaredSample{
+				Cluster: catalogClusterName, Node: card.Node, Zone: zone, CardID: card.ID,
+				UUID: card.UUID, PCIAddress: card.PCIAddress, Form: string(card.Form),
+				SliceCount: card.SliceCount, MemoryMiB: card.MemoryMiB,
+				FreeSlices: card.FreeSlices(), FreeMemoryMiB: card.DeclaredFreeMiB,
+				SampledAtMillis: card.DeclaredSampledAtMillis,
+				Epoch:           uint64(card.AllocatorEpoch), Sequence: uint64(card.AllocatorSequence),
+				Static: card.DeclaredSource == model.DeclaredSourceStaticCapacity,
+			})
+		}
+	}
+	live := make([]catalog.LeaseSample, 0, len(leases))
+	for _, current := range leases {
+		if current.State != model.LeasePending && current.State != model.LeaseActive {
+			continue
+		}
+		if current.Slices == 0 && current.MemoryMiB == 0 {
+			continue
+		}
+		live = append(live, catalog.LeaseSample{
+			ID: current.ID, Cluster: catalogClusterName,
+			Node: current.Placement.Node, CardID: current.Placement.CardID,
+			Slices: current.Slices, MemoryMiB: current.MemoryMiB,
+		})
+	}
+	return declared, measured, live
 }
 
 // eventsView serves GET /events?limit=N from the optional audit log. A disabled

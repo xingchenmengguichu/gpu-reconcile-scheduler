@@ -39,7 +39,8 @@ Add `pkg/catalog`, a dependency-free deterministic reconciliation core:
 This is a pure model. It does not read telemetry files, mutate leases or the
 capacity ledger, expose an API, or decide admission; callers adapt local
 telemetry, inventory, and lease views into its typed inputs. It adds no new
-dependency, storage, or deployment resource.
+dependency, storage, or deployment resource. [ADR 0037](0037-read-only-catalog-projection.md)
+later adds the read-only admission and panel projection.
 
 ## Consequences
 

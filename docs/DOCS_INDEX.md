@@ -53,6 +53,7 @@
 - [`docs/adr/0034-role-group-placement-and-lifecycle.md`](adr/0034-role-group-placement-and-lifecycle.md)
 - [`docs/adr/0035-regional-plan-delivery-and-convergence.md`](adr/0035-regional-plan-delivery-and-convergence.md)
 - [`docs/adr/0036-virtual-catalog-reconciliation.md`](adr/0036-virtual-catalog-reconciliation.md)
+- [`docs/adr/0037-read-only-catalog-projection.md`](adr/0037-read-only-catalog-projection.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 

@@ -26,10 +26,10 @@ type Caller struct {
 	// released.
 	EvidenceObserver bool `json:"evidence_observer,omitempty"`
 	// ReadOnly restricts this caller to GET /status, GET /live-leases,
-	// GET /cards, and GET /events. It cannot create, select, bind, activate,
-	// heartbeat, complete, abort, or unreserve leases, and it does not satisfy
-	// the active creator requirement. Name-only tenant allow-lists still cannot
-	// read full-inventory views (/live-leases, /cards, /events).
+	// GET /cards, GET /catalog, and GET /events. It cannot create, select, bind,
+	// activate, heartbeat, complete, abort, or unreserve leases, and it does not
+	// satisfy the active creator requirement. Name-only tenant allow-lists still
+	// cannot read full-inventory views (/live-leases, /cards, /catalog, /events).
 	ReadOnly bool `json:"read_only,omitempty"`
 }
 

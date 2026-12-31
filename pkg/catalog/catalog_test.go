@@ -528,6 +528,26 @@ func TestReconcileAvailableSlicesUseDeclaredAndMeasuredFree(t *testing.T) {
 	}
 }
 
+func TestReconcileStaticDeclaredSampleUsesNoTimestamp(t *testing.T) {
+	declared := declaredA()
+	declared.Static = true
+	declared.SampledAtMillis = 0
+	measured := measuredA()
+	snapshot, err := Reconcile(testConfig(), []DeclaredSample{declared}, []MeasuredSample{measured}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := snapshot.Entries[0]
+	if entry.Status != StatusOK || entry.DeclaredStale || entry.AvailableFreeMiB != 4096 ||
+		hasDiff(snapshot, DifferenceStaleDeclared, "card-a") {
+		t.Fatalf("static declared entry = %+v differences=%+v", entry, snapshot.Differences)
+	}
+	declared.SampledAtMillis = 1500
+	if _, err := Reconcile(testConfig(), []DeclaredSample{declared}, []MeasuredSample{measured}, nil); !errors.Is(err, ErrInvalidSample) {
+		t.Fatalf("static declared with timestamp error = %v", err)
+	}
+}
+
 func contains(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

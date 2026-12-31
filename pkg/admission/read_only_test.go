@@ -196,7 +196,7 @@ func TestActiveHandlerReadOnlyCallerBoundary(t *testing.T) {
 	}
 
 	// The evidence observer remains restricted to terminal routes.
-	for _, path := range []string{"/status", "/live-leases", "/cards", "/events"} {
+	for _, path := range []string{"/status", "/live-leases", "/cards", "/catalog", "/events"} {
 		rec := doJSON(t, handler.Mux(), http.MethodGet, path, nil, "observer-token")
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("observer GET %s = %d %s, want 403", path, rec.Code, rec.Body.String())
