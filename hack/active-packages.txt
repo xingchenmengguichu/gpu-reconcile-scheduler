@@ -21,6 +21,7 @@
 ./pkg/admission
 ./pkg/admission/client
 ./pkg/audit
+./pkg/catalog
 ./pkg/capacityledger
 ./pkg/config
 ./pkg/directory

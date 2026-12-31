@@ -37,7 +37,8 @@ bash experiments/single-node/env/test_preflight.sh
   runtime, KV router, or PD performance result. `pkg/regionalplan` tests are a
   deterministic regional plan delivery model only; they do not prove a
   deployed global controller, transport, storage backend, or multi-cluster
-  deployment.
+  deployment. `pkg/catalog` tests are a deterministic declared/measured catalog
+  reconciliation model only; they do not read telemetry or change admission.
 - `make demo` runs the small deterministic simulator scenarios and the
   hardware-anchor arithmetic replay.
 - `test/e2e/local/run.sh` builds the CLI, starts loopback extender and

@@ -52,6 +52,7 @@
 - [`docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md`](adr/0033-capacity-quota-ledger-and-regional-reconciliation.md)
 - [`docs/adr/0034-role-group-placement-and-lifecycle.md`](adr/0034-role-group-placement-and-lifecycle.md)
 - [`docs/adr/0035-regional-plan-delivery-and-convergence.md`](adr/0035-regional-plan-delivery-and-convergence.md)
+- [`docs/adr/0036-virtual-catalog-reconciliation.md`](adr/0036-virtual-catalog-reconciliation.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -59,6 +60,7 @@
 
 - [`docs/architecture/assessment-2026-12.md`](architecture/assessment-2026-12.md)
 - [`docs/architecture/capacity-ledger.md`](architecture/capacity-ledger.md)
+- [`docs/architecture/catalog-reconciliation.md`](architecture/catalog-reconciliation.md)
 - [`docs/architecture/closed-loop-trace.md`](architecture/closed-loop-trace.md)
 - [`docs/architecture/contribution-and-closure.md`](architecture/contribution-and-closure.md)
 - [`docs/architecture/design-implementation-and-evidence.md`](architecture/design-implementation-and-evidence.md)

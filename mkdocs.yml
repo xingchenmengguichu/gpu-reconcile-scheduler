@@ -53,6 +53,7 @@ nav:
   - Architecture:
       - "Assessment: December 2026": docs/architecture/assessment-2026-12.md
       - "Capacity and quota ledger": docs/architecture/capacity-ledger.md
+      - "Catalog reconciliation": docs/architecture/catalog-reconciliation.md
       - "Closed-loop trace": docs/architecture/closed-loop-trace.md
       - "Contribution and closure": docs/architecture/contribution-and-closure.md
       - "Design implementation and evidence": docs/architecture/design-implementation-and-evidence.md
@@ -172,6 +173,7 @@ nav:
           - "0033: Capacity and quota ledger with regional fencing and reconciliation": docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md
           - "0034: Prefill/decode role-group placement and lifecycle model": docs/adr/0034-role-group-placement-and-lifecycle.md
           - "0035: Regional plan delivery, fencing, and convergence model": docs/adr/0035-regional-plan-delivery-and-convergence.md
+          - "0036: Virtual GPU catalog reconciliation": docs/adr/0036-virtual-catalog-reconciliation.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
