@@ -10,10 +10,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 )
+
+// maxAuditTailBytes bounds how much of the newest audit segment GET /events
+// reads from disk. A tail larger than the bound still returns the newest
+// complete records within it; an older partial line is dropped.
+const maxAuditTailBytes = 4 << 20
 
 // AuditEvent is one durable append-only admission audit record. Sequence is
 // assigned by AuditLog and strictly increases across restarts and rotations.
@@ -559,6 +565,217 @@ func (l *AuditLog) Close() error {
 	return nil
 }
 
+// Tail returns up to limit recent audit events in ascending sequence order.
+// It reads from the current segment and, when fewer events are available,
+// from rotated backups newest first. A nil or disabled log returns an empty
+// slice. Reads are bounded by maxAuditTailBytes per segment and fail closed on
+// a corrupt or truncated segment.
+func (l *AuditLog) Tail(limit int) ([]AuditEvent, error) {
+	if l == nil || limit <= 0 {
+		return []AuditEvent{}, nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.broken != nil {
+		return nil, l.broken
+	}
+	if l.file == nil {
+		return nil, fmt.Errorf("admission: audit log is closed")
+	}
+	events, err := readAuditTailEvents(l.path, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(events) < limit {
+		indices, err := discoverAuditBackups(l.path)
+		if err != nil {
+			return nil, err
+		}
+		for _, index := range indices {
+			if len(events) >= limit {
+				break
+			}
+			segmentPath, _, exists, err := auditBackupLocation(l.path, index)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				continue
+			}
+			older, err := readAuditTailEvents(segmentPath, limit-len(events))
+			if err != nil {
+				return nil, err
+			}
+			events = append(older, events...)
+		}
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].Sequence < events[j].Sequence })
+	if len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	if events == nil {
+		events = []AuditEvent{}
+	}
+	return events, nil
+}
+
+func readAuditTailEvents(path string, limit int) ([]AuditEvent, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("admission: stat audit log %s: %w", path, err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("admission: audit log %s is a directory", path)
+	}
+	var data []byte
+	truncated := false
+	if strings.HasSuffix(strings.ToLower(path), ".gz") {
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("admission: read audit log %s: %w", path, err)
+		}
+		defer func() { _ = file.Close() }()
+		gz, err := gzip.NewReader(file)
+		if err != nil {
+			return nil, fmt.Errorf("admission: open gzip audit log %s: %w", path, err)
+		}
+		data, truncated, err = tailBytes(gz, maxAuditTailBytes)
+		closeErr := gz.Close()
+		if err != nil {
+			return nil, fmt.Errorf("admission: read gzip audit log %s: %w", path, err)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("admission: close gzip audit log %s: %w", path, closeErr)
+		}
+	} else {
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("admission: read audit log %s: %w", path, err)
+		}
+		defer func() { _ = file.Close() }()
+		start := int64(0)
+		if info.Size() > maxAuditTailBytes {
+			start = info.Size() - maxAuditTailBytes
+			truncated = true
+		}
+		if _, err := file.Seek(start, io.SeekStart); err != nil {
+			return nil, fmt.Errorf("admission: seek audit log %s: %w", path, err)
+		}
+		data, err = io.ReadAll(io.LimitReader(file, maxAuditTailBytes))
+		if err != nil {
+			return nil, fmt.Errorf("admission: read audit log %s: %w", path, err)
+		}
+	}
+	if truncated {
+		index := bytes.IndexByte(data, '\n')
+		if index < 0 {
+			return nil, nil
+		}
+		data = data[index+1:]
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	if data[len(data)-1] != '\n' {
+		return nil, fmt.Errorf("admission: audit log %s has a truncated trailing line", path)
+	}
+	events := make([]AuditEvent, 0, limit)
+	var previous uint64
+	lines := bytes.Split(data[:len(data)-1], []byte{'\n'})
+	for index, raw := range lines {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			return nil, fmt.Errorf("admission: audit log %s has an empty line in tail", path)
+		}
+		event, err := decodeAuditEventLine(path, index+1, trimmed)
+		if err != nil {
+			return nil, err
+		}
+		if previous != 0 && event.Sequence != previous+1 {
+			return nil, fmt.Errorf("admission: audit log %s tail has sequence %d after %d", path, event.Sequence, previous)
+		}
+		previous = event.Sequence
+		events = append(events, event)
+	}
+	if len(events) > limit {
+		events = events[len(events)-limit:]
+	}
+	return events, nil
+}
+
+func tailBytes(reader io.Reader, limit int) ([]byte, bool, error) {
+	if limit <= 0 {
+		return nil, false, nil
+	}
+	var chunks [][]byte
+	total := 0
+	truncated := false
+	buffer := make([]byte, 32*1024)
+	for {
+		read, err := reader.Read(buffer)
+		if read > 0 {
+			chunk := make([]byte, read)
+			copy(chunk, buffer[:read])
+			chunks = append(chunks, chunk)
+			total += read
+			for len(chunks) > 0 && total-len(chunks[0]) >= limit {
+				total -= len(chunks[0])
+				chunks = chunks[1:]
+				truncated = true
+			}
+			if total > limit {
+				drop := total - limit
+				chunks[0] = chunks[0][drop:]
+				total = limit
+				truncated = true
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	out := make([]byte, 0, total)
+	for _, chunk := range chunks {
+		out = append(out, chunk...)
+	}
+	return out, truncated, nil
+}
+
+func decodeAuditEventLine(path string, line int, raw []byte) (AuditEvent, error) {
+	var event AuditEvent
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&event); err != nil {
+		return AuditEvent{}, fmt.Errorf("admission: audit log %s line %d: %w", path, line, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return AuditEvent{}, fmt.Errorf("admission: audit log %s line %d has multiple JSON values", path, line)
+		}
+		return AuditEvent{}, fmt.Errorf("admission: audit log %s line %d: %w", path, line, err)
+	}
+	if event.Kind == "" {
+		return AuditEvent{}, fmt.Errorf("admission: audit log %s line %d has no kind", path, line)
+	}
+	if event.Sequence == 0 {
+		return AuditEvent{}, fmt.Errorf("admission: audit log %s line %d has sequence 0", path, line)
+	}
+	if event.AtMillis < 0 {
+		return AuditEvent{}, fmt.Errorf("admission: audit log %s line %d has a negative timestamp", path, line)
+	}
+	return event, nil
+}
+
 // ReadAuditLog reads and validates one append-only audit log segment.
 func ReadAuditLog(path string) ([]AuditEvent, error) {
 	if strings.TrimSpace(path) == "" {
@@ -658,27 +875,9 @@ func scanAuditReader(path string, reader io.Reader, collect bool, events *[]Audi
 		if len(raw) == 0 {
 			return auditSegment{}, fmt.Errorf("admission: audit log %s has an empty line %d", path, line)
 		}
-		var event AuditEvent
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&event); err != nil {
-			return auditSegment{}, fmt.Errorf("admission: audit log %s line %d: %w", path, line, err)
-		}
-		var extra any
-		if err := dec.Decode(&extra); err != io.EOF {
-			if err == nil {
-				return auditSegment{}, fmt.Errorf("admission: audit log %s line %d has multiple JSON values", path, line)
-			}
-			return auditSegment{}, fmt.Errorf("admission: audit log %s line %d: %w", path, line, err)
-		}
-		if event.Kind == "" {
-			return auditSegment{}, fmt.Errorf("admission: audit log %s line %d has no kind", path, line)
-		}
-		if event.Sequence == 0 {
-			return auditSegment{}, fmt.Errorf("admission: audit log %s line %d has sequence 0", path, line)
-		}
-		if event.AtMillis < 0 {
-			return auditSegment{}, fmt.Errorf("admission: audit log %s line %d has a negative timestamp", path, line)
+		event, err := decodeAuditEventLine(path, line, raw)
+		if err != nil {
+			return auditSegment{}, err
 		}
 		if segment.Count == 0 {
 			segment.First = event.Sequence

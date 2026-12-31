@@ -34,6 +34,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -78,6 +79,11 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	webhookExemptionLabel := fs.String("webhook-exemption-label", "", "optional key=value Pod label that exempts a matching GPU Pod from scheduler enforcement and enrollment; requires -webhook-scheduler-name")
 	webhookExemptNamespaces := fs.String("webhook-exempt-namespaces", "", "optional comma-separated Pod namespaces that pass through unchanged without scheduler enforcement, enrollment, or scheduling-gate injection; requires -webhook-scheduler-name")
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics, /healthz, and /readyz; single-replica process metrics only, with no leader election or high availability")
+	multiCard := fs.Bool("multi-card", false, "enable the experimental multi-card DRA path: webhook claim enrollment and per-card admission selection; -card is not required in this mode")
+	claimDriver := fs.String("claim-driver", "dra.gpu-reconcile.io", "DRA driver name pinned in generated ResourceClaim selectors (multi-card mode)")
+	claimDeviceClass := fs.String("claim-device-class", "gpu-reconcile", "DRA DeviceClass name referenced by generated ResourceClaims (multi-card mode)")
+	claimAttributeDomain := fs.String("claim-attribute-domain", "gpu-reconcile.io", "ResourceSlice attribute domain pinned in generated ResourceClaim selectors (multi-card mode)")
+	claimPrefix := fs.String("claim-prefix", "gpu-reconcile", "deterministic ResourceClaim name prefix in multi-card mode (DNS label, at most 40 characters)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -101,6 +107,18 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	schedulerName := strings.TrimSpace(*webhookSchedulerName)
 	if schedulerName != "" && !webhookEnabled {
 		return errors.New("lease-gate-controller: -webhook-scheduler-name requires -webhook-listen")
+	}
+	if *multiCard && webhookEnabled && schedulerName == "" {
+		return errors.New("lease-gate-controller: -multi-card with -webhook-listen requires -webhook-scheduler-name")
+	}
+	if *multiCard {
+		if strings.TrimSpace(*claimDriver) == "" || strings.TrimSpace(*claimDeviceClass) == "" || strings.TrimSpace(*claimAttributeDomain) == "" {
+			return errors.New("lease-gate-controller: -claim-driver, -claim-device-class, and -claim-attribute-domain must be non-empty")
+		}
+		prefix := strings.TrimSpace(*claimPrefix)
+		if prefix == "" || len(prefix) > 40 || len(validation.IsDNS1123Label(prefix)) > 0 {
+			return errors.New("lease-gate-controller: -claim-prefix must be a DNS label of at most 40 characters")
+		}
 	}
 	exemptionKey, exemptionValue, exemptionSet, err := parseWebhookExemptionLabel(*webhookExemptionLabel)
 	if err != nil {
@@ -126,7 +144,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 		return errors.New("lease-gate-controller: -unscheduled-timeout requires controller mode")
 	}
 	if controllerEnabled {
-		if strings.TrimSpace(*card) == "" {
+		if !*multiCard && strings.TrimSpace(*card) == "" {
 			return errors.New("lease-gate-controller: -card is required")
 		}
 		if *admissionTimeout <= 0 || *interval <= 0 || *resync <= 0 || *retryBase <= 0 || *retryMax <= 0 {
@@ -140,14 +158,27 @@ func runWithOutput(args []string, stdout io.Writer) error {
 		}
 	}
 	var (
-		kubeClient  kubernetes.Interface
-		leaseClient admissionClient
+		kubeClient    kubernetes.Interface
+		leaseClient   admissionClient
+		multiCardOpts *multiCardOptions
 	)
 	if controllerEnabled {
 		var err error
-		leaseClient, err = buildAdmissionClient(*admissionURL, os.Getenv(*tokenEnv), *admissionCA, *admissionTimeout)
+		token := os.Getenv(*tokenEnv)
+		leaseClient, err = buildAdmissionClient(*admissionURL, token, *admissionCA, *admissionTimeout)
 		if err != nil {
 			return fmt.Errorf("lease-gate-controller: %w", err)
+		}
+		if *multiCard {
+			selectionHTTP, selectionErr := buildSelectionClient(*admissionURL, token, *admissionCA, *admissionTimeout)
+			if selectionErr != nil {
+				return fmt.Errorf("lease-gate-controller: %w", selectionErr)
+			}
+			multiCardOpts = &multiCardOptions{
+				DriverName: strings.TrimSpace(*claimDriver), DeviceClassName: strings.TrimSpace(*claimDeviceClass),
+				AttributeDomain: strings.TrimSpace(*claimAttributeDomain), ClaimPrefix: strings.TrimSpace(*claimPrefix),
+				Selection: selectionHTTP,
+			}
 		}
 		kubeClient, err = buildKubeClient(*kubeconfig)
 		if err != nil {
@@ -165,15 +196,18 @@ func runWithOutput(args []string, stdout io.Writer) error {
 		controller.namespace = *namespace
 		controller.unscheduledTimeout = *unscheduledTimeout
 		controller.registry = registry
+		controller.multiCard = multiCardOpts
 		return controller.ReconcileOnce(passCtx)
 	}
 	webhookCfg := webhookConfig{
-		SchedulerName:       schedulerName,
-		EnforceScheduler:    *webhookEnforceScheduler,
-		ExemptionLabelKey:   exemptionKey,
-		ExemptionLabelValue: exemptionValue,
-		ExemptNamespaces:    exemptNamespaces,
-		Registry:            registry,
+		SchedulerName:        schedulerName,
+		EnforceScheduler:     *webhookEnforceScheduler,
+		ExemptionLabelKey:    exemptionKey,
+		ExemptionLabelValue:  exemptionValue,
+		ExemptNamespaces:     exemptNamespaces,
+		Registry:             registry,
+		MultiCard:            *multiCard,
+		MultiCardClaimPrefix: strings.TrimSpace(*claimPrefix),
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -196,7 +230,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	if controllerEnabled {
 		components++
 		go func() {
-			errCh <- runControllerLoop(runCtx, kubeClient, leaseClient, *namespace, *node, *card, *interval, *resync, *retryBase, *retryMax, *unscheduledTimeout, registry, readiness)
+			errCh <- runControllerLoop(runCtx, kubeClient, leaseClient, *namespace, *node, *card, *interval, *resync, *retryBase, *retryMax, *unscheduledTimeout, registry, readiness, multiCardOpts)
 		}()
 	} else if webhookEnabled {
 		readiness.set(true)
@@ -248,7 +282,7 @@ func (t *readinessTracker) isReady() bool {
 	return t.ready.Load()
 }
 
-func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, leaseClient admissionClient, namespace, node, card string, interval, resync, retryBase, retryMax, unscheduledTimeout time.Duration, registry *metrics.Registry, readiness *readinessTracker) error {
+func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, leaseClient admissionClient, namespace, node, card string, interval, resync, retryBase, retryMax, unscheduledTimeout time.Duration, registry *metrics.Registry, readiness *readinessTracker, multiCardOpts *multiCardOptions) error {
 	factory := informers.NewSharedInformerFactoryWithOptions(kubeClient, resync, informerOptions(namespace)...)
 	podInformer := factory.Core().V1().Pods().Informer()
 	trigger := make(chan struct{}, 1)
@@ -270,6 +304,7 @@ func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, lea
 	controller.namespace = namespace
 	controller.unscheduledTimeout = unscheduledTimeout
 	controller.registry = registry
+	controller.multiCard = multiCardOpts
 	readiness.set(true)
 	if err := controller.ReconcileOnce(ctx); err != nil {
 		slog.Warn("lease gate reconcile failed", "error", err)
@@ -417,7 +452,7 @@ func startGateMetrics(ctx context.Context, addr string, registry *metrics.Regist
 	return listener.Addr(), errCh, nil
 }
 
-func buildAdmissionClient(rawURL, token, caFile string, timeout time.Duration) (*admissionclient.Client, error) {
+func buildAdmissionHTTPClient(caFile string, timeout time.Duration) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if caFile != "" {
 		pem, err := os.ReadFile(caFile)
@@ -433,8 +468,23 @@ func buildAdmissionClient(rawURL, token, caFile string, timeout time.Duration) (
 		}
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
-	httpClient := &http.Client{Timeout: timeout, Transport: transport}
+	return &http.Client{Timeout: timeout, Transport: transport}, nil
+}
+
+func buildAdmissionClient(rawURL, token, caFile string, timeout time.Duration) (*admissionclient.Client, error) {
+	httpClient, err := buildAdmissionHTTPClient(caFile, timeout)
+	if err != nil {
+		return nil, err
+	}
 	return admissionclient.NewWithConfig(admissionclient.Config{BaseURL: rawURL, Token: token, HTTPClient: httpClient})
+}
+
+func buildSelectionClient(rawURL, token, caFile string, timeout time.Duration) (*selectionHTTPClient, error) {
+	httpClient, err := buildAdmissionHTTPClient(caFile, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return newSelectionHTTPClient(rawURL, token, httpClient)
 }
 
 func buildKubeClient(kubeconfig string) (kubernetes.Interface, error) {

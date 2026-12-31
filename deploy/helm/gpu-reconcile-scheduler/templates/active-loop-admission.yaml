@@ -14,6 +14,8 @@
 {{- $webhookTLS := $webhook.tls | default dict }}
 {{- $observer := $active.observer | default dict }}
 {{- $collector := $active.collector | default dict }}
+{{- $multiCard := $active.multiCard | default dict }}
+{{- $panel := $active.panel | default dict }}
 {{- $watchedNamespace := trim (toString ($active.namespace | default "")) }}
 {{- if eq $watchedNamespace "" }}{{- $watchedNamespace = .Release.Namespace }}{{- end }}
 
@@ -58,9 +60,33 @@
 {{- if eq $node "" }}
 {{- fail "activeLoop.node is required for the single-node active loop" }}
 {{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireBoolean" (dict "name" "activeLoop.multiCard.enabled" "value" $multiCard.enabled) }}
+{{- $multiCardEnabled := $multiCard.enabled }}
+{{- $multiCardDeviceClass := trim (toString ($multiCard.deviceClass | default "")) }}
+{{- $multiCardDriverName := trim (toString ($multiCard.driverName | default "")) }}
+{{- $multiCardAttributeDomain := trim (toString ($multiCard.attributeDomain | default "")) }}
+{{- $multiCardClaimPrefix := trim (toString ($multiCard.claimPrefix | default "")) }}
 {{- $card := trim (toString ($active.card | default "")) }}
+{{- if $multiCardEnabled }}
+{{- if ne $card "" }}
+{{- fail "activeLoop.card must be empty when activeLoop.multiCard.enabled=true; multi-card mode selects cards through admission" }}
+{{- end }}
+{{- if or (eq $multiCardDeviceClass "") (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $multiCardDeviceClass)) }}
+{{- fail "activeLoop.multiCard.deviceClass must be a non-empty DNS subdomain name" }}
+{{- end }}
+{{- if or (eq $multiCardDriverName "") (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $multiCardDriverName)) }}
+{{- fail "activeLoop.multiCard.driverName must be a non-empty DNS subdomain name" }}
+{{- end }}
+{{- if or (eq $multiCardAttributeDomain "") (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $multiCardAttributeDomain)) }}
+{{- fail "activeLoop.multiCard.attributeDomain must be a non-empty DNS subdomain name" }}
+{{- end }}
+{{- if or (eq $multiCardClaimPrefix "") (gt (len $multiCardClaimPrefix) 40) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $multiCardClaimPrefix)) }}
+{{- fail "activeLoop.multiCard.claimPrefix must be a DNS label of at most 40 characters" }}
+{{- end }}
+{{- else }}
 {{- if eq $card "" }}
-{{- fail "activeLoop.card is required for the single-node active loop" }}
+{{- fail "activeLoop.card is required for the single-node active loop; set activeLoop.multiCard.enabled=true for the multi-card DRA path" }}
+{{- end }}
 {{- end }}
 {{- $schedulerName := trim (toString ($active.schedulerName | default "")) }}
 {{- if eq $schedulerName "" }}
@@ -338,6 +364,34 @@
 {{- $baselineUsedSlices := int64 $baselineUsedSlicesRaw }}
 {{- if lt $baselineUsedSlices 0 }}
 {{- fail "activeLoop.observer.deviceReleaseBaselineUsedSlices must be >= 0" }}
+{{- end }}
+{{- $observerBaselines := $observer.deviceReleaseBaselines | default dict }}
+{{- $_ := include "gpu-reconcile-scheduler.activeLoop.observerBaselines" (dict "value" $observerBaselines) }}
+
+{{- include "gpu-reconcile-scheduler.activeLoop.requireBoolean" (dict "name" "activeLoop.panel.enabled" "value" $panel.enabled) }}
+{{- $panelPortRaw := $panel.port }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.panel.port" "value" $panelPortRaw) }}
+{{- $panelPort := int $panelPortRaw }}
+{{- if or (lt $panelPort 1) (gt $panelPort 65535) }}
+{{- fail "activeLoop.panel.port must be between 1 and 65535" }}
+{{- end }}
+{{- $panelReaderTokenKey := trim (toString ($panel.readerTokenKey | default "reader-token")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireFileName" (dict "name" "activeLoop.panel.readerTokenKey" "value" $panelReaderTokenKey) }}
+{{- $panelTimeout := trim (toString ($panel.timeout | default "5s")) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.panel.timeout" "value" $panelTimeout) }}
+{{- $panelComponents := $panel.components | default dict }}
+{{- if not (kindIs "map" $panelComponents) }}
+{{- fail "activeLoop.panel.components must be a map of component name to URL" }}
+{{- end }}
+{{- range $name := (keys $panelComponents | sortAlpha) }}
+{{- $componentName := trim (toString $name) }}
+{{- $componentURL := trim (toString (index $panelComponents $name)) }}
+{{- if or (eq $componentName "") (contains "=" $componentName) (contains "," $componentName) (contains " " $componentName) }}
+{{- fail "activeLoop.panel.components names must be non-empty and contain no spaces, commas, or equals signs" }}
+{{- end }}
+{{- if not (regexMatch "^https?://[^[:space:]]+$" $componentURL) }}
+{{- fail (printf "activeLoop.panel.components.%s must be an http or https URL" $componentName) }}
+{{- end }}
 {{- end }}
 
 {{- $collectorSource := trim (toString ($collector.source | default "")) }}

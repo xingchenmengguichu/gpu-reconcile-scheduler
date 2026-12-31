@@ -1353,6 +1353,125 @@ for expected in \
   grep -Fq -- "$expected" <<<"$active_loop_allocator" || fail "activeLoop allocator fixture missing $expected"
 done
 
+# Experimental multi-card DRA mode and optional read-only panel fixtures.
+active_loop_multi_req=(
+  "${active_loop_base_req[@]}"
+  --set activeLoop.card=
+  --set activeLoop.multiCard.enabled=true
+  --set activeLoop.telemetry.hostPath=/var/lib/gpu-reconcile/telemetry
+)
+active_loop_multi="$(render "${active_loop_multi_req[@]}")"
+active_loop_multi_baselines="$(render "${active_loop_multi_req[@]}" \
+  --set activeLoop.multiCard.deviceClass=ci-gpu \
+  --set activeLoop.multiCard.driverName=dra.ci.example \
+  --set activeLoop.multiCard.attributeDomain=ci.example.io \
+  --set activeLoop.multiCard.claimPrefix=ci-claim \
+  --set 'activeLoop.observer.deviceReleaseBaselines.gpu-0.used_mib=128' \
+  --set 'activeLoop.observer.deviceReleaseBaselines.gpu-0.used_slices=1' \
+  --set 'activeLoop.observer.deviceReleaseBaselines.gpu-0.uuid=GPU-ci-0' \
+  --set 'activeLoop.observer.deviceReleaseBaselines.gpu-0.pci_address=0000:01:00.0' \
+  --set 'activeLoop.observer.deviceReleaseBaselines.gpu-1.used_mib=0')"
+active_loop_panel="$(render "${active_loop_req[@]}" --set activeLoop.panel.enabled=true)"
+active_loop_panel_custom="$(render "${active_loop_req[@]}" \
+  --set activeLoop.panel.enabled=true \
+  --set activeLoop.panel.port=8081 \
+  --set activeLoop.panel.timeout=7s \
+  --set activeLoop.panel.readerTokenKey=panel-reader \
+  --set 'activeLoop.panel.components.admission=http://admission.example:8080')"
+for forbidden in \
+  '-multi-card' \
+  '-claim-driver=' \
+  '-claim-device-class=' \
+  '-claim-attribute-domain=' \
+  '-claim-prefix=' \
+  '-device-release-baseline-file=' \
+  'observer-baselines' \
+  'app.kubernetes.io/component: panel' \
+  'gpu-reconcile-scheduler-panel'; do
+  if grep -Fq -- "$forbidden" <<<"$active_loop"; then
+    fail "default single-card activeLoop render must not include $forbidden"
+  fi
+done
+grep -Fq -- '-card=gpu-0' <<<"$active_loop" || fail "single-card activeLoop render must keep -card=gpu-0"
+grep -Fq -- '-multi-card' <<<"$active_loop_multi" || fail "multiCard gate controller must receive -multi-card"
+grep -Fq -- '-claim-device-class=gpu-reconcile' <<<"$active_loop_multi" || fail "multiCard default deviceClass flag missing"
+grep -Fq -- '-claim-driver=dra.gpu-reconcile.io' <<<"$active_loop_multi" || fail "multiCard default driverName flag missing"
+grep -Fq -- '-claim-attribute-domain=gpu-reconcile.io' <<<"$active_loop_multi" || fail "multiCard default attributeDomain flag missing"
+grep -Fq -- '-claim-prefix=gpu-reconcile' <<<"$active_loop_multi" || fail "multiCard default claimPrefix flag missing"
+if grep -Eq '^[[:space:]]*- -card=' <<<"$active_loop_multi"; then
+  fail "multiCard render must omit -card"
+fi
+grep -Fq -- '-max-live-leases-per-card=1' <<<"$active_loop_multi" || fail "multiCard render must keep max-live-leases-per-card=1"
+grep -Fq 'apiGroups: ["resource.k8s.io"]' <<<"$active_loop_multi" || fail "multiCard gate controller RBAC must include resource.k8s.io"
+grep -Fq 'resources: ["resourceclaims"]' <<<"$active_loop_multi" || fail "multiCard gate controller RBAC must include resourceclaims"
+grep -Fq 'verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]' <<<"$active_loop_multi" || fail "multiCard gate controller claim permissions missing"
+if grep -Fq -- '-device-release-baseline-file=' <<<"$active_loop_multi"; then
+  fail "multiCard render without baselines must omit -device-release-baseline-file"
+fi
+if grep -Fq 'observer-baselines' <<<"$active_loop_multi"; then
+  fail "multiCard render without baselines must not render the baselines ConfigMap"
+fi
+if grep -Fq '/dra-driver' <<<"$active_loop_multi"; then
+  fail "multiCard render must not bundle a DRA driver workload"
+fi
+if grep -Fq 'app.kubernetes.io/component: panel' <<<"$active_loop_multi"; then
+  fail "multiCard render must keep the panel disabled by default"
+fi
+for expected in \
+  '-claim-device-class=ci-gpu' \
+  '-claim-driver=dra.ci.example' \
+  '-claim-attribute-domain=ci.example.io' \
+  '-claim-prefix=ci-claim' \
+  '-device-release-baseline-file=/etc/gpu-reconcile/baselines.json' \
+  'name: gpu-reconcile-scheduler-observer-baselines' \
+  'mountPath: /etc/gpu-reconcile/baselines.json' \
+  'subPath: baselines.json'; do
+  grep -Fq -- "$expected" <<<"$active_loop_multi_baselines" || fail "multiCard baseline fixture missing $expected"
+done
+if grep -Fq 'kind: Secret' <<<"$active_loop_multi_baselines"; then
+  fail "multiCard baseline fixture must reference existing Secrets only"
+fi
+for expected in \
+  'name: gpu-reconcile-scheduler-panel' \
+  'command: ["/usr/local/bin/gpu-reconcile-scheduler", "panel"]' \
+  '-listen=:8080' \
+  '-admission-url=http://gpu-reconcile-scheduler-admission:8080' \
+  '-token-env=ADMISSION_TOKEN' \
+  '-timeout=5s' \
+  '-component=admission=http://gpu-reconcile-scheduler-admission:8080' \
+  '-component=extender=http://gpu-reconcile-scheduler:8080' \
+  '-component=lease-gate-controller=http://gpu-reconcile-scheduler-lease-gate-controller:9094' \
+  '-component=observer=http://gpu-reconcile-scheduler-observer:9093' \
+  'name: ADMISSION_TOKEN' \
+  'key: reader-token' \
+  'type: ClusterIP' \
+  'containerPort: 8080' \
+  'readOnlyRootFilesystem: true' \
+  'runAsNonRoot: true' \
+  'type: RuntimeDefault' \
+  'path: /readyz' \
+  'path: /healthz'; do
+  grep -Fq -- "$expected" <<<"$active_loop_panel" || fail "panel fixture missing $expected"
+done
+if grep -Fq 'kind: Ingress' <<<"$active_loop_panel"; then
+  fail "panel fixture must not render an Ingress"
+fi
+if grep -Fq 'kind: Secret' <<<"$active_loop_panel"; then
+  fail "panel fixture must reference existing Secrets only"
+fi
+for expected in \
+  '-listen=:8081' \
+  '-timeout=7s' \
+  '-component=admission=http://admission.example:8080' \
+  'key: panel-reader' \
+  'port: 8081' \
+  'containerPort: 8081'; do
+  grep -Fq -- "$expected" <<<"$active_loop_panel_custom" || fail "panel custom fixture missing $expected"
+done
+if grep -Fq -- '-component=extender=' <<<"$active_loop_panel_custom"; then
+  fail "panel custom components must replace the default component probes"
+fi
+
 expect_active_loop_failure() {
   local description="$1" needle="$2"
   shift 2
@@ -1574,6 +1693,25 @@ expect_active_loop_failure "namespace selector matchExpressions invalid namespac
 expect_active_loop_failure "enforceSchedulerName disabled" "enforceSchedulerName" --set activeLoop.leaseGateController.webhook.enforceSchedulerName=false
 expect_active_loop_failure "legacy admission mode enabled" "replaces admission.enabled" --set admission.enabled=true
 expect_active_loop_failure "unauthenticated admission" "allowUnauthenticated" --set admission.allowUnauthenticated=true
+expect_active_loop_failure "multiCard with card" "activeLoop.card must be empty" --set activeLoop.card=gpu-0 --set activeLoop.multiCard.enabled=true
+expect_active_loop_failure "multiCard without node" "activeLoop.node" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.node=
+expect_active_loop_failure "string multiCard enabled" "multiCard.enabled must be a boolean" --set-string activeLoop.multiCard.enabled=true
+expect_active_loop_failure "invalid multiCard deviceClass" "activeLoop.multiCard.deviceClass" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.deviceClass=Bad_Class
+expect_active_loop_failure "invalid multiCard driverName" "activeLoop.multiCard.driverName" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.driverName=Bad_Driver
+expect_active_loop_failure "invalid multiCard claimPrefix" "activeLoop.multiCard.claimPrefix" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.claimPrefix=Bad_Prefix
+expect_active_loop_failure "long multiCard claimPrefix" "activeLoop.multiCard.claimPrefix" --set activeLoop.card= --set activeLoop.multiCard.enabled=true --set activeLoop.multiCard.claimPrefix=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+expect_active_loop_failure "baselines non-map" "deviceReleaseBaselines" --set activeLoop.observer.deviceReleaseBaselines=bad
+expect_active_loop_failure "baselines negative used_mib" "used_mib must be >= 0" --set 'activeLoop.observer.deviceReleaseBaselines.gpu-0.used_mib=-1'
+expect_active_loop_failure "baselines non-integer used_slices" "used_slices must be an integer" --set-string activeLoop.observer.deviceReleaseBaselines.gpu-0.used_slices=one
+expect_active_loop_failure "baselines non-string uuid" "uuid must be a string" --set activeLoop.observer.deviceReleaseBaselines.gpu-0.uuid=7
+expect_active_loop_failure "baselines unsupported field" "unsupported field" --set activeLoop.observer.deviceReleaseBaselines.gpu-0.memory=1
+expect_active_loop_failure "string panel enabled" "panel.enabled must be a boolean" --set-string activeLoop.panel.enabled=true
+expect_active_loop_failure "invalid panel port" "activeLoop.panel.port" --set activeLoop.panel.enabled=true --set activeLoop.panel.port=0
+expect_active_loop_failure "panel port too large" "activeLoop.panel.port" --set activeLoop.panel.enabled=true --set activeLoop.panel.port=70000
+expect_active_loop_failure "string panel port" "activeLoop.panel.port must be an integer" --set activeLoop.panel.enabled=true --set-string activeLoop.panel.port=8080
+expect_active_loop_failure "zero panel timeout" "activeLoop.panel.timeout" --set activeLoop.panel.enabled=true --set activeLoop.panel.timeout=0s
+expect_active_loop_failure "invalid panel component" "activeLoop.panel.components.admission" --set activeLoop.panel.enabled=true --set activeLoop.panel.components.admission=not-a-url
+expect_active_loop_failure "panel reader token key path" "activeLoop.panel.readerTokenKey" --set activeLoop.panel.enabled=true --set activeLoop.panel.readerTokenKey=../token
 printf '%s\n' "$default" >"$tmp/default.yaml"
 printf '%s\n' "$admission" >"$tmp/admission.yaml"
 printf '%s\n' "$etcd" >"$tmp/etcd.yaml"
@@ -1592,7 +1730,11 @@ printf '%s\n' "$active_loop_dcgm" >"$tmp/active-loop-dcgm.yaml"
 printf '%s\n' "$active_loop_selector_expression" >"$tmp/active-loop-selector-expression.yaml"
 printf '%s\n' "$active_loop_collector_interval_minutes" >"$tmp/active-loop-collector-interval-minutes.yaml"
 printf '%s\n' "$active_loop_script_changed" >"$tmp/active-loop-script-changed.yaml"
-check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml" "$tmp/active-loop.yaml" "$tmp/active-loop-dcgm.yaml"
+printf '%s\n' "$active_loop_multi" >"$tmp/active-loop-multi.yaml"
+printf '%s\n' "$active_loop_multi_baselines" >"$tmp/active-loop-multi-baselines.yaml"
+printf '%s\n' "$active_loop_panel" >"$tmp/active-loop-panel.yaml"
+printf '%s\n' "$active_loop_panel_custom" >"$tmp/active-loop-panel-custom.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml" "$tmp/active-loop.yaml" "$tmp/active-loop-dcgm.yaml" "$tmp/active-loop-multi.yaml" "$tmp/active-loop-multi-baselines.yaml" "$tmp/active-loop-panel.yaml" "$tmp/active-loop-panel-custom.yaml"
 
 check_active_loop_render() {
   python - "$@" <<'PY' || fail "activeLoop rendered YAML assertions failed"
@@ -1917,6 +2059,235 @@ check_active_loop_render \
   "$tmp/active-loop-selector-expression.yaml" \
   "$tmp/active-loop-collector-interval-minutes.yaml" \
   "$tmp/active-loop-script-changed.yaml"
+
+check_active_loop_multi_card_render() {
+  python - "$@" <<'PY' || fail "activeLoop multi-card/panel rendered assertions failed"
+import json
+import re
+import sys
+
+import yaml
+
+
+def load(path):
+    with open(path, encoding="utf-8") as handle:
+        return [doc for doc in yaml.safe_load_all(handle) if doc]
+
+
+def by_component(docs, kind, component):
+    matches = [
+        doc
+        for doc in docs
+        if doc.get("kind") == kind
+        and (doc.get("metadata", {}).get("labels", {}) or {}).get(
+            "app.kubernetes.io/component"
+        )
+        == component
+    ]
+    assert len(matches) == 1, f"expected one {kind} for {component}, got {len(matches)}"
+    return matches[0]
+
+
+def pod_spec(workload):
+    return workload["spec"]["template"]["spec"]
+
+
+def container_of(workload):
+    containers = pod_spec(workload)["containers"]
+    assert len(containers) == 1, f"expected one container, got {len(containers)}"
+    return containers[0]
+
+
+def flags(workload):
+    result = {}
+    for arg in container_of(workload).get("args") or []:
+        assert arg.startswith("-"), f"unexpected container arg {arg!r}"
+        if "=" in arg:
+            name, value = arg.split("=", 1)
+        else:
+            name, value = arg, "true"
+        assert name not in result, f"duplicate flag {name}"
+        result[name] = value
+    return result
+
+
+def assert_pod_security(workload, component):
+    pod = pod_spec(workload)
+    security = pod["securityContext"]
+    assert security["runAsNonRoot"] is True, component
+    assert security["runAsUser"] == 65532, component
+    assert security["runAsGroup"] == 65532, component
+    assert security["fsGroup"] == 65532, component
+    assert security["seccompProfile"]["type"] == "RuntimeDefault", component
+    container_security = container_of(workload)["securityContext"]
+    assert container_security["readOnlyRootFilesystem"] is True, component
+    assert container_security["allowPrivilegeEscalation"] is False, component
+    assert "ALL" in container_security["capabilities"]["drop"], component
+
+
+def volumes_by_name(workload):
+    return {volume["name"]: volume for volume in pod_spec(workload).get("volumes", [])}
+
+
+multi_path, multi_baselines_path, panel_path, panel_custom_path = sys.argv[1:5]
+multi_docs = load(multi_path)
+multi_gate = by_component(multi_docs, "Deployment", "lease-gate-controller")
+multi_gate_flags = flags(multi_gate)
+assert multi_gate_flags["-multi-card"] == "true", multi_gate_flags
+assert multi_gate_flags["-claim-device-class"] == "gpu-reconcile", multi_gate_flags
+assert multi_gate_flags["-claim-driver"] == "dra.gpu-reconcile.io", multi_gate_flags
+assert multi_gate_flags["-claim-attribute-domain"] == "gpu-reconcile.io", multi_gate_flags
+assert multi_gate_flags["-claim-prefix"] == "gpu-reconcile", multi_gate_flags
+assert multi_gate_flags["-node"] == "node-a", multi_gate_flags
+assert "-card" not in multi_gate_flags, multi_gate_flags
+multi_role = by_component(multi_docs, "Role", "lease-gate-controller")
+claim_rules = [
+    rule
+    for rule in multi_role["rules"]
+    if rule.get("apiGroups") == ["resource.k8s.io"]
+    and rule.get("resources") == ["resourceclaims"]
+]
+assert len(claim_rules) == 1, claim_rules
+assert set(claim_rules[0]["verbs"]) == {
+    "get",
+    "list",
+    "watch",
+    "create",
+    "update",
+    "patch",
+    "delete",
+}, claim_rules
+assert flags(by_component(multi_docs, "Deployment", "admission"))[
+    "-max-live-leases-per-card"
+] == "1"
+assert "-device-release-baseline-file" not in flags(
+    by_component(multi_docs, "Deployment", "observer")
+)
+assert not any(
+    doc.get("kind") == "ConfigMap"
+    and doc["metadata"]["name"].endswith("-observer-baselines")
+    for doc in multi_docs
+)
+assert not any(
+    (doc.get("metadata", {}).get("labels", {}) or {}).get("app.kubernetes.io/component")
+    == "panel"
+    for doc in multi_docs
+)
+assert not any(
+    "dra-driver" in container_of(doc).get("image", "")
+    for doc in multi_docs
+    if doc.get("kind") == "Deployment"
+)
+
+baseline_docs = load(multi_baselines_path)
+baseline_gate_flags = flags(by_component(baseline_docs, "Deployment", "lease-gate-controller"))
+assert baseline_gate_flags["-claim-device-class"] == "ci-gpu", baseline_gate_flags
+assert baseline_gate_flags["-claim-driver"] == "dra.ci.example", baseline_gate_flags
+assert baseline_gate_flags["-claim-attribute-domain"] == "ci.example.io", baseline_gate_flags
+assert baseline_gate_flags["-claim-prefix"] == "ci-claim", baseline_gate_flags
+baseline_observer = by_component(baseline_docs, "Deployment", "observer")
+baseline_observer_flags = flags(baseline_observer)
+assert (
+    baseline_observer_flags["-device-release-baseline-file"]
+    == "/etc/gpu-reconcile/baselines.json"
+), baseline_observer_flags
+assert baseline_observer_flags["-device-release-baseline-used-mib"] == "0"
+assert baseline_observer_flags["-device-release-baseline-used-slices"] == "0"
+baseline_configmaps = [
+    doc
+    for doc in baseline_docs
+    if doc.get("kind") == "ConfigMap"
+    and doc["metadata"]["name"] == "gpu-reconcile-scheduler-observer-baselines"
+]
+assert len(baseline_configmaps) == 1
+baseline_payload = json.loads(baseline_configmaps[0]["data"]["baselines.json"])
+assert baseline_payload == {
+    "cards": {
+        "gpu-0": {
+            "used_mib": 128,
+            "used_slices": 1,
+            "uuid": "GPU-ci-0",
+            "pci_address": "0000:01:00.0",
+        },
+        "gpu-1": {"used_mib": 0, "used_slices": 0},
+    }
+}, baseline_payload
+assert list(baseline_payload["cards"]) == ["gpu-0", "gpu-1"]
+baseline_mounts = {
+    mount["name"]: mount
+    for mount in container_of(baseline_observer).get("volumeMounts", [])
+}
+assert baseline_mounts["observer-baselines"] == {
+    "name": "observer-baselines",
+    "mountPath": "/etc/gpu-reconcile/baselines.json",
+    "subPath": "baselines.json",
+    "readOnly": True,
+}, baseline_mounts.get("observer-baselines")
+assert volumes_by_name(baseline_observer)["observer-baselines"]["configMap"]["name"] == (
+    "gpu-reconcile-scheduler-observer-baselines"
+)
+
+panel_docs = load(panel_path)
+panel_deployment = by_component(panel_docs, "Deployment", "panel")
+panel_service = by_component(panel_docs, "Service", "panel")
+panel_account = by_component(panel_docs, "ServiceAccount", "panel")
+assert panel_account["metadata"]["name"] == "gpu-reconcile-scheduler-panel"
+assert panel_account["automountServiceAccountToken"] is False
+assert panel_deployment["metadata"]["name"] == "gpu-reconcile-scheduler-panel"
+assert panel_deployment["spec"]["replicas"] == 1
+assert panel_deployment["spec"]["strategy"]["type"] == "Recreate"
+assert_pod_security(panel_deployment, "panel")
+panel_container = container_of(panel_deployment)
+assert panel_container["command"] == [
+    "/usr/local/bin/gpu-reconcile-scheduler",
+    "panel",
+], panel_container["command"]
+assert re.search(r"@sha256:[0-9a-f]{64}$", panel_container["image"])
+panel_args = panel_container["args"]
+assert "-listen=:8080" in panel_args
+assert "-admission-url=http://gpu-reconcile-scheduler-admission:8080" in panel_args
+assert "-token-env=ADMISSION_TOKEN" in panel_args
+assert "-timeout=5s" in panel_args
+assert [arg for arg in panel_args if arg.startswith("-component=")] == [
+    "-component=admission=http://gpu-reconcile-scheduler-admission:8080",
+    "-component=extender=http://gpu-reconcile-scheduler:8080",
+    "-component=lease-gate-controller=http://gpu-reconcile-scheduler-lease-gate-controller:9094",
+    "-component=observer=http://gpu-reconcile-scheduler-observer:9093",
+], panel_args
+panel_env = {item["name"]: item for item in panel_container.get("env", [])}
+assert panel_env["ADMISSION_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+    "name": "ci-active-credentials",
+    "key": "reader-token",
+}, panel_env
+assert "value" not in panel_env["ADMISSION_TOKEN"]
+assert panel_service["spec"]["type"] == "ClusterIP"
+assert [(port["name"], port["port"], port["targetPort"]) for port in panel_service["spec"]["ports"]] == [
+    ("http", 8080, "http")
+]
+assert not any(doc.get("kind") == "Ingress" for doc in panel_docs)
+assert not any(doc.get("kind") == "Secret" for doc in panel_docs)
+
+panel_custom_docs = load(panel_custom_path)
+panel_custom_container = container_of(by_component(panel_custom_docs, "Deployment", "panel"))
+assert "-listen=:8081" in panel_custom_container["args"]
+assert "-timeout=7s" in panel_custom_container["args"]
+assert [arg for arg in panel_custom_container["args"] if arg.startswith("-component=")] == [
+    "-component=admission=http://admission.example:8080"
+], panel_custom_container["args"]
+custom_env = {item["name"]: item for item in panel_custom_container.get("env", [])}
+assert custom_env["ADMISSION_TOKEN"]["valueFrom"]["secretKeyRef"]["key"] == "panel-reader"
+custom_service = by_component(panel_custom_docs, "Service", "panel")
+assert [(port["name"], port["port"]) for port in custom_service["spec"]["ports"]] == [("http", 8081)]
+
+print("activeLoop: multi-card and panel rendered assertions passed")
+PY
+}
+check_active_loop_multi_card_render \
+  "$tmp/active-loop-multi.yaml" \
+  "$tmp/active-loop-multi-baselines.yaml" \
+  "$tmp/active-loop-panel.yaml" \
+  "$tmp/active-loop-panel-custom.yaml"
+
 
 # Retained admission PVC reuse: exercise Helm lookup against a fake Kubernetes API.
 # Server-side dry-run renders lookup results; existingClaim is the supported path,

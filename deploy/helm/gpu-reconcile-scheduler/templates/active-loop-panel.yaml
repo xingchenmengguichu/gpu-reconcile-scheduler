@@ -1,0 +1,126 @@
+{{- if .Values.activeLoop.enabled }}
+{{- $active := .Values.activeLoop }}
+{{- $panel := $active.panel | default dict }}
+{{- if $panel.enabled }}
+{{- $activeName := include "gpu-reconcile-scheduler.fullname" . }}
+{{- $credentials := $active.credentials | default dict }}
+{{- $credentialsSecret := trim (toString ($credentials.existingSecret | default "")) }}
+{{- $panelName := printf "%s-panel" $activeName }}
+{{- $panelPort := int ($panel.port | default 8080) }}
+{{- $panelTimeout := trim (toString ($panel.timeout | default "5s")) }}
+{{- $readerTokenKey := trim (toString ($panel.readerTokenKey | default "reader-token")) }}
+{{- $componentURLs := $panel.components | default dict }}
+{{- if not $componentURLs }}
+{{- $gateMetricsPort := int (.Values.leaseGateController.metricsPort | default 9094) }}
+{{- $observerMetricsPort := int (.Values.leaseController.metricsPort | default 9093) }}
+{{- $componentURLs = dict
+  "admission" (printf "http://%s-admission:8080" $activeName)
+  "extender" (printf "http://%s:8080" $activeName)
+  "lease-gate-controller" (printf "http://%s-lease-gate-controller:%d" $activeName $gateMetricsPort)
+  "observer" (printf "http://%s-observer:%d" $activeName $observerMetricsPort) }}
+{{- end }}
+{{- $rootImage := include "gpu-reconcile-scheduler.image" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $panelName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $panelName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel
+spec:
+  replicas: 1
+  # Read-only optional panel; one replica with Recreate, no HA claim.
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: panel
+  template:
+    metadata:
+      labels:
+        {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: panel
+    spec:
+      serviceAccountName: {{ $panelName }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: panel
+          image: {{ $rootImage }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/gpu-reconcile-scheduler", "panel"]
+          args:
+            - -listen=:{{ $panelPort }}
+            - -admission-url=http://{{ $activeName }}-admission:8080
+            - -token-env=ADMISSION_TOKEN
+            - -timeout={{ $panelTimeout }}
+            {{- range $name := (keys $componentURLs | sortAlpha) }}
+            - -component={{ $name }}={{ index $componentURLs $name }}
+            {{- end }}
+          env:
+            - name: ADMISSION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $credentialsSecret }}
+                  key: {{ $readerTokenKey }}
+          ports:
+            - name: http
+              containerPort: {{ $panelPort }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $panelName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: panel
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: panel
+  ports:
+    - name: http
+      port: {{ $panelPort }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}

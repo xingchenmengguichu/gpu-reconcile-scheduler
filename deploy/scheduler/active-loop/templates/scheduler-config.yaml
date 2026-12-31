@@ -3,6 +3,10 @@
 # kubeconfig that reads the pod service account token; no token is embedded.
 # The default profile schedulerName is gpu-reconcile-scheduler. bootstrap.sh
 # replaces that profile line when --scheduler-name selects another name.
+# Kubernetes 1.35 runs the standard DynamicResources plugin in this profile;
+# multi-card mode additionally needs an external DRA driver that publishes
+# ResourceSlices and a DeviceClass. The chart and these manifests do not
+# install a DRA driver; the synthetic kind driver is a test fixture only.
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -1,0 +1,337 @@
+package panel
+
+import (
+	"bytes"
+	"crypto/x509"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed static/* templates/*
+var assets embed.FS
+
+const (
+	maxUpstreamResponseBytes = 4 << 20
+	maxDetailBytes           = 240
+
+	cspHeader = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+)
+
+// Server is the read-only panel HTTP handler.
+type Server struct {
+	admissionBase *url.URL
+	token         string
+	timeout       time.Duration
+	components    []componentTarget
+	client        *http.Client
+	transport     *http.Transport
+	now           func() time.Time
+	pages         *template.Template
+}
+
+type componentTarget struct {
+	name     string
+	readyURL *url.URL
+}
+
+type pageData struct {
+	Title       string
+	Heading     string
+	Description string
+	Page        string
+	Content     string
+}
+
+type pageSpec struct {
+	title       string
+	heading     string
+	description string
+	content     string
+}
+
+var pageSpecs = map[string]pageSpec{
+	"overview": {
+		title:       "Overview",
+		heading:     "Overview",
+		description: "Admission readiness, lease counts, stale telemetry, and declared-versus-measured free memory at a glance. This panel is read-only.",
+		content:     "overview",
+	},
+	"leases": {
+		title:       "Leases",
+		heading:     "Leases",
+		description: "Filter leases by state, card, or node. Open a lease to inspect its transition history in order. Memory is shown in MiB and times in UTC.",
+		content:     "leases",
+	},
+	"cards": {
+		title:       "Cards",
+		heading:     "Cards",
+		description: "Per-card capacity, declared and measured free memory, gap, freshness age in seconds, and live lease count. Units: MiB and seconds.",
+		content:     "cards",
+	},
+	"components": {
+		title:       "Components",
+		heading:     "Components",
+		description: "Readiness of the admission service and each component configured with -component name=url. Latency is in milliseconds.",
+		content:     "components",
+	},
+	"events": {
+		title:       "Events / Audit",
+		heading:     "Events / Audit",
+		description: "Read-only tail of admission audit events. Page through the newest events first; the panel never writes an event.",
+		content:     "events",
+	},
+}
+
+// New validates cfg and builds a panel server.
+func New(cfg Config) (*Server, error) {
+	if strings.TrimSpace(cfg.AdmissionURL) == "" {
+		return nil, fmt.Errorf("admission URL is required")
+	}
+	normalizedAdmission, err := NormalizeBaseURL(cfg.AdmissionURL)
+	if err != nil {
+		return nil, fmt.Errorf("admission URL: %w", err)
+	}
+	admissionBase, err := url.Parse(normalizedAdmission)
+	if err != nil {
+		return nil, fmt.Errorf("admission URL: %w", err)
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		return nil, fmt.Errorf("timeout must be > 0")
+	}
+	if err := validateToken(cfg.Token); err != nil {
+		return nil, err
+	}
+	components := make([]componentTarget, 0, len(cfg.Components))
+	seenNames := make(map[string]struct{}, len(cfg.Components))
+	hasHTTPS := admissionBase.Scheme == "https"
+	for _, input := range cfg.Components {
+		component, err := ValidateComponent(input.Name, input.URL)
+		if err != nil {
+			return nil, err
+		}
+		if _, duplicate := seenNames[component.Name]; duplicate {
+			return nil, fmt.Errorf("duplicate component name %q", component.Name)
+		}
+		seenNames[component.Name] = struct{}{}
+		componentBase, err := url.Parse(component.URL)
+		if err != nil {
+			return nil, fmt.Errorf("component %q: %w", component.Name, err)
+		}
+		if componentBase.Scheme == "https" {
+			hasHTTPS = true
+		}
+		components = append(components, componentTarget{
+			name:     component.Name,
+			readyURL: joinEndpoint(componentBase, "/readyz"),
+		})
+	}
+	var roots *x509.CertPool
+	if strings.TrimSpace(cfg.CAFile) != "" {
+		if !hasHTTPS {
+			return nil, fmt.Errorf("CA file requires an https admission URL or component URL")
+		}
+		loaded, err := readCAFile(cfg.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		roots = loaded
+	}
+	client, transport := newHTTPClient(roots, timeout)
+	pages, err := template.New("layout").Option("missingkey=error").ParseFS(assets, "templates/layout.html", "templates/pages.html")
+	if err != nil {
+		return nil, fmt.Errorf("parse templates: %w", err)
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Server{
+		admissionBase: admissionBase,
+		token:         cfg.Token,
+		timeout:       timeout,
+		components:    components,
+		client:        client,
+		transport:     transport,
+		now:           now,
+		pages:         pages,
+	}, nil
+}
+
+// Handler returns the read-only panel handler.
+func (s *Server) Handler() http.Handler {
+	return s
+}
+
+// CloseIdleConnections closes idle upstream connections after shutdown.
+func (s *Server) CloseIdleConnections() {
+	if s.transport != nil {
+		s.transport.CloseIdleConnections()
+	}
+}
+
+func (s *Server) nowMillis() int64 {
+	return s.now().UnixMilli()
+}
+
+// ServeHTTP serves pages, embedded assets, and GET-only JSON endpoints.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w, r)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if isAPIPath(r.URL.Path) {
+				writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "the panel failed to render this response")
+				return
+			}
+			writeRaw(w, r, http.StatusInternalServerError, "text/plain; charset=utf-8", []byte("internal server error\n"))
+		}
+	}()
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		if isAPIPath(r.URL.Path) {
+			writeJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "this panel is read-only; only GET and HEAD are allowed")
+			return
+		}
+		writeRaw(w, r, http.StatusMethodNotAllowed, "text/plain; charset=utf-8", []byte("method not allowed; this panel is read-only\n"))
+		return
+	}
+	path := r.URL.Path
+	switch {
+	case path == "/healthz":
+		writeRaw(w, r, http.StatusOK, "application/json; charset=utf-8", []byte("{\"status\":\"ok\"}\n"))
+	case path == "/" || path == "/overview":
+		s.servePage(w, r, "overview")
+	case path == "/leases":
+		s.servePage(w, r, "leases")
+	case path == "/cards":
+		s.servePage(w, r, "cards")
+	case path == "/components":
+		s.servePage(w, r, "components")
+	case path == "/events":
+		s.servePage(w, r, "events")
+	case path == "/static/app.js":
+		s.serveAsset(w, r, "static/app.js", "text/javascript; charset=utf-8")
+	case path == "/static/style.css":
+		s.serveAsset(w, r, "static/style.css", "text/css; charset=utf-8")
+	case strings.HasPrefix(path, "/api/"):
+		s.serveAPI(w, r)
+	default:
+		s.serveNotFound(w, r)
+	}
+}
+
+func (s *Server) servePage(w http.ResponseWriter, r *http.Request, page string) {
+	spec, ok := pageSpecs[page]
+	if !ok {
+		s.serveNotFound(w, r)
+		return
+	}
+	s.renderPage(w, r, http.StatusOK, pageData{
+		Title:       spec.title,
+		Heading:     spec.heading,
+		Description: spec.description,
+		Page:        page,
+		Content:     spec.content,
+	})
+}
+
+func (s *Server) serveNotFound(w http.ResponseWriter, r *http.Request) {
+	if isAPIPath(r.URL.Path) {
+		writeJSONError(w, r, http.StatusNotFound, "not_found", "unknown API path")
+		return
+	}
+	s.renderPage(w, r, http.StatusNotFound, pageData{
+		Title:       "Not found",
+		Heading:     "Page not found",
+		Description: "The requested panel page does not exist.",
+		Page:        "notfound",
+		Content:     "notfound",
+	})
+}
+
+func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, status int, data pageData) {
+	var output bytes.Buffer
+	if err := s.pages.ExecuteTemplate(&output, "layout", data); err != nil {
+		writeRaw(w, r, http.StatusInternalServerError, "text/plain; charset=utf-8", []byte("failed to render page\n"))
+		return
+	}
+	writeRaw(w, r, status, "text/html; charset=utf-8", output.Bytes())
+}
+
+func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name, contentType string) {
+	data, err := assets.ReadFile(name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	writeRaw(w, r, http.StatusOK, contentType, data)
+}
+
+func isAPIPath(path string) bool {
+	return path == "/api" || strings.HasPrefix(path, "/api/")
+}
+
+func setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Set("Content-Security-Policy", cspHeader)
+	if r != nil && r.TLS != nil {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+	}
+}
+
+func writeRaw(w http.ResponseWriter, r *http.Request, status int, contentType string, body []byte) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	if r != nil && r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "failed to encode response")
+		return
+	}
+	body = append(body, '\n')
+	writeRaw(w, r, status, "application/json; charset=utf-8", body)
+}
+
+type errorResponse struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+func writeJSONError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	writeJSON(w, r, status, errorResponse{Error: code, Message: message})
+}
+
+func (s *Server) redact(text string) string {
+	if s.token == "" || text == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, s.token, "[redacted]")
+}
+
+func sanitizeDetail(text string, limit int) string {
+	text = strings.ToValidUTF8(text, "")
+	text = strings.Join(strings.Fields(text), " ")
+	if len(text) > limit {
+		text = strings.TrimSpace(text[:limit])
+	}
+	return text
+}

@@ -50,10 +50,29 @@ name, and image placeholders. Do not apply the raw templates.
 
 The ClusterRole grants informer reads for pods, nodes, and scheduling inputs,
 Pod binding and status writes, event writes, delegated authentication and
-authorization reviews, and read-only `resource.k8s.io` access to
-`resourceclaims`, `resourceslices`, and `deviceclasses`. It grants no Secret
-access. The binding to `system:kube-scheduler` covers permissions that differ
-between Kubernetes releases, including Kubernetes 1.35.
+authorization reviews, read-only `resource.k8s.io` access to `resourceclaims`,
+`resourceclaimtemplates`, `resourceslices`, and `deviceclasses`, and
+`update`/`patch` on `resourceclaims/status` so the Kubernetes 1.35
+DynamicResources plugin can record an allocation. It grants no Secret access.
+The binding to `system:kube-scheduler` covers permissions that differ between
+Kubernetes releases, including Kubernetes 1.35.
+
+## DRA profile and external driver
+
+The dedicated scheduler runs the standard Kubernetes 1.35 plugin set,
+including the DynamicResources plugin, for the profile above. DRA-enabled
+clusters need the `resource.k8s.io/v1` CRDs, a `DeviceClass`, and an external
+DRA driver that publishes `ResourceSlices` for the node. The chart and these
+manifests do not install or bundle a DRA driver. Real NVIDIA DRA is an
+external, owner-gated deployment; the synthetic kind driver used by local
+tests is a fixture and does not validate real GPU or claim-grade behavior.
+
+For the experimental multi-card mode, pass `--multi-card` to
+`bootstrap.sh generate` and keep this scheduler profile and RBAC. The
+lease-gate controller creates exact `ResourceClaim` objects with the
+configured device class, driver, and claim prefix; the scheduler allocates the
+pinned device through its normal DynamicResources plugin. Admission and the
+observer keep one live lease per card and per-card release baselines.
 
 The kubeconfig embeds no token. It points `tokenFile` at the projected service
 account token and `certificate-authority` at the pod CA path. No long-lived
@@ -77,7 +96,10 @@ bash deploy/active-loop/bootstrap.sh generate \
 
 `--scheduler-image` is required unless `--skip-scheduler` is set. Pass a
 digest-pinned kube-scheduler image that the cluster can pull. The templates
-carry no default image.
+carry no default image. To generate multi-card values, use `--multi-card`
+instead of `--card` and optionally pass `--device-class`, `--dra-driver-name`,
+`--claim-prefix`, `--baseline-card`, or `--baseline-file`; see
+[deploy/active-loop/README.md](../../active-loop/README.md).
 
 After the namespace exists, apply the Secrets and the scheduler directory
 before or with the Helm install:
@@ -124,7 +146,11 @@ claim-grade GPU evidence.
 ## Failure modes
 
 - Missing RBAC leaves the scheduler informer cache unsynchronized; check its
-  logs and bind `resource.k8s.io` reads on Kubernetes 1.35.
+  logs and bind `resource.k8s.io` reads plus `resourceclaims/status`
+  `update`/`patch` on Kubernetes 1.35.
+- Missing DRA CRDs, DeviceClass, or an external driver leaves exact claims
+  unallocated. The preflight script checks discovery only; it does not validate
+  real NVIDIA DRA or multi-card hardware.
 - Wrong Service name, namespace, or port makes extender calls fail. With
   `ignorable: false`, a failing extender blocks GPU Pods instead of admitting
   them.

@@ -1,8 +1,14 @@
 # Service account and cluster RBAC for the optional dedicated kube-scheduler.
 # Cluster-scoped names include the namespace so separate namespaces can keep
 # their own scheduler deployments. The custom role covers the informer read
-# set and binding write set, including resource.k8s.io reads on Kubernetes
-# 1.35; the built-in system:kube-scheduler binding covers version differences.
+# set and binding write set, Kubernetes 1.35 DRA reads for ResourceClaims,
+# ResourceSlices, DeviceClasses, and ResourceClaimTemplates, and the
+# resourceclaims/status update and patch the standard DynamicResources plugin
+# needs to write an allocation. A DRA driver is external to this template and
+# the chart: install an owner-gated provider such as NVIDIA's driver for real
+# hardware, or use the synthetic kind fixture only in tests. The built-in
+# system:kube-scheduler binding covers version differences and grants no
+# Secret access.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -65,8 +71,11 @@ rules:
     resources: ["subjectaccessreviews"]
     verbs: ["create"]
   - apiGroups: ["resource.k8s.io"]
-    resources: ["resourceclaims", "resourceslices", "deviceclasses"]
+    resources: ["resourceclaims", "resourceclaimtemplates", "resourceslices", "deviceclasses"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims/status"]
+    verbs: ["update", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

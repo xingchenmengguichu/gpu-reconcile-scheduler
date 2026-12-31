@@ -82,8 +82,11 @@ func TestActiveLoopSchedulerDeploymentManifests(t *testing.T) {
 		"subjectaccessreviews",
 		"apiGroups: [\"resource.k8s.io\"]",
 		"resourceclaims",
+		"resourceclaimtemplates",
 		"resourceslices",
 		"deviceclasses",
+		"resourceclaims/status",
+		`verbs: ["update", "patch"]`,
 		"name: system:kube-scheduler",
 	} {
 		if !strings.Contains(permissions, want) {
@@ -106,6 +109,11 @@ func TestActiveLoopSchedulerDeploymentManifests(t *testing.T) {
 		"docs/getting-started/install.md",
 		"no HA claim",
 		"not\nclaim-grade GPU evidence",
+		"DRA profile and external driver",
+		"resourceclaims/status",
+		"DynamicResources",
+		"NVIDIA",
+		"--multi-card",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("deploy/scheduler/active-loop/README.md is missing %q", want)
@@ -127,6 +135,14 @@ func TestActiveLoopBootstrapPreflightAndDocumentation(t *testing.T) {
 		"--journal-pvc",
 		"--webhook-object-selector-label",
 		"--skip-scheduler",
+		"--multi-card",
+		"--device-class",
+		"--dra-driver-name",
+		"--claim-prefix",
+		"--baseline-card",
+		"--baseline-file",
+		"deviceReleaseBaselines",
+		"multiCard",
 		"evidence_observer",
 		"read_only",
 		"callers.json",
@@ -160,6 +176,15 @@ func TestActiveLoopBootstrapPreflightAndDocumentation(t *testing.T) {
 		"get secret",
 		"get deployment",
 		"get pvc",
+		"get crd",
+		"get deviceclass",
+		"get resourceslices",
+		"resourceclaims.resource.k8s.io",
+		"deviceclasses.resource.k8s.io",
+		"activeLoop.observer.deviceReleaseBaselines",
+		"resourceclaims/status",
+		"does not validate real NVIDIA DRA",
+		"--multi-card",
 		"--scheduler-deployment",
 		"active-loop-scheduler",
 		"UID/GID 65532",
@@ -188,6 +213,14 @@ func TestActiveLoopBootstrapPreflightAndDocumentation(t *testing.T) {
 		"not signed by the expected CA",
 		"does not cover",
 		"not available",
+		"--multi-card",
+		"--baseline-card",
+		"--baseline-file",
+		"multi-card preflight",
+		"resourceclaims/status",
+		"DeviceClass ci-gpu",
+		"no ResourceSlice",
+		"observer baselines cover",
 	} {
 		if !strings.Contains(tests, want) {
 			t.Errorf("deploy/active-loop/test.sh is missing %q", want)
@@ -208,6 +241,14 @@ func TestActiveLoopBootstrapPreflightAndDocumentation(t *testing.T) {
 		"schedulerName: gpu-reconcile-scheduler",
 		"--leader-elect=false",
 		"not\nclaim-grade GPU evidence",
+		"activeLoop.multiCard.enabled",
+		"--multi-card",
+		"deviceReleaseBaselines",
+		"activeLoop.panel",
+		"port-forward service/gpu-reconcile-scheduler-panel",
+		"external DRA driver",
+		"real NVIDIA DRA",
+		"ResourceClaim",
 	} {
 		if !strings.Contains(install, want) {
 			t.Errorf("docs/getting-started/install.md is missing %q", want)
@@ -228,6 +269,12 @@ func TestActiveLoopBootstrapPreflightAndDocumentation(t *testing.T) {
 		"nvidia.com/gpumem",
 		"-margin-mib=0",
 		"-max-age=30m",
+		"resourceclaims/status",
+		"DynamicResources",
+		"external DRA driver",
+		"activeLoop.multiCard.enabled",
+		"default off",
+		"synthetic kind driver",
 	} {
 		if !strings.Contains(extender, want) {
 			t.Errorf("docs/integrations/kube-scheduler-extender.md is missing %q", want)
@@ -250,6 +297,14 @@ func TestActiveLoopBootstrapPreflightAndDocumentation(t *testing.T) {
 		"mode `0700`",
 		"mode `0600`",
 		"hostPath",
+		"--multi-card",
+		"--baseline-card",
+		"--baseline-file",
+		"multiCard",
+		"deviceReleaseBaselines",
+		"external DRA driver",
+		"resourceclaims/status",
+		"single-card",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Errorf("deploy/active-loop/README.md is missing %q", want)

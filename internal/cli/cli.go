@@ -26,6 +26,7 @@ Commands:
   recover   restore a lease journal, reclaim idle leases, and save the result
   serve     serve the single-writer journal-backed admission API
   status    read active-loop admission readiness and leases (read-only)
+  panel     serve the read-only admission panel (static UI and JSON API)
   version   print the build version
 
 Run "gpu-reconcile-scheduler <command> -h" for command flags.
@@ -75,6 +76,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runServe(args[1:], stderr)
 	case "status":
 		return runStatus(args[1:], stdout, stderr)
+	case "panel":
+		return runPanel(args[1:], stderr)
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":

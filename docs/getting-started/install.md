@@ -241,6 +241,12 @@ admission-only sample.
   bootstrap script generates these and the values file.
 - A scheduler that serves the `gpu-reconcile-scheduler` profile. Use the
   optional dedicated scheduler or add the profile to an existing scheduler.
+- For the experimental multi-card mode (`activeLoop.multiCard.enabled=true`,
+  default off): Kubernetes 1.35 DRA CRDs (`ResourceClaim`, `ResourceSlice`,
+  `DeviceClass`), a `DeviceClass`, and an external DRA driver that publishes
+  `ResourceSlices`. Real NVIDIA DRA is an external, owner-gated deployment and
+  is not installed or bundled by the chart. The synthetic kind driver is only
+  a test fixture. The preflight script checks discovery, not real hardware.
 
 ### Generate and apply first-install inputs
 
@@ -313,6 +319,65 @@ UID. A claim must be Bound before install; preflight checks it.
 The generated values set `objectSelector.matchLabels` to
 `gpu-reconcile/webhook-inject: "true"`. Label GPU Pods that should enter the
 active loop; the webhook fails closed for matching Pods.
+
+### Experimental multi-card DRA mode
+
+The default `activeLoop` profile remains single-card and is unchanged. The
+multi-card DRA path is default off (`activeLoop.multiCard.enabled=false`).
+Enable it for one node with multiple cards, one card per Pod, and one live
+lease per card; N cards per Pod, multiple nodes, high availability, and
+real NVIDIA DRA or claim-grade validation are not supported.
+
+Generate multi-card inputs by replacing `--card` with `--multi-card`:
+
+```bash
+bash deploy/active-loop/bootstrap.sh generate \
+  --namespace gpu-reconcile-system \
+  --release gpu-reconcile-scheduler \
+  --node node-a \
+  --multi-card \
+  --device-class gpu-reconcile \
+  --dra-driver-name dra.gpu-reconcile.io \
+  --claim-prefix gpu-reconcile \
+  --baseline-card gpu-0 \
+  --baseline-card gpu-1 \
+  --scheduler-name gpu-reconcile-scheduler \
+  --scheduler-image registry.k8s.io/kube-scheduler:v1.35.8@sha256:<kube-scheduler-digest> \
+  --output-dir ./active-loop-install \
+  --telemetry-host-path /var/lib/gpu-reconcile/telemetry \
+  --webhook-object-selector-label gpu-reconcile/webhook-inject=true \
+  --extender-digest sha256:<extender-digest> \
+  --lease-controller-digest sha256:<observer-digest> \
+  --lease-gate-controller-digest sha256:<gate-controller-digest> \
+  --collector-digest sha256:<collector-digest>
+```
+
+The generated values set `activeLoop.node`, leave `activeLoop.card` empty,
+write `activeLoop.multiCard.{enabled,deviceClass,driverName,claimPrefix}`, and
+render per-card `activeLoop.observer.deviceReleaseBaselines`. Use
+`--baseline-file FILE` for a JSON map that carries `uuid` and `pci_address` per
+card; with no baseline flags the map is empty and the observer keeps the
+global baseline flags. The lease-gate controller receives `-multi-card`,
+`-claim-driver`, `-claim-device-class`, `-claim-attribute-domain`, and
+`-claim-prefix` and creates exact ResourceClaims through the external DRA
+driver. `activeLoop.multiCard.attributeDomain` defaults to
+`gpu-reconcile.io` and can be set in values for another provider. The chart does not install a
+DRA driver; install the DeviceClass and driver first. The scheduler manifests
+include `resourceclaims/status` `update`/`patch` RBAC for Kubernetes 1.35 DRA.
+
+The read-only preflight checks the multi-card CRDs, DeviceClass, ResourceSlice
+driver discovery, observer baselines, and generated scheduler RBAC; it prints a
+manual reminder for the multi-card node and does not validate real NVIDIA DRA,
+real GPU hardware, or claim-grade behavior.
+
+Optionally enable the read-only panel (`activeLoop.panel.enabled=true`, default
+off). It uses the existing root image with the `panel` subcommand and a
+ClusterIP Service only, reading the `read_only` reader token from the
+credentials Secret. Forward it after install:
+
+```bash
+kubectl -n gpu-reconcile-system port-forward service/gpu-reconcile-scheduler-panel 8080:8080
+```
 
 The chart does not install kube-scheduler. Use one of two modes:
 

@@ -100,20 +100,34 @@ Service is the chart's `<fullname>` Service on port 8080. Keep both
 `nvidia.com/gpu` and `nvidia.com/gpumem` in `managedResources`.
 
 The scheduler's ClusterRole grants informer reads, Pod binding and status
-writes, event writes, delegated token and subject access reviews, and read-only
-`resource.k8s.io` access to `resourceclaims`, `resourceslices`, and
-`deviceclasses` for Kubernetes 1.35. It also binds `system:kube-scheduler` to
-cover permissions that differ across releases, and it grants no Secret access.
-The pod runs non-root with a read-only root filesystem and seccomp
-`RuntimeDefault`; its kubeconfig reads the projected service account token file
-instead of a long-lived token Secret. Pass a digest-pinned kube-scheduler image
-to `bootstrap.sh`; the templates contain no default image.
+writes, event writes, delegated token and subject access reviews, read-only
+`resource.k8s.io` access to `resourceclaims`, `resourceclaimtemplates`,
+`resourceslices`, and `deviceclasses`, and `update`/`patch` on
+`resourceclaims/status` for Kubernetes 1.35 DRA allocation. It also binds
+`system:kube-scheduler` to cover permissions that differ across releases, and
+it grants no Secret access. The pod runs non-root with a read-only root
+filesystem and seccomp `RuntimeDefault`; its kubeconfig reads the projected
+service account token file instead of a long-lived token Secret. Pass a
+digest-pinned kube-scheduler image to `bootstrap.sh`; the templates contain no
+default image.
+
+Kubernetes 1.35 runs the standard DynamicResources plugin in this profile. The
+experimental multi-card path (`activeLoop.multiCard.enabled=true`, default off)
+needs the `resource.k8s.io/v1` DRA CRDs, a `DeviceClass`, and an external DRA driver
+that publishes `ResourceSlices` for the node. Real NVIDIA DRA is an
+external, owner-gated deployment; the chart and scheduler manifests do not
+install or bundle a DRA driver, and the synthetic kind driver is a test fixture
+only. The multi-card path remains single-node, one card per Pod, one live lease
+per card, with no N-card Pod, multi-node, high availability, or claim-grade
+validation claim. The scheduler RBAC already covers this path, so reuse or
+regenerate the manifests with `bootstrap.sh generate --multi-card`.
 
 To reuse an existing scheduler instead, pass `--skip-scheduler`, add the same
 profile and extender block to its `KubeSchedulerConfiguration`, and grant its
-ServiceAccount the same RBAC. Keep `--leader-elect=false` when the existing
-scheduler must not contend for the control-plane kube-scheduler lease. The
-first-install commands are in
+ServiceAccount the same RBAC, including `resourceclaims/status` `update`/`patch`
+on Kubernetes 1.35. Keep `--leader-elect=false` when the existing scheduler
+must not contend for the control-plane kube-scheduler lease. The first-install
+commands and the experimental multi-card prerequisites are in
 [Install on Kubernetes](../getting-started/install.md#active-loop-profile-activeloop).
 
 ## Pod contract

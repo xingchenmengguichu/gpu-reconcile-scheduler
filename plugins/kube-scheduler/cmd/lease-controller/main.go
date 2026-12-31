@@ -13,7 +13,10 @@
 // -device-release-source. A card with more than one live lease is ambiguous
 // for a card-wide baseline and fails closed: the observer requires the lease's
 // bound Pod UID confirmed gone, no competing live lease on the card, and a
-// fresh release sample ordered after that confirmation.
+// fresh release sample ordered after that confirmation. The optional
+// -device-release-baseline-file supplies per-card thresholds and optional
+// card identity assertions; without it the global baseline flags keep the
+// single-card compatibility path.
 // The active loop sets admission max-live-leases-per-card to one; per-allocation
 // device release remains a separate device or allocator probe boundary.
 package main
@@ -81,6 +84,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	evidenceMaxAge := fs.Duration("evidence-max-age", 30*time.Second, "maximum age of terminal evidence accepted at admission commit")
 	deviceReleaseBaselineUsedMiB := fs.Int64("device-release-baseline-used-mib", 0, "measured used memory at or below which the leased card counts as released")
 	deviceReleaseBaselineUsedSlices := fs.Int("device-release-baseline-used-slices", 0, "measured used slices at or below which the leased card counts as released")
+	deviceReleaseBaselineFile := fs.String("device-release-baseline-file", "", "optional strict JSON per-card release baseline file; when set, each snapshot card requires an explicit entry with optional matching uuid/pci_address instead of the global baseline flags")
 	leaseReadURL := fs.String("lease-read-url", "", "observer role: read-only admission base URL for GET /live-leases (required for observer role)")
 	leaseReadTokenEnv := fs.String("lease-read-token-env", "ADMISSION_READ_TOKEN", "observer role: environment variable holding the read-only admission bearer token; empty means open mode")
 	leaseReadCA := fs.String("lease-read-ca", "", "observer role: optional PEM CA bundle for an https lease-read URL; empty reuses -admission-ca")
@@ -155,6 +159,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 			Path:               *deviceReleaseSnapshot,
 			DeclaredSource:     strings.TrimSpace(*deviceReleaseSource),
 			MaxAgeMillis:       deviceReleaseMaxAge.Milliseconds(),
+			BaselineFile:       *deviceReleaseBaselineFile,
 			BaselineUsedMiB:    *deviceReleaseBaselineUsedMiB,
 			BaselineUsedSlices: *deviceReleaseBaselineUsedSlices,
 		}

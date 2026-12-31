@@ -1,0 +1,43 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>{{.Title}} · Read-only panel</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body data-page="{{.Page}}">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">GR</span>
+    <div>
+      <p class="brand-name">GPU reconcile scheduler</p>
+      <p class="brand-sub">Read-only admission panel</p>
+    </div>
+  </div>
+  <span class="badge badge-readonly">Read-only</span>
+</header>
+<nav class="site-nav" aria-label="Panel pages">
+  <a href="/overview"{{if eq .Page "overview"}} class="active" aria-current="page"{{end}}>Overview</a>
+  <a href="/leases"{{if eq .Page "leases"}} class="active" aria-current="page"{{end}}>Leases</a>
+  <a href="/cards"{{if eq .Page "cards"}} class="active" aria-current="page"{{end}}>Cards</a>
+  <a href="/components"{{if eq .Page "components"}} class="active" aria-current="page"{{end}}>Components</a>
+  <a href="/events"{{if eq .Page "events"}} class="active" aria-current="page"{{end}}>Events / Audit</a>
+</nav>
+<main id="main" class="page">
+{{if eq .Content "overview"}}{{template "overview" .}}
+{{else if eq .Content "leases"}}{{template "leases" .}}
+{{else if eq .Content "cards"}}{{template "cards" .}}
+{{else if eq .Content "components"}}{{template "components" .}}
+{{else if eq .Content "events"}}{{template "events" .}}
+{{else}}{{template "notfound" .}}{{end}}
+</main>
+<footer class="site-footer">
+  <p>Read-only view. No write actions, no lease changes, and no configuration changes. The admission token stays on the server.</p>
+</footer>
+</body>
+</html>{{end}}

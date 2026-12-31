@@ -8,10 +8,10 @@ import (
 )
 
 // TestActiveRunnerArtifactsAreHashPinnedWithoutSidecars keeps the runner-local
-// active-loop and active-faults outputs tied to their documented digests and
-// to the explicit no-sidecar classification. These directories predate the
-// clean artifactmeta/v1 sidecar rule and remain verified by their package
-// tests and required guards rather than claim-grade or sidecar records.
+// active-loop, active-faults, and active-multicard outputs tied to their
+// documented digests and to the explicit no-sidecar classification. These
+// directories remain verified by their package tests and required guards
+// rather than claim-grade or sidecar records.
 func TestActiveRunnerArtifactsAreHashPinnedWithoutSidecars(t *testing.T) {
 	root := repoRoot(t)
 	cases := []struct {
@@ -39,6 +39,17 @@ func TestActiveRunnerArtifactsAreHashPinnedWithoutSidecars(t *testing.T) {
 			summary: "summary.txt",
 			docs: []string{
 				"experiments/active-faults/README.md",
+				"docs/scope.md",
+			},
+		},
+		{
+			name:    "active-multicard",
+			dir:     "experiments/active-multicard",
+			csv:     "active-multicard.csv",
+			summary: "summary.txt",
+			docs: []string{
+				"experiments/active-multicard/README.md",
+				"experiments/README.md",
 				"docs/scope.md",
 			},
 		},

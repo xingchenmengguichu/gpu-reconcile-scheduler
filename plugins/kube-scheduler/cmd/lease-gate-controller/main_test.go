@@ -21,6 +21,22 @@ func TestRunValidatesRequiredFlags(t *testing.T) {
 	}{
 		{name: "no mode", want: "-admission-url or -webhook-listen is required"},
 		{name: "controller without card", args: []string{"-admission-url", "http://127.0.0.1:1"}, want: "-card is required"},
+		{name: "multi-card controller without card", args: []string{
+			"-admission-url", "http://127.0.0.1:1", "-multi-card", "-kubeconfig", filepath.Join("missing", "kubeconfig"),
+		}, want: "build Kubernetes config"},
+		{name: "multi-card webhook without scheduler name", args: []string{
+			"-webhook-listen", "127.0.0.1:0", "-webhook-cert", "cert.pem", "-webhook-key", "key.pem", "-multi-card",
+		}, want: "requires -webhook-scheduler-name"},
+		{name: "multi-card empty claim driver", args: []string{
+			"-admission-url", "http://127.0.0.1:1", "-multi-card", "-claim-driver", "",
+		}, want: "must be non-empty"},
+		{name: "multi-card invalid claim prefix", args: []string{
+			"-admission-url", "http://127.0.0.1:1", "-multi-card", "-claim-prefix", "Bad_Prefix",
+		}, want: "-claim-prefix must be a DNS label"},
+		{name: "multi-card webhook missing TLS files", args: []string{
+			"-webhook-listen", "127.0.0.1:0", "-webhook-cert", filepath.Join("missing", "tls.crt"),
+			"-webhook-key", filepath.Join("missing", "tls.key"), "-webhook-scheduler-name", "gpu-reconcile-scheduler", "-multi-card",
+		}, want: "webhook TLS certificate"},
 		{name: "webhook without tls certificate", args: []string{"-webhook-listen", "127.0.0.1:0"}, want: "-webhook-cert"},
 		{name: "webhook without tls key", args: []string{"-webhook-listen", "127.0.0.1:0", "-webhook-cert", "cert.pem"}, want: "-webhook-key"},
 		{name: "retry base exceeds max", args: []string{"-admission-url", "http://127.0.0.1:1", "-card", "card-a", "-retry-base", "2s", "-retry-max", "1s"}, want: "-retry-base"},

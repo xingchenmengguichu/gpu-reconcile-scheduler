@@ -21,11 +21,12 @@ cp AGENTS.md SECURITY.md LICENSE NOTICE TRADEMARK.md RELEASE.md PRIVACY.md "$sta
 cp CODE_OF_CONDUCT.md SUPPORT.md GOVERNANCE.md MAINTAINERS.md ROADMAP.md CHANGELOG.md CITATION.cff "$stage"/
 cp .golangci.yml .markdownlint.json "$stage"/
 cp -R docs evidence skills "$stage"/
-mkdir -p "$stage/deploy/dashboards" "$stage/experiments/single-node/platform-limited" "$stage/experiments/active-loop"
+mkdir -p "$stage/deploy/dashboards" "$stage/experiments/single-node/platform-limited" "$stage/experiments/active-loop" "$stage/experiments/active-multicard"
 cp deploy/dashboards/README.md "$stage/deploy/dashboards/"
 cp experiments/single-node/README.md experiments/single-node/RESULTS.md "$stage/experiments/single-node/"
 cp experiments/single-node/platform-limited/README.md "$stage/experiments/single-node/platform-limited/"
 cp experiments/active-loop/README.md "$stage/experiments/active-loop/"
+cp experiments/active-multicard/README.md "$stage/experiments/active-multicard/"
 
 if ! command -v "${MKDOCS:-mkdocs}" >/dev/null 2>&1; then
   echo "build-docs: mkdocs is not installed; install mkdocs-material first" >&2
