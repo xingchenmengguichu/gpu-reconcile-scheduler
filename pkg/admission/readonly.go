@@ -24,6 +24,7 @@ const (
 type CardView struct {
 	ID                      string `json:"id"`
 	Node                    string `json:"node"`
+	Zone                    string `json:"zone,omitempty"`
 	UUID                    string `json:"uuid"`
 	PCIAddress              string `json:"pci_address"`
 	Form                    string `json:"form"`
@@ -100,7 +101,7 @@ func (h *Handler) cardsView(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]CardView, 0, len(cards))
 	for _, card := range cards {
-		views = append(views, toCardView(card, liveByCard[card.ID]))
+		views = append(views, toCardView(card, liveByCard[card.ID], h.nodeZones[card.Node]))
 	}
 	sort.Slice(views, func(i, j int) bool {
 		if views[i].Node == views[j].Node {
@@ -111,10 +112,11 @@ func (h *Handler) cardsView(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, CardsResponse{Cards: views})
 }
 
-func toCardView(card model.Card, liveLeases int) CardView {
+func toCardView(card model.Card, liveLeases int, zone string) CardView {
 	return CardView{
 		ID:                      card.ID,
 		Node:                    card.Node,
+		Zone:                    zone,
 		UUID:                    card.UUID,
 		PCIAddress:              card.PCIAddress,
 		Form:                    string(card.Form),

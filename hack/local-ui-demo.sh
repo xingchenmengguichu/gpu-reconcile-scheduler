@@ -199,10 +199,15 @@ cat >"$tmp/callers.json" <<EOF
 EOF
 chmod 600 "$tmp/callers.json"
 
+cat >"$tmp/node-zones.json" <<'EOF'
+{"zones":{"node-a":"zone-a"}}
+EOF
+
 "$bin" serve \
   -addr "$serve_addr" \
   -journal "$tmp/journal.json" \
   -telemetry-snapshot "$tmp/snapshot.json" \
+  -node-zones-file "$tmp/node-zones.json" \
   -auth-config "$tmp/callers.json" \
   -audit-log "$tmp/audit.jsonl" \
   -max-age 1h \
@@ -304,7 +309,7 @@ check_view_available() {
     return 1
   fi
   if grep -Fq '"available":false' "$out"; then
-    echo "local-ui-demo: admission GET /$name is not available; the cards and events views require the admission /cards and /events endpoints." >&2
+    echo "local-ui-demo: admission GET /$name is not available; the card, topology, and event views require the admission /cards and /events endpoints." >&2
     echo "local-ui-demo: rerun this script after the read-only admission endpoints are integrated." >&2
     return 1
   fi
@@ -316,6 +321,12 @@ fi
 if ! check_view_available events; then
   exit 1
 fi
+if ! check_view_available topology; then
+  exit 1
+fi
+curl -fsS "http://$panel_addr/api/topology" >"$tmp/topology.json"
+grep -Fq '"node_count":1' "$tmp/topology.json" || fail "topology did not report 1 node"
+grep -Fq '"zone_count":1' "$tmp/topology.json" || fail "topology did not report 1 zone"
 
 curl -fsS "http://$panel_addr/api/overview" >"$tmp/overview.json"
 grep -Fq '"live":2' "$tmp/overview.json" || fail "overview did not report 2 live leases"
