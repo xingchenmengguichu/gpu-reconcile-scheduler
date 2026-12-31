@@ -115,10 +115,9 @@ recorded only through the admission evidence endpoint.
 
 Unit tests cover directory merge, duplicate rejection, zone filtering,
 catalog validation, observer directory loading, multi-node selection and
-fixed-node rejection. The two-node kind script
-[`test/e2e/multinode/run.sh`](../../test/e2e/multinode/run.sh) runs the
-production admission service, gate controller, synthetic DRA driver, and
-observer. It checks zone placement, distinct card assignment, zone saturation
+fixed-node rejection. The two-node kind script `test/e2e/multinode/run.sh`
+runs the production admission service, gate controller, synthetic DRA driver,
+and observer. It checks zone placement, distinct card assignment, zone saturation
 while another zone is free, an unzoned Pod using the remaining card, and
 capacity return after evidence-gated terminal release.
 
