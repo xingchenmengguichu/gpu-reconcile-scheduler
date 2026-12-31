@@ -26,7 +26,17 @@ digest-pinned, either with
 reference. Rendering fails when the digest, node/card identity, credentials,
 persistent journal storage, webhook TLS, or telemetry volume is missing.
 The frozen `dra-driver` compatibility image is not part of the active-loop
-profile.
+profile. The chart does not install kube-scheduler; see the
+[installation guide](../../../docs/getting-started/install.md) for scheduler
+placement.
+
+`activeLoop.admission.marginMiB` and `activeLoop.extender.marginMiB` default to
+`512`, matching the binary defaults, and must be integers greater than or
+equal to zero. Positive duration fields reject zero, negative, and
+multi-segment zero values such as `0m0s`. Boolean fields such as
+`activeLoop.leaseGateController.webhook.enforceSchedulerName` must be booleans,
+and integer fields must be whole integers; string overrides through
+`--set-string` or fractional numbers fail render.
 
 ### Metrics and readiness
 
@@ -144,9 +154,11 @@ for Pods that must bypass enrollment.
 ### Telemetry and declared source
 
 The collector writes `<activeLoop.telemetry.mountPath>/<snapshotFile>`
-atomically on the shared `hostPath` or `existingClaim` volume. Admission,
-extender, and observer mount the same volume read-only. The host directory must
-be writable by UID/GID 65532 when using `hostPath`.
+atomically on the shared telemetry volume. `activeLoop.telemetry.hostPath`
+defaults to empty; set exactly one of `hostPath` (node-local directory
+writable by UID/GID 65532) or `existingClaim` (existing
+PersistentVolumeClaim) before rendering. Admission, extender, and observer
+mount the same volume read-only.
 
 `activeLoop.collector.source` is `nvidia-smi` (six-column query with UUID and
 PCI identity) or `dcgm` (`dcgmURL` required; optional token Secret and CA).
@@ -183,5 +195,8 @@ configured baselines before it submits release evidence.
 
 Without `activeLoop.enabled`, the chart preserves the extender, admission file,
 etcd admission, lease-controller, collector, reservation-controller, and
-placement-controller values documented in `values.yaml`. Legacy validation and
-render fixtures are unchanged.
+placement-controller values documented in `values.yaml`. Legacy renders fail
+when `extender.reconcileEnabled=false`, `extender.maxAge` is zero or negative,
+`extender.allowNoMaxAge=true`, `admission.maxAge` is zero or negative, or
+`admission.allowNoMaxAge=true`, because the active CLI path rejects those
+combinations.

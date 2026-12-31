@@ -60,6 +60,7 @@ activeLoop:
     evidenceMaxAge: 10m
 
   admission:
+    # Explicit 0 keeps the boundary scenarios exact; the chart default is 512.
     marginMiB: 0
     formPolicy: strict
     requireSliceAccounting: false
@@ -81,6 +82,7 @@ activeLoop:
       keepOnUninstall: true
 
   extender:
+    # Explicit 0 keeps the boundary scenarios exact; the chart default is 512.
     marginMiB: 0
     maxAge: 30m
     declaredMaxAgeMillis: 1800000

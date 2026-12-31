@@ -416,8 +416,7 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 	if len(cards) == 0 {
 		cards = cfg.Cards
 	}
-	gate := h.standardGate()
-	gate.NowMillis = now
+	gate := h.standardGateAt(now)
 	out.Counts.Cards = len(cards)
 	if len(cards) > maxFlowCards {
 		out.Truncated.Cards = true

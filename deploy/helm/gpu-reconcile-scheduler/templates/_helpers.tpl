@@ -85,11 +85,54 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end -}}
 
+{{- define "gpu-reconcile-scheduler.requirePositiveDuration" -}}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" .name "value" .value) -}}
+{{- end -}}
+
 {{- define "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" -}}
 {{- $value := trim (toString (.value | default "")) -}}
 {{- $pattern := "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$" -}}
-{{- if or (eq $value "") (hasPrefix "-" $value) (not (regexMatch $pattern $value)) (regexMatch "^0+(\\.0+)?(ns|us|ms|s|m|h)$" $value) -}}
+{{- if or (eq $value "") (hasPrefix "-" $value) (not (regexMatch $pattern $value)) -}}
 {{- fail (printf "%s must be a positive Go duration" .name) -}}
+{{- end -}}
+{{- $total := 0.0 -}}
+{{- range $part := regexFindAll "[0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h)" $value -1 -}}
+{{- $unit := last (regexFindAll "(ns|us|ms|s|m|h)" $part -1) -}}
+{{- $number := float64 (trimSuffix $unit $part) -}}
+{{- if eq $unit "h" -}}
+{{- $total = addf $total (mulf $number 3600000000000.0) -}}
+{{- else if eq $unit "m" -}}
+{{- $total = addf $total (mulf $number 60000000000.0) -}}
+{{- else if eq $unit "s" -}}
+{{- $total = addf $total (mulf $number 1000000000.0) -}}
+{{- else if eq $unit "ms" -}}
+{{- $total = addf $total (mulf $number 1000000.0) -}}
+{{- else if eq $unit "us" -}}
+{{- $total = addf $total (mulf $number 1000.0) -}}
+{{- else -}}
+{{- $total = addf $total $number -}}
+{{- end -}}
+{{- end -}}
+{{- if le $total 0.0 -}}
+{{- fail (printf "%s must be a positive Go duration" .name) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "gpu-reconcile-scheduler.activeLoop.requireBoolean" -}}
+{{- if not (kindIs "bool" .value) -}}
+{{- fail (printf "%s must be a boolean" .name) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "gpu-reconcile-scheduler.activeLoop.requireInteger" -}}
+{{- $value := .value -}}
+{{- if or (kindIs "string" $value) (kindIs "bool" $value) (not (or (kindIs "int64" $value) (kindIs "int" $value) (kindIs "float64" $value))) -}}
+{{- fail (printf "%s must be an integer" .name) -}}
+{{- end -}}
+{{- if kindIs "float64" $value -}}
+{{- if ne (float64 (int64 $value)) (float64 $value) -}}
+{{- fail (printf "%s must be an integer" .name) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

@@ -1,6 +1,6 @@
 # Active single-node closed-loop functional experiment
 
-> Status: deterministic synthetic functional experiment; last updated: 2026-12-30.
+> Status: deterministic synthetic functional experiment; last updated: 2026-12-31.
 >
 > This experiment drives the production `pkg/admission` active HTTP handler, the
 > production `pkg/lease` store, the production `pkg/extender` standard
@@ -52,8 +52,10 @@ The experiment checks these behaviors with exact deterministic counts:
 | Pod request | 1 slice, 1,536 MiB |
 | Gate margin | 128 MiB |
 | Telemetry maximum age | 1,000 ms |
+| Evidence maximum age | production default (`lease.DefaultEvidenceMaxAgeMillis`, 30,000 ms), aligned on both arms |
 | Idle timer | `idle-after=3000 ms` |
 | Callers | named `owner`, `observer` with `evidence_observer`, and `reader` with `read_only` using distinct synthetic tokens |
+| Matched controls | both arms: `RequireFreshness=true` and `RequireFreshActivation=true`; timer arm only: `RequireTerminalEvidence=false` and active identity policy off; evidence-gated arm: terminal evidence required and active identity policy on |
 | Journal | one file per trial in a temporary directory |
 | Extender snapshot | one synthetic card snapshot with explicit declared and measured fields |
 | Lease overlay sizes | 896 MiB per live lease; 1,536 MiB probe exceeds the remaining capacity |
@@ -66,10 +68,21 @@ of a wall-clock goroutine.
 
 The active arm uses `lease.OpenStore` with `admission.NewActiveHandler`. The
 timer-only arm uses the production `admission.NewHandler` with
-`RequireTerminalEvidence=false` and the idle timer enabled, matching the
-experiment-only timer baseline in `experiments/single-node/timer-baseline`.
-The active handler cannot disable evidence, so the timer arm cannot use it
-without changing production behavior.
+`RequireTerminalEvidence=false` and the idle timer enabled, sharing the
+evidence-disabled timer semantics of the experiment-only timer baseline in
+`experiments/single-node/timer-baseline`. The timer arm also enables
+`RequireFreshness=true`, `RequireFreshActivation=true`, the same named callers,
+and the same gate, card source, and evidence maximum age as the active arm, so
+the comparison isolates evidence-gated release instead of mixing in activation
+freshness. The active handler cannot disable evidence, so the timer arm cannot
+use it without changing production behavior.
+
+The remaining configuration difference is intentional: the active arm enables
+the store's permanent active identity policy (persisted `active_policy`, a
+bound Pod UID required for active creation and activation, and strict terminal
+evidence identity) and the handler active flag, while the timer arm leaves both
+off because they belong to the evidence rules. The summary records both arms
+and the matched non-evidence controls on every run.
 
 The extender scenarios start the production `extender.RunActive` standard
 handler on loopback with an explicit fake clock and snapshot file. A togglable
@@ -126,6 +139,17 @@ Selected summary totals from `summary.txt`:
 rows=500
 checks=500
 failures=0
+timer_arm_require_freshness=true
+timer_arm_require_fresh_activation=true
+timer_arm_named_callers=true
+timer_arm_require_terminal_evidence=false
+timer_arm_active_identity_policy=false
+evidence_arm_require_freshness=true
+evidence_arm_require_fresh_activation=true
+evidence_arm_named_callers=true
+evidence_arm_require_terminal_evidence=true
+evidence_arm_active_identity_policy=true
+matched_control_non_evidence_configuration=true
 premature_release_timer_only=5
 premature_reuse_timer_only=5
 premature_release_evidence_gated=0
@@ -169,11 +193,23 @@ go test -count=1 ./experiments/active-loop
 
 `go run ./experiments/active-loop` writes `active-loop.csv` and `summary.txt`
 in this directory by default. The test runs the experiment twice, requires
-byte-identical CSV and summary bytes, checks the expected metric counts, and
+byte-identical CSV and summary bytes, checks the expected metric counts, the
+matched-control flags, and a stale activation rejection on the timer arm, and
 pins the frozen SHA-256 digests:
 
 - `active-loop.csv`: `b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803`
-- `summary.txt`: `b627ed6db265d5fbba9421f2740fac850993bede667a35cb88d78c9954001347`
+- `summary.txt`: `7838a45344a09cac20014d396a3d9a63de161aa4fb3e8f0dbcacd3f44cedac75`
+
+The aligned timer handler config does not change any metric row or count, so
+the CSV digest is unchanged from the earlier frozen artifact; the summary
+digest changes because it records the matched-control flags.
+
+The files sit beside the runner and are hash-pinned by the package test and
+`hack/verify-active-docs.sh`. They carry no `artifactmeta/v1` sidecar: this is
+a pre-existing synthetic functional artifact, not a new claim-grade dataset,
+and it is classified as runner-local hash-pinned output in
+`experiments/README.md` and `test/provenance`. New deterministic experiment
+directories still require clean `artifactmeta/v1` sidecars.
 
 ## Boundary
 
@@ -185,9 +221,11 @@ pins the frozen SHA-256 digests:
   The observer and device-release source are injected fakes. No real
   kube-scheduler, lease-gate controller, webhook, or independent observer
   process is exercised.
-- The timer-only arm is an experiment baseline with terminal evidence disabled.
-  It is not the production `serve` default and does not describe an active
-  deployment path.
+- The timer-only arm is an experiment baseline with terminal evidence and the
+  active identity policy disabled. Freshness, fresh activation, and named
+  callers match the active arm; the evidence requirement and active identity
+  policy are the intentional remaining differences. It is not the production
+  `serve` default and does not describe an active deployment path.
 - Observer hydration from admission after a restart with no remaining Pod
   annotation is not modeled in this deterministic experiment. The kind test
   covers it in the required `observer_hydration_after_pod_gone` scenario:

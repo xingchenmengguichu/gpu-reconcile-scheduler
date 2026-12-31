@@ -1,4 +1,7 @@
 {{- if .Values.activeLoop.enabled }}
+{{- if not (kindIs "bool" .Values.activeLoop.enabled) -}}
+{{- fail "activeLoop.enabled must be a boolean" -}}
+{{- end -}}
 {{- $active := .Values.activeLoop }}
 {{- $activeName := include "gpu-reconcile-scheduler.fullname" . }}
 {{- $credentials := $active.credentials | default dict }}
@@ -96,7 +99,7 @@
 {{- fail "activeLoop.telemetry.hostPath and activeLoop.telemetry.existingClaim are mutually exclusive" }}
 {{- end }}
 {{- if and (eq $telemetryHostPath "") (eq $telemetryClaim "") }}
-{{- fail "activeLoop telemetry input requires activeLoop.telemetry.hostPath or activeLoop.telemetry.existingClaim" }}
+{{- fail "activeLoop telemetry input requires exactly one of activeLoop.telemetry.hostPath or activeLoop.telemetry.existingClaim; set activeLoop.telemetry.hostPath to a node-local directory writable by UID/GID 65532, or set activeLoop.telemetry.existingClaim to an existing PersistentVolumeClaim" }}
 {{- end }}
 {{- if $telemetryHostPath }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.telemetry.hostPath" "value" $telemetryHostPath) }}
@@ -120,9 +123,7 @@
 {{- $evidenceMaxAge := trim (toString ($telemetry.evidenceMaxAge | default "")) }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.telemetry.evidenceMaxAge" "value" $evidenceMaxAge) }}
 {{- $declaredMaxAgeRaw := $telemetry.declaredMaxAgeMillis }}
-{{- if or (kindIs "string" $declaredMaxAgeRaw) (kindIs "bool" $declaredMaxAgeRaw) }}
-{{- fail "activeLoop.telemetry.declaredMaxAgeMillis must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.telemetry.declaredMaxAgeMillis" "value" $declaredMaxAgeRaw) }}
 {{- $declaredMaxAgeMillis := int64 $declaredMaxAgeRaw }}
 {{- if lt $declaredMaxAgeMillis 1 }}
 {{- fail "activeLoop.telemetry.declaredMaxAgeMillis must be positive for the active loop" }}
@@ -132,18 +133,14 @@
 {{- if eq $extenderMaxAge "" }}{{- $extenderMaxAge = $telemetryMaxAge }}{{- end }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.extender.maxAge" "value" $extenderMaxAge) }}
 {{- $extenderDeclaredRaw := $extender.declaredMaxAgeMillis }}
-{{- if or (kindIs "string" $extenderDeclaredRaw) (kindIs "bool" $extenderDeclaredRaw) }}
-{{- fail "activeLoop.extender.declaredMaxAgeMillis must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.extender.declaredMaxAgeMillis" "value" $extenderDeclaredRaw) }}
 {{- $extenderDeclaredMaxAgeMillis := int64 $extenderDeclaredRaw }}
 {{- if lt $extenderDeclaredMaxAgeMillis 0 }}
 {{- fail "activeLoop.extender.declaredMaxAgeMillis must be >= 0" }}
 {{- end }}
 {{- if eq $extenderDeclaredMaxAgeMillis 0 }}{{- $extenderDeclaredMaxAgeMillis = $declaredMaxAgeMillis }}{{- end }}
 {{- $extenderMarginRaw := $extender.marginMiB }}
-{{- if or (kindIs "string" $extenderMarginRaw) (kindIs "bool" $extenderMarginRaw) }}
-{{- fail "activeLoop.extender.marginMiB must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.extender.marginMiB" "value" $extenderMarginRaw) }}
 {{- $extenderMargin := int64 $extenderMarginRaw }}
 {{- if lt $extenderMargin 0 }}
 {{- fail "activeLoop.extender.marginMiB must be >= 0" }}
@@ -152,12 +149,11 @@
 {{- if and $extenderFormPolicy (not (has $extenderFormPolicy (list "legacy" "strict"))) }}
 {{- fail "activeLoop.extender.formPolicy must be legacy or strict" }}
 {{- end }}
-{{- $extenderRequireSliceAccounting := $extender.requireSliceAccounting | default false }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireBoolean" (dict "name" "activeLoop.extender.requireSliceAccounting" "value" $extender.requireSliceAccounting) }}
+{{- $extenderRequireSliceAccounting := $extender.requireSliceAccounting }}
 
 {{- $admissionMarginRaw := $admission.marginMiB }}
-{{- if or (kindIs "string" $admissionMarginRaw) (kindIs "bool" $admissionMarginRaw) }}
-{{- fail "activeLoop.admission.marginMiB must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.admission.marginMiB" "value" $admissionMarginRaw) }}
 {{- $admissionMargin := int64 $admissionMarginRaw }}
 {{- if lt $admissionMargin 0 }}
 {{- fail "activeLoop.admission.marginMiB must be >= 0" }}
@@ -166,11 +162,10 @@
 {{- if and $admissionFormPolicy (not (has $admissionFormPolicy (list "legacy" "strict"))) }}
 {{- fail "activeLoop.admission.formPolicy must be legacy or strict" }}
 {{- end }}
-{{- $admissionRequireSliceAccounting := $admission.requireSliceAccounting | default false }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireBoolean" (dict "name" "activeLoop.admission.requireSliceAccounting" "value" $admission.requireSliceAccounting) }}
+{{- $admissionRequireSliceAccounting := $admission.requireSliceAccounting }}
 {{- $maxLiveRaw := $admission.maxLiveLeasesPerCard }}
-{{- if or (kindIs "string" $maxLiveRaw) (kindIs "bool" $maxLiveRaw) }}
-{{- fail "activeLoop.admission.maxLiveLeasesPerCard must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.admission.maxLiveLeasesPerCard" "value" $maxLiveRaw) }}
 {{- $maxLiveLeasesPerCard := int64 $maxLiveRaw }}
 {{- if ne $maxLiveLeasesPerCard 1 }}
 {{- fail "activeLoop requires activeLoop.admission.maxLiveLeasesPerCard=1" }}
@@ -206,6 +201,10 @@
 {{- if eq $auditLog (printf "%s.restore-in-progress" $journalPath) }}
 {{- fail "activeLoop.admission.persistence.auditLog collides with the journal restore marker" }}
 {{- end }}
+{{- $auditPrefix := printf "%s." $auditLog }}
+{{- if and (hasPrefix $auditPrefix $journalPath) (regexMatch "^[0-9]+(\\.gz)?$" (trimPrefix $auditPrefix $journalPath)) }}
+{{- fail "activeLoop.admission.persistence.journalPath collides with the rotated audit segment namespace of auditLog" }}
+{{- end }}
 {{- end }}
 {{- $persistenceClaim := trim (toString ($persistence.existingClaim | default "")) }}
 {{- $persistenceSize := trim (toString ($persistence.size | default "")) }}
@@ -213,17 +212,13 @@
 {{- fail "persistent storage is required: set activeLoop.admission.persistence.existingClaim or activeLoop.admission.persistence.size" }}
 {{- end }}
 {{- $auditMaxBytesRaw := $persistence.auditMaxBytes }}
-{{- if or (kindIs "string" $auditMaxBytesRaw) (kindIs "bool" $auditMaxBytesRaw) }}
-{{- fail "activeLoop.admission.persistence.auditMaxBytes must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.admission.persistence.auditMaxBytes" "value" $auditMaxBytesRaw) }}
 {{- $auditMaxBytes := int64 $auditMaxBytesRaw }}
 {{- if lt $auditMaxBytes 0 }}
 {{- fail "activeLoop.admission.persistence.auditMaxBytes must be >= 0" }}
 {{- end }}
 {{- $auditBackupsRaw := $persistence.auditBackups }}
-{{- if or (kindIs "string" $auditBackupsRaw) (kindIs "bool" $auditBackupsRaw) }}
-{{- fail "activeLoop.admission.persistence.auditBackups must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.admission.persistence.auditBackups" "value" $auditBackupsRaw) }}
 {{- $auditBackups := int64 $auditBackupsRaw }}
 {{- if lt $auditBackups 0 }}
 {{- fail "activeLoop.admission.persistence.auditBackups must be >= 0" }}
@@ -231,6 +226,8 @@
 {{- if and (gt $auditMaxBytes 0) (lt $auditBackups 1) }}
 {{- fail "activeLoop.admission.persistence.auditBackups must be >= 1 when auditMaxBytes is positive" }}
 {{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireBoolean" (dict "name" "activeLoop.admission.persistence.auditCompress" "value" $persistence.auditCompress) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireBoolean" (dict "name" "activeLoop.admission.persistence.keepOnUninstall" "value" $persistence.keepOnUninstall) }}
 {{- if and $persistence.auditCompress (or (eq $auditLog "") (le $auditMaxBytes 0)) }}
 {{- fail "activeLoop.admission.persistence.auditCompress requires auditLog and auditMaxBytes > 0" }}
 {{- end }}
@@ -245,17 +242,13 @@
 {{- end }}
 
 {{- $webhookPortRaw := $webhook.port }}
-{{- if or (kindIs "string" $webhookPortRaw) (kindIs "bool" $webhookPortRaw) }}
-{{- fail "activeLoop.leaseGateController.webhook.port must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.leaseGateController.webhook.port" "value" $webhookPortRaw) }}
 {{- $webhookPort := int $webhookPortRaw }}
 {{- if or (lt $webhookPort 1) (gt $webhookPort 65535) }}
 {{- fail "activeLoop.leaseGateController.webhook.port must be between 1 and 65535" }}
 {{- end }}
 {{- $gateMetricsPortRaw := .Values.leaseGateController.metricsPort }}
-{{- if or (kindIs "string" $gateMetricsPortRaw) (kindIs "bool" $gateMetricsPortRaw) }}
-{{- fail "leaseGateController.metricsPort must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "leaseGateController.metricsPort" "value" $gateMetricsPortRaw) }}
 {{- $gateMetricsPort := int $gateMetricsPortRaw }}
 {{- if or (lt $gateMetricsPort 1) (gt $gateMetricsPort 65535) }}
 {{- fail "leaseGateController.metricsPort must be between 1 and 65535" }}
@@ -278,9 +271,7 @@
 {{- fail "activeLoop requires activeLoop.leaseGateController.webhook.failurePolicy=Fail" }}
 {{- end }}
 {{- $webhookTimeoutRaw := $webhook.timeoutSeconds }}
-{{- if or (kindIs "string" $webhookTimeoutRaw) (kindIs "bool" $webhookTimeoutRaw) }}
-{{- fail "activeLoop.leaseGateController.webhook.timeoutSeconds must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.leaseGateController.webhook.timeoutSeconds" "value" $webhookTimeoutRaw) }}
 {{- $webhookTimeoutSeconds := int $webhookTimeoutRaw }}
 {{- if or (lt $webhookTimeoutSeconds 1) (gt $webhookTimeoutSeconds 30) }}
 {{- fail "activeLoop.leaseGateController.webhook.timeoutSeconds must be between 1 and 30" }}
@@ -305,7 +296,8 @@
 {{- end }}
 {{- $webhookMountPath := trim (toString ($webhookTLS.mountPath | default "")) }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.leaseGateController.webhook.tls.mountPath" "value" $webhookMountPath) }}
-{{- if not ($webhook.enforceSchedulerName | default false) }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireBoolean" (dict "name" "activeLoop.leaseGateController.webhook.enforceSchedulerName" "value" $webhook.enforceSchedulerName) }}
+{{- if not $webhook.enforceSchedulerName }}
 {{- fail "activeLoop requires activeLoop.leaseGateController.webhook.enforceSchedulerName=true" }}
 {{- end }}
 {{- $_ := include "gpu-reconcile-scheduler.activeLoop.webhookExemptionLabel" (dict "value" ($webhook.exemptionLabel | default "")) }}
@@ -336,17 +328,13 @@
 {{- $observerMissingGrace := trim (toString ($observer.missingGrace | default "")) }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.observer.missingGrace" "value" $observerMissingGrace) }}
 {{- $baselineUsedMiBRaw := $observer.deviceReleaseBaselineUsedMiB }}
-{{- if or (kindIs "string" $baselineUsedMiBRaw) (kindIs "bool" $baselineUsedMiBRaw) }}
-{{- fail "activeLoop.observer.deviceReleaseBaselineUsedMiB must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.observer.deviceReleaseBaselineUsedMiB" "value" $baselineUsedMiBRaw) }}
 {{- $baselineUsedMiB := int64 $baselineUsedMiBRaw }}
 {{- if lt $baselineUsedMiB 0 }}
 {{- fail "activeLoop.observer.deviceReleaseBaselineUsedMiB must be >= 0" }}
 {{- end }}
 {{- $baselineUsedSlicesRaw := $observer.deviceReleaseBaselineUsedSlices }}
-{{- if or (kindIs "string" $baselineUsedSlicesRaw) (kindIs "bool" $baselineUsedSlicesRaw) }}
-{{- fail "activeLoop.observer.deviceReleaseBaselineUsedSlices must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.observer.deviceReleaseBaselineUsedSlices" "value" $baselineUsedSlicesRaw) }}
 {{- $baselineUsedSlices := int64 $baselineUsedSlicesRaw }}
 {{- if lt $baselineUsedSlices 0 }}
 {{- fail "activeLoop.observer.deviceReleaseBaselineUsedSlices must be >= 0" }}
@@ -363,9 +351,7 @@
 {{- fail "activeLoop.collector.form must be timeslice, vgpu, or whole" }}
 {{- end }}
 {{- $sliceCountRaw := $collector.sliceCount }}
-{{- if or (kindIs "string" $sliceCountRaw) (kindIs "bool" $sliceCountRaw) }}
-{{- fail "activeLoop.collector.sliceCount must be an integer" }}
-{{- end }}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" "activeLoop.collector.sliceCount" "value" $sliceCountRaw) }}
 {{- $collectorSliceCount := int $sliceCountRaw }}
 {{- if lt $collectorSliceCount 1 }}
 {{- fail "activeLoop.collector.sliceCount must be > 0" }}

@@ -1,6 +1,6 @@
 # Deterministic active lease and admission failure matrix
 
-> Status: deterministic failure matrix; last updated: 2026-12-30.
+> Status: deterministic failure matrix; last updated: 2026-12-31.
 >
 > This experiment injects local filesystem, writer-lock, clock, backup and
 > restore, compaction, and restart faults against the production active lease
@@ -62,6 +62,10 @@ required to be byte-identical, and the test pins their SHA-256 digests:
 The checked-in matrix has 7 scenarios, 84 checks, and 0 failures. Every row
 asserts equality between the observed and expected value.
 
+These files sit beside the runner and are hash-pinned by the package test;
+they carry no `artifactmeta/v1` sidecar and are classified as runner-local
+hash-pinned output in `experiments/README.md` and `test/provenance`.
+
 ## Reproduce
 
 ```bash
@@ -91,4 +95,7 @@ check.
 - These results establish only fail-closed local behavior for the fixed
   scenarios. They are deterministic local fault evidence, not claim-grade
   native Linux evidence, not out-of-memory prevention evidence, and not paper
-  input.
+  input. The closed-loop hop mapping is in
+  [closed-loop-trace](../../docs/architecture/closed-loop-trace.md); long-lived
+  external validation boundaries are in
+  [open-boundaries](../../docs/architecture/open-boundaries.md).

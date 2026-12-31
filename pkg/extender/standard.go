@@ -163,46 +163,51 @@ type ExtenderNodeList struct {
 // request would reject all cards as stale or report no cards even though the
 // file parses.
 func (h *Handler) ready(w http.ResponseWriter, _ *http.Request) {
+	if _, reason := h.standardReadiness(h.nowMillis()); reason != "" {
+		http.Error(w, reason, http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// standardReadiness is the single readiness decision shared by /readyz and
+// the admin overview. It resolves the configured telemetry source through the
+// same ownership-filtered catalog and handler clock the standard decision
+// paths use, and returns the parsed catalog plus the first not-ready reason
+// (empty when ready). The catalog is nil when no source is configured or the
+// source cannot be read, and non-nil after a successful parse even when every
+// card is stale or filtered out.
+func (h *Handler) standardReadiness(nowMillis int64) (map[string][]model.Card, string) {
 	if h.snapshotPath == "" && h.snapshotDir == "" {
 		if h.requireTelemetry {
-			http.Error(w, "no telemetry source configured", http.StatusServiceUnavailable)
-			return
+			return nil, "no telemetry source configured"
 		}
-		w.WriteHeader(http.StatusOK)
-		return
+		return nil, ""
+	}
+	if h.snapshotPath != "" && h.snapshotDir != "" {
+		return nil, "telemetry snapshot and directory are both configured"
 	}
 	cards, err := h.standardCatalog()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
+		return nil, err.Error()
 	}
-	if h.requireFreshness {
-		state := h.store.Snapshot()
-		if h.nowMillis() <= 0 {
-			http.Error(w, "strict freshness requires a positive decision clock", http.StatusServiceUnavailable)
-			return
-		}
-		if state.MaxAgeMillis <= 0 && !h.allowNoMaxAge {
-			http.Error(w, "strict freshness requires max age > 0 unless allow-no-max-age is enabled", http.StatusServiceUnavailable)
-			return
-		}
+	gate, err := h.gateForState(h.store.Snapshot(), nowMillis)
+	if err != nil {
+		return cards, err.Error()
 	}
-	gate := h.standardGate()
 	eligible := 0
 	for _, nodeCards := range cards {
 		for _, card := range nodeCards {
 			eligible++
 			if !cardStaleForGate(card, gate) {
-				w.WriteHeader(http.StatusOK)
-				return
+				return cards, ""
 			}
 		}
 	}
 	if eligible == 0 {
-		http.Error(w, "telemetry snapshot has no eligible lease cards after ownership filtering", http.StatusServiceUnavailable)
-		return
+		return cards, "telemetry snapshot has no eligible lease cards after ownership filtering"
 	}
-	http.Error(w, "telemetry snapshot is stale", http.StatusServiceUnavailable)
+	return cards, "telemetry snapshot is stale"
 }
 
 func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
@@ -821,12 +826,16 @@ func standardNodeSet(args *ExtenderArgs) ([]string, map[string]json.RawMessage, 
 }
 
 func (h *Handler) standardGate() reconcile.Gate {
+	return h.standardGateAt(h.nowMillis())
+}
+
+func (h *Handler) standardGateAt(nowMillis int64) reconcile.Gate {
 	state := h.store.Snapshot()
 	return reconcile.Gate{
 		MarginMiB:              state.MarginMiB,
 		MaxAgeMillis:           state.MaxAgeMillis,
 		DeclaredMaxAgeMillis:   h.gate.DeclaredMaxAgeMillis,
-		NowMillis:              h.nowMillis(),
+		NowMillis:              nowMillis,
 		RequireSliceAccounting: h.gate.RequireSliceAccounting,
 		Disabled:               !state.ReconcileEnabled,
 	}
@@ -1026,18 +1035,6 @@ func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
 	h.catalog.ownership = h.Ownership
 	h.catalog.cards = catalog
 	return catalog, nil
-}
-
-// standardCards loads one snapshot file or merges every *.json file in the
-// snapshot directory. A card ID must be unique across the merged set, so a
-// collector that is restarted does not silently double a node's capacity. The
-// files are read in name order for a deterministic directory listing.
-func (h *Handler) standardCards() ([]model.Card, error) {
-	files, err := h.readStandardSnapshots()
-	if err != nil {
-		return nil, err
-	}
-	return parseStandardCards(files, time.Now().UnixMilli())
 }
 
 // errUnmanagedPod marks a pod whose devices are handled outside the lease/card

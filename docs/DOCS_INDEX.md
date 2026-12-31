@@ -1,6 +1,6 @@
 # Documentation index
 
-> Status: maintained index; last updated 2026-12-30.
+> Status: maintained index; last updated 2026-12-31.
 >
 > Active documents are listed in [docs/scope.md](scope.md); other pages are historical records.
 >
@@ -53,6 +53,7 @@
 ### docs/architecture
 
 - [`docs/architecture/assessment-2026-12.md`](architecture/assessment-2026-12.md)
+- [`docs/architecture/closed-loop-trace.md`](architecture/closed-loop-trace.md)
 - [`docs/architecture/contribution-and-closure.md`](architecture/contribution-and-closure.md)
 - [`docs/architecture/design-implementation-and-evidence.md`](architecture/design-implementation-and-evidence.md)
 - [`docs/architecture/design-interrogation-2026-12.md`](architecture/design-interrogation-2026-12.md)
@@ -63,8 +64,12 @@
 - [`docs/architecture/experiment-methodology.md`](architecture/experiment-methodology.md)
 - [`docs/architecture/first-principles.md`](architecture/first-principles.md)
 - [`docs/architecture/formal-contract.md`](architecture/formal-contract.md)
+- [`docs/architecture/formal-contract-frozen.md`](architecture/formal-contract-frozen.md)
+- [`docs/architecture/lease-state-machine.md`](architecture/lease-state-machine.md)
 - [`docs/architecture/math-model.md`](architecture/math-model.md)
+- [`docs/architecture/math-model-frozen.md`](architecture/math-model-frozen.md)
 - [`docs/architecture/negative-results.md`](architecture/negative-results.md)
+- [`docs/architecture/open-boundaries.md`](architecture/open-boundaries.md)
 - [`docs/architecture/overview.md`](architecture/overview.md)
 - [`docs/architecture/persistence-ha.md`](architecture/persistence-ha.md)
 - [`docs/architecture/prefilter-boundary.md`](architecture/prefilter-boundary.md)
@@ -72,6 +77,7 @@
 - [`docs/architecture/quota-boundary.md`](architecture/quota-boundary.md)
 - [`docs/architecture/repository-layout.md`](architecture/repository-layout.md)
 - [`docs/architecture/requirements-traceability.md`](architecture/requirements-traceability.md)
+- [`docs/architecture/requirements-traceability-archive.md`](architecture/requirements-traceability-archive.md)
 - [`docs/architecture/thesis-alignment-2026-12.md`](architecture/thesis-alignment-2026-12.md)
 - [`docs/architecture/thesis-completeness-and-interrogation-2026-12.md`](architecture/thesis-completeness-and-interrogation-2026-12.md)
 

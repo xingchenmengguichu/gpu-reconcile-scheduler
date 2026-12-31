@@ -21,6 +21,9 @@ var ownedCIWorkflows = []string{
 	".github/workflows/nightly.yml",
 	".github/workflows/observability-live.yml",
 	".github/workflows/plugin.yml",
+	".github/workflows/publish-images.yml",
+	".github/workflows/release-dry-run.yml",
+	".github/workflows/release.yml",
 	".github/workflows/scorecard.yml",
 }
 
@@ -58,6 +61,11 @@ func TestRequiredGuardsIncludePromotedChecks(t *testing.T) {
 		"bash hack/verify-naming.sh",
 		"bash hack/verify-sensitive.sh",
 		"bash hack/verify-active-docs.sh",
+		"bash hack/verify-ruleset.sh",
+		"bash hack/verify-layout.sh",
+		"bash hack/verify-action-pins.sh --self-test",
+		"bash hack/verify-action-pins.sh",
+		"python hack/verify-doc-style.py",
 		"python -m pip install --require-hashes -r requirements/ci-requirements.txt",
 		"bash hack/build-docs.sh --strict",
 	} {
@@ -69,6 +77,54 @@ func TestRequiredGuardsIncludePromotedChecks(t *testing.T) {
 		if strings.Contains(guards, forbidden) {
 			t.Errorf("guards job must not contain %q", forbidden)
 		}
+	}
+}
+
+func TestRequiredGuardsRunLintAndActionPinChecks(t *testing.T) {
+	workflow := readFixtureFile(t, ciWorkflowFixture)
+	guards := yamlBlockAtHeading(t, workflow, "  guards:")
+	for _, want := range []string{
+		"timeout-minutes: 15",
+		"actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
+		"go-version: ${{ env.GO_VERSION }}",
+		"shellcheck is required for actionlint shell checks",
+		"github.com/rhysd/actionlint/cmd/actionlint@03d0035246f3e81f36aed592ffb4bebf33a03106",
+		`"$(go env GOPATH)/bin/actionlint" -color`,
+		"DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7",
+		"config: .markdownlint.json",
+		"**/*.md",
+		"python hack/verify-doc-style.py",
+	} {
+		if !strings.Contains(guards, want) {
+			t.Errorf("guards job is missing %q", want)
+		}
+	}
+	historical := yamlBlockAtHeading(t, workflow, "  historical:")
+	for _, forbidden := range []string{
+		"DavidAnson/markdownlint-cli2-action@",
+		"github.com/rhysd/actionlint/cmd/actionlint@",
+	} {
+		if strings.Contains(historical, forbidden) {
+			t.Errorf("historical job still contains promoted check %q", forbidden)
+		}
+	}
+}
+
+func TestRequiredActiveLoopJobPinsBuildx(t *testing.T) {
+	workflow := readFixtureFile(t, ciWorkflowFixture)
+	activeLoop := yamlBlockAtHeading(t, workflow, "  active-loop:")
+	buildx := yamlStepContaining(t, activeLoop, "docker/setup-buildx-action@")
+	if !strings.Contains(buildx, "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069") {
+		t.Error("active-loop setup-buildx step does not use the pinned docker/setup-buildx-action commit")
+	}
+	if !strings.Contains(buildx, "version: v0.39.1") {
+		t.Error("active-loop setup-buildx step is not pinned to v0.39.1")
+	}
+	scheduled := readFixtureFile(t, ".github/workflows/active-loop-e2e.yml")
+	scheduledBuildx := yamlStepContaining(t, yamlBlockAtHeading(t, scheduled, "  kind-active-loop:"), "docker/setup-buildx-action@")
+	if !strings.Contains(scheduledBuildx, "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069") ||
+		!strings.Contains(scheduledBuildx, "version: v0.39.1") {
+		t.Error("active-loop-e2e setup-buildx step is not pinned like the images job")
 	}
 }
 
@@ -102,8 +158,23 @@ func TestRequiredGateDependsOnEveryRequiredJob(t *testing.T) {
 	workflow := readFixtureFile(t, ciWorkflowFixture)
 	gate := yamlBlockAtHeading(t, workflow, "  gate:")
 	needs := yamlBlockAtHeading(t, gate, "    needs:")
-	for _, job := range []string{"build", "modules", "guards", "images", "dco", "active-loop"} {
-		if !strings.Contains(needs, "- "+job) {
+	wantNeeds := map[string]bool{
+		"build": true, "modules": true, "guards": true, "images": true, "dco": true, "active-loop": true,
+	}
+	seenNeeds := map[string]bool{}
+	for _, line := range strings.Split(needs, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "- ") {
+			continue
+		}
+		name := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
+		seenNeeds[name] = true
+		if !wantNeeds[name] {
+			t.Errorf("gate needs list contains unexpected job %q", name)
+		}
+	}
+	for job := range wantNeeds {
+		if !seenNeeds[job] {
 			t.Errorf("gate needs list is missing %q", job)
 		}
 	}
@@ -157,7 +228,8 @@ func TestWorkflowToolVersionsArePinned(t *testing.T) {
 			}
 			sawVersion := false
 			for lookahead := index + 1; lookahead < len(lines) && lookahead <= index+4; lookahead++ {
-				if strings.Contains(lines[lookahead], "version: v3.17.3") {
+				if strings.Contains(lines[lookahead], "version: v3.17.3") ||
+					strings.Contains(lines[lookahead], `version: "v3.17.3"`) {
 					sawVersion = true
 					break
 				}
@@ -367,5 +439,43 @@ func TestWorkflowPathFiltersCoverScriptInputs(t *testing.T) {
 	observability := readFixtureFile(t, ".github/workflows/observability-live.yml")
 	if got := strings.Count(observability, `"backends/etcd/**"`); got != 2 {
 		t.Errorf("observability-live.yml has %d backends/etcd/** path filter entries, want 2", got)
+	}
+
+	releaseDryRun := readFixtureFile(t, ".github/workflows/release-dry-run.yml")
+	for _, want := range []string{
+		`"go.mod"`,
+		`"go.sum"`,
+		`"plugins/kube-scheduler/go.mod"`,
+		`"plugins/kube-scheduler/go.sum"`,
+		`"plugins/dra-driver/go.mod"`,
+		`"plugins/dra-driver/go.sum"`,
+		`"backends/etcd/go.mod"`,
+		`"backends/etcd/go.sum"`,
+		`"test/integration/etcd-adapter/go.mod"`,
+		`"test/integration/etcd-adapter/go.sum"`,
+	} {
+		if !strings.Contains(releaseDryRun, want) {
+			t.Errorf("release-dry-run.yml path filter is missing %s", want)
+		}
+	}
+}
+
+func TestOptionalWorkflowsAvoidDeadTriggersAndSkipBranches(t *testing.T) {
+	e2e := readFixtureFile(t, ".github/workflows/e2e.yml")
+	if strings.Contains(e2e, "labeled]") {
+		t.Error("e2e.yml pull_request types must not include labeled without a label condition")
+	}
+	if !strings.Contains(e2e, "types: [opened, synchronize, reopened]") {
+		t.Error("e2e.yml pull_request types must stay opened, synchronize, reopened")
+	}
+
+	plugin := readFixtureFile(t, ".github/workflows/plugin.yml")
+	for _, forbidden := range []string{"hashFiles(", "Skip notice"} {
+		if strings.Contains(plugin, forbidden) {
+			t.Errorf("plugin.yml still contains dead skip guard %q", forbidden)
+		}
+	}
+	if !strings.Contains(plugin, `"plugins/kube-scheduler/**"`) {
+		t.Error("plugin.yml must keep its path-scoped kube-scheduler filter")
 	}
 }

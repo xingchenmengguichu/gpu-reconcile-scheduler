@@ -57,12 +57,14 @@ kubectl -n gpu-reconcile-system create secret generic gpu-reconcile-admin \
 The same Secret is used by the extender admin listener and the collector by
 default. To give the collector a least-privilege ingest credential, add a
 second key to that Secret and set `admin.ingestTokenKey` (and, for a custom
-collector secret, `collector.tokenKey`); `/admin/config` and `/admin/audit`
+collector secret, `collector.tokenKey`). `/admin/config` and `/admin/audit`
 continue to require `tokenKey`. The token is compared in constant time and is
-not written to the chart values. The admin listener stays on plain HTTP by
-default; set `admin.tls.enabled=true` and `admin.tls.secretName` (a TLS Secret
-with `tls.crt`/`tls.key`) to serve it over TLS. When admin TLS is enabled, the
-chart collector uses an `https://` push URL by default; mount a private CA with
+not written to the chart values.
+
+The admin listener stays on plain HTTP by default. Set `admin.tls.enabled=true`
+and `admin.tls.secretName` (a TLS Secret with `tls.crt`/`tls.key`) to serve it
+over TLS. When admin TLS is enabled, the chart collector uses an `https://` push
+URL by default. Mount a private CA with
 `collector.extraVolumes`/`collector.extraVolumeMounts` and set
 `collector.pushCA` to its container path. If Prometheus scrapes TLS, set
 `observability.serviceMonitor.tlsConfig` with the Prometheus Operator CA
@@ -222,6 +224,129 @@ and the collector sharing one atomic telemetry snapshot volume. It is the
 supported installer from ADR 0029. It is single-node and single-writer, with no
 leader election or high availability claim; Kustomize remains a legacy
 admission-only sample.
+
+### Active-loop prerequisites
+
+- A node name and card ID for the single node.
+- Four digest-pinned images: extender/admission, observer
+  (`leaseController.image`), lease-gate controller, and collector.
+- A telemetry volume: set `activeLoop.telemetry.hostPath` explicitly to a
+  directory writable by UID/GID 65532, or set
+  `activeLoop.telemetry.existingClaim` to an existing Bound claim. Set one and
+  leave the other empty; do not rely on the chart default.
+- Journal storage: the chart creates `<fullname>-admission` by default, or pass
+  an existing ReadWriteOnce claim through
+  `activeLoop.admission.persistence.existingClaim`.
+- Named caller credentials, webhook TLS, and the webhook CA bundle. The
+  bootstrap script generates these and the values file.
+- A scheduler that serves the `gpu-reconcile-scheduler` profile. Use the
+  optional dedicated scheduler or add the profile to an existing scheduler.
+
+### Generate and apply first-install inputs
+
+Generate the Secrets, values file, and optional dedicated scheduler manifests:
+
+```bash
+bash deploy/active-loop/bootstrap.sh generate \
+  --namespace gpu-reconcile-system \
+  --release gpu-reconcile-scheduler \
+  --node node-a \
+  --card node-a/card-0 \
+  --scheduler-name gpu-reconcile-scheduler \
+  --scheduler-image registry.k8s.io/kube-scheduler:v1.35.8@sha256:<kube-scheduler-digest> \
+  --output-dir ./active-loop-install \
+  --telemetry-host-path /var/lib/gpu-reconcile/telemetry \
+  --journal-pvc active-loop-journal \
+  --webhook-object-selector-label gpu-reconcile/webhook-inject=true \
+  --extender-digest sha256:<extender-digest> \
+  --lease-controller-digest sha256:<observer-digest> \
+  --lease-gate-controller-digest sha256:<gate-controller-digest> \
+  --collector-digest sha256:<collector-digest>
+```
+
+Use `--telemetry-pvc CLAIM` instead of `--telemetry-host-path PATH` for claim
+storage, and `--skip-scheduler` when reusing an existing scheduler. If you omit
+a digest flag, replace the generated `REPLACE_ME_*` value in
+`values-active-loop.yaml` first. The script writes the output directory with
+mode `0700` and files with mode `0600`. See
+[`deploy/active-loop/README.md`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/deploy/active-loop/README.md)
+for all options and generated files.
+
+Apply the namespace, Secrets, and optional scheduler manifests, run the
+read-only preflight, then install the chart:
+
+```bash
+kubectl create namespace gpu-reconcile-system
+kubectl -n gpu-reconcile-system apply -f ./active-loop-install/credentials-secret.yaml
+kubectl -n gpu-reconcile-system apply -f ./active-loop-install/webhook-tls-secret.yaml
+kubectl apply -f ./active-loop-install/scheduler/
+bash deploy/active-loop/preflight.sh \
+  --namespace gpu-reconcile-system \
+  --release gpu-reconcile-scheduler \
+  --node node-a \
+  --output-dir ./active-loop-install
+helm upgrade --install gpu-reconcile-scheduler \
+  deploy/helm/gpu-reconcile-scheduler \
+  --namespace gpu-reconcile-system \
+  -f ./active-loop-install/values-active-loop.yaml
+```
+
+`preflight.sh` only calls `kubectl get`. It checks the namespace and node,
+credentials Secret keys and caller roles, the webhook certificate SANs and CA,
+and scheduler Deployment availability. For a `hostPath`, it prints an explicit
+manual check because `kubectl` cannot inspect node filesystem permissions.
+
+The credentials Secret requires `callers.json`, `owner-token`, `observer-token`,
+and `reader-token`. Keep the `read_only` caller: the extender and observer use
+its token for `/live-leases` and `/status`. The webhook Service is
+`<fullname>-lease-gate-controller`; the certificate SANs must cover
+`<fullname>-lease-gate-controller.<namespace>.svc` and
+`.svc.cluster.local`, and the values `caBundle` must match the certificate CA.
+Regenerate the Secrets and values if the release fullname or namespace changes.
+
+You must set `activeLoop.telemetry.hostPath` or
+`activeLoop.telemetry.existingClaim` explicitly. The chart default for
+`hostPath` is empty, so rendering fails until one source is chosen. A `hostPath`
+directory must be writable by UID/GID 65532 because the collector runs as that
+UID. A claim must be Bound before install; preflight checks it.
+
+The generated values set `objectSelector.matchLabels` to
+`gpu-reconcile/webhook-inject: "true"`. Label GPU Pods that should enter the
+active loop; the webhook fails closed for matching Pods.
+
+The chart does not install kube-scheduler. Use one of two modes:
+
+1. **Dedicated scheduler.** Apply the generated `scheduler/` manifests. The
+   Deployment `active-loop-scheduler` uses
+   `schedulerName: gpu-reconcile-scheduler`, `--leader-elect=false`, and the
+   extender URL
+   `http://<fullname>.<namespace>.svc.cluster.local:8080/extender`. Its RBAC
+   includes read-only `resource.k8s.io` access for Kubernetes 1.35. See
+   [`deploy/scheduler/active-loop/README.md`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/deploy/scheduler/active-loop/README.md).
+2. **Existing scheduler.** Pass `--skip-scheduler`, add the profile and
+   extender block to the existing `KubeSchedulerConfiguration`, and grant the
+   same RBAC. See the
+   [scheduler profile section](../integrations/kube-scheduler-extender.md#activeloop-profile-and-rbac).
+
+After Helm finishes, check the workloads and run a smoke Pod through the
+webhook:
+
+```bash
+kubectl -n gpu-reconcile-system get pods
+kubectl -n gpu-reconcile-system get svc \
+  gpu-reconcile-scheduler \
+  gpu-reconcile-scheduler-admission \
+  gpu-reconcile-scheduler-lease-gate-controller
+```
+
+Create a Pod labeled `gpu-reconcile/webhook-inject: "true"` that requests
+`nvidia.com/gpu: "1"` and uses an image the cluster can pull. Confirm the
+webhook adds `schedulerName: gpu-reconcile-scheduler` and the scheduling gate,
+the gate controller reserves a lease, and the scheduler binds the Pod. Without
+real GPU hardware or a matching collector snapshot, use the synthetic kind run
+`bash test/e2e/active-loop/run.sh`; it uses synthetic telemetry and is not
+claim-grade GPU evidence. The smoke sequence verifies wiring only, not
+throughput or HA.
 
 Every active-loop image must be digest-pinned, either with a component
 `image.digest` value or a `repository@sha256:<64-hex>` reference:

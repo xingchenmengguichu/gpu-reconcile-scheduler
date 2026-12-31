@@ -22,6 +22,12 @@ Write for an engineer who wants the mechanism, the number, and the failure mode.
 16. Use American English spelling in code-adjacent text: `behavior`, `serialize`, `canceled`.
 17. Use sentence case for headings.
 18. End a page with the next action or the reproduce command, not a restatement.
+19. Keep a normal paragraph to 120 words or fewer. Split longer paragraphs or move the content into a table. Historical pages and evidence pages are exempt.
+20. Write current status as present-day fact. Do not present a frozen snapshot, such as a 2026-12-17 version or build statement, as the current state. Label historical facts as history and link the archive.
+
+## Checks
+
+`python hack/verify-doc-style.py` checks the active documentation manifest in `hack/doc-style-files.txt` for paragraph length, stale current claims, and README `VERSION` consistency. Run `python hack/verify-doc-style.py --self-test` after changing the checker. Historical pages, evidence pages, and archive files are exempt.
 
 ## Before and after
 
@@ -86,4 +92,4 @@ After:
 
 ## Review
 
-A reviewer checks three things first: the claim is concrete, the number has a source, and the boundary is visible. Style comes after that.
+A reviewer checks three things first: the claim is concrete, the number has a source, and the boundary is visible. Style comes after that. Run `python hack/verify-doc-style.py` and `bash hack/verify-links.sh` with the other repository checks.

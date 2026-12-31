@@ -70,7 +70,7 @@ if grep -q -- '-margin-mib=' <<<"$cfg"; then
 fi
 
 extender_values="$(render \
-  --set extender.reconcileEnabled=false \
+  --set extender.reconcileEnabled=true \
   --set extender.marginMiB=256 \
   --set extender.maxAge=5s \
   --set extender.requireTelemetry=true \
@@ -79,7 +79,7 @@ extender_values="$(render \
   --set extender.weights.gap=0 \
   --set extender.weights.packing=0.25)"
 for expected in \
-  '-reconcile-enabled=false' \
+  '-reconcile-enabled=true' \
   '-margin-mib=256' \
   '-max-age=5s' \
   '-require-telemetry=true' \
@@ -95,8 +95,22 @@ grep -q -- '-margin-mib=256' <<<"$extender_override" || fail "extender.marginMiB
 if grep -q -- '-reconcile-enabled=' <<<"$extender_override"; then
   fail "unset extender.reconcileEnabled must not render a flag"
 fi
-extender_zero_age="$(render --set extender.maxAge=0)"
-grep -q -- '-max-age=0' <<<"$extender_zero_age" || fail "extender.maxAge=0 must render the disable flag"
+if render --set extender.maxAge= >/dev/null 2>&1; then
+  :
+else
+  fail "extender.maxAge empty must not be rejected"
+fi
+if render --set extender.reconcileEnabled=false >/dev/null 2>&1; then
+  fail "extender.reconcileEnabled=false must be rejected"
+fi
+if render --set extender.allowNoMaxAge=true >/dev/null 2>&1; then
+  fail "extender.allowNoMaxAge=true must be rejected"
+fi
+for age in 0 0s 0ms 0m0s 0h0m0s -1s -1; do
+  if render --set "extender.maxAge=$age" >/dev/null 2>&1; then
+    fail "extender.maxAge=$age must be rejected as non-positive"
+  fi
+done
 if render --set extender.marginMiB=-1 >/dev/null 2>&1; then
   fail "extender.marginMiB must reject negative values"
 fi
@@ -113,12 +127,10 @@ extender_freshness="$(render \
   --set extender.maxAge=5s \
   --set extender.declaredMaxAgeMillis=2000 \
   --set extender.requireFreshness=true \
-  --set extender.allowNoMaxAge=true \
   --set extender.requireSliceAccounting=true)"
 for expected in \
   '-declared-max-age-millis=2000' \
   '-require-freshness=true' \
-  '-allow-no-max-age=true' \
   '-require-slice-accounting=true'; do
   grep -q -- "$expected" <<<"$extender_freshness" || fail "extender freshness flag $expected missing"
 done
@@ -433,7 +445,6 @@ admission_freshness="$(render \
   --set admission.maxAge=5s \
   --set admission.declaredMaxAgeMillis=2000 \
   --set admission.requireFreshness=true \
-  --set admission.allowNoMaxAge=true \
   --set admission.requireFreshActivation=true \
   --set admission.requireActivationWindow=true \
   --set admission.requireTerminalEvidence=true \
@@ -441,7 +452,6 @@ admission_freshness="$(render \
 for expected in \
   '-declared-max-age-millis=2000' \
   '-require-freshness=true' \
-  '-allow-no-max-age=true' \
   '-require-fresh-activation=true' \
   '-require-activation-window=true' \
   '-require-terminal-evidence=true' \
@@ -454,6 +464,14 @@ fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.requireFreshness=true --set admission.maxAge=0 >/dev/null 2>&1; then
   fail "admission.requireFreshness must reject zero maxAge without allowNoMaxAge"
 fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.allowNoMaxAge=true >/dev/null 2>&1; then
+  fail "admission.allowNoMaxAge=true must be rejected"
+fi
+for age in 0 0s 0ms 0m0s 0h0m0s -1s -1; do
+  if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set "admission.maxAge=$age" >/dev/null 2>&1; then
+    fail "admission.maxAge=$age must be rejected as non-positive"
+  fi
+done
 grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Recreate"
 grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
 grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
@@ -664,7 +682,6 @@ etcd_strict="$(render "${etcd_req[@]}" \
   --set admission.formPolicy=strict \
   --set admission.declaredMaxAgeMillis=2000 \
   --set admission.requireFreshness=true \
-  --set admission.allowNoMaxAge=true \
   --set admission.requireFreshActivation=true \
   --set admission.requireActivationWindow=true \
   --set admission.requireTerminalEvidence=true \
@@ -673,7 +690,6 @@ for expected in \
   '-form-policy=strict' \
   '-declared-max-age-millis=2000' \
   '-require-freshness=true' \
-  '-allow-no-max-age=true' \
   '-require-fresh-activation=true' \
   '-require-activation-window=true' \
   '-require-terminal-evidence=true' \
@@ -1075,7 +1091,7 @@ fi
 # callers, persistent journal, webhook TLS/CA/namespace selector, strict
 # lease-aware flags, shared atomic telemetry volume, and fail-closed validation.
 active_digest="sha256:$(printf 'a%.0s' {1..64})"
-active_loop_req=(
+active_loop_base_req=(
   --set activeLoop.enabled=true
   --set activeLoop.node=node-a
   --set activeLoop.card=gpu-0
@@ -1089,6 +1105,10 @@ active_loop_req=(
   --set leaseGateController.image.digest="$active_digest"
   --set collector.image.repository=registry.example/collector
   --set collector.image.digest="$active_digest"
+)
+active_loop_req=(
+  "${active_loop_base_req[@]}"
+  --set activeLoop.telemetry.hostPath=/var/lib/gpu-reconcile/telemetry
 )
 active_loop="$(render "${active_loop_req[@]}")"
 active_loop_repeat="$(render "${active_loop_req[@]}")"
@@ -1161,7 +1181,7 @@ for expected in \
   '-addr=:8080' \
   '-journal=/var/lib/gpu-reconcile/journal/leases.json' \
   '-telemetry-snapshot=/var/lib/gpu-reconcile/telemetry/snapshot.json' \
-  '-margin-mib=0' \
+  '-margin-mib=512' \
   '-max-age=30s' \
   '-declared-max-age-millis=30000' \
   '-require-freshness=true' \
@@ -1254,6 +1274,13 @@ if grep -Fq 'hostPath:' <<<"$active_loop_custom"; then
   fail "activeLoop existing telemetry claim must not render hostPath"
 fi
 
+active_loop_claim="$(render "${active_loop_base_req[@]}" \
+  --set activeLoop.telemetry.existingClaim=ci-telemetry)"
+grep -Fq 'claimName: ci-telemetry' <<<"$active_loop_claim" || fail "activeLoop existingClaim-only telemetry fixture missing claim"
+if grep -Fq 'hostPath:' <<<"$active_loop_claim"; then
+  fail "activeLoop existingClaim-only telemetry fixture must not render hostPath"
+fi
+
 cat >"$tmp/active-loop-webhook.yaml" <<'EOF'
 activeLoop:
   leaseGateController:
@@ -1335,6 +1362,10 @@ expect_active_loop_failure() {
   fi
   grep -Fq -- "$needle" <<<"$output" || fail "activeLoop failure for $description did not mention $needle"
 }
+if default_telemetry_output="$(render "${active_loop_base_req[@]}" 2>&1 >/dev/null)"; then
+  fail "activeLoop must fail when telemetry hostPath defaults empty and existingClaim is unset"
+fi
+grep -Fq -- 'telemetry input requires exactly one of activeLoop.telemetry.hostPath or activeLoop.telemetry.existingClaim' <<<"$default_telemetry_output" || fail "activeLoop default telemetry failure must name hostPath and existingClaim"
 expect_active_loop_failure "missing credentials secret" "activeLoop.credentials.existingSecret" --set activeLoop.credentials.existingSecret=
 expect_active_loop_failure "legacy shared-token auth" "shared-token" --set auth.existingSecret=ci-token
 expect_active_loop_failure "missing persistent storage" "persistent storage" --set activeLoop.admission.persistence.size= --set activeLoop.admission.persistence.existingClaim=
@@ -1358,6 +1389,41 @@ expect_active_loop_failure "observer source mismatch on shared snapshot" "device
 expect_active_loop_failure "observer source mismatch on explicit shared snapshot" "deviceReleaseSnapshot" --set activeLoop.observer.deviceReleaseSource=allocator --set activeLoop.observer.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/snapshot.json
 expect_active_loop_failure "sub-second collector interval" "activeLoop.collector.interval" --set activeLoop.collector.interval=500ms
 expect_active_loop_failure "fractional-second collector interval" "activeLoop.collector.interval" --set activeLoop.collector.interval=1500ms
+expect_active_loop_failure "multi-segment zero collector interval" "activeLoop.collector.interval" --set activeLoop.collector.interval=0m0s
+expect_active_loop_failure "multi-segment zero telemetry maxAge" "activeLoop.telemetry.maxAge" --set activeLoop.telemetry.maxAge=0m0s
+expect_active_loop_failure "journal path in rotated audit segment" "rotated audit segment" --set activeLoop.admission.persistence.journalPath=/var/lib/gpu-reconcile/journal/events.jsonl.1
+expect_active_loop_failure "journal path in compressed rotated audit segment" "rotated audit segment" --set activeLoop.admission.persistence.journalPath=/var/lib/gpu-reconcile/journal/events.jsonl.2.gz
+cat >"$tmp/active-loop-fractional-margin.yaml" <<'EOF'
+activeLoop:
+  admission:
+    marginMiB: 512.5
+EOF
+expect_active_loop_failure "fractional admission margin" "activeLoop.admission.marginMiB must be an integer" -f "$tmp/active-loop-fractional-margin.yaml"
+cat >"$tmp/active-loop-fractional-extender-margin.yaml" <<'EOF'
+activeLoop:
+  extender:
+    marginMiB: 512.5
+EOF
+expect_active_loop_failure "fractional extender margin" "activeLoop.extender.marginMiB must be an integer" -f "$tmp/active-loop-fractional-extender-margin.yaml"
+expect_active_loop_failure "string enforceSchedulerName" "enforceSchedulerName must be a boolean" --set-string activeLoop.leaseGateController.webhook.enforceSchedulerName=false
+expect_active_loop_failure "string activeLoop enabled" "activeLoop.enabled must be a boolean" --set-string activeLoop.enabled=true
+expect_active_loop_failure "string webhook timeout" "timeoutSeconds must be an integer" --set-string activeLoop.leaseGateController.webhook.timeoutSeconds=10
+expect_active_loop_failure "string admission margin" "activeLoop.admission.marginMiB must be an integer" --set-string activeLoop.admission.marginMiB=512
+expect_active_loop_failure "string extender margin" "activeLoop.extender.marginMiB must be an integer" --set-string activeLoop.extender.marginMiB=512
+expect_active_loop_failure "string max live leases" "maxLiveLeasesPerCard must be an integer" --set-string activeLoop.admission.maxLiveLeasesPerCard=1
+expect_active_loop_failure "string slice count" "sliceCount must be an integer" --set-string activeLoop.collector.sliceCount=4
+expect_active_loop_failure "string telemetry declared max age" "declaredMaxAgeMillis must be an integer" --set-string activeLoop.telemetry.declaredMaxAgeMillis=30000
+expect_active_loop_failure "string audit max bytes" "auditMaxBytes must be an integer" --set-string activeLoop.admission.persistence.auditMaxBytes=100
+expect_active_loop_failure "string audit backups" "auditBackups must be an integer" --set-string activeLoop.admission.persistence.auditBackups=5
+expect_active_loop_failure "string observer baseline" "deviceReleaseBaselineUsedMiB must be an integer" --set-string activeLoop.observer.deviceReleaseBaselineUsedMiB=0
+expect_active_loop_failure "string webhook port" "webhook.port must be an integer" --set-string activeLoop.leaseGateController.webhook.port=9443
+expect_active_loop_failure "string gate metrics port" "leaseGateController.metricsPort must be an integer" --set-string leaseGateController.metricsPort=9094
+expect_active_loop_failure "string audit compress" "auditCompress must be a boolean" --set-string activeLoop.admission.persistence.auditCompress=false
+expect_active_loop_failure "string keep on uninstall" "keepOnUninstall must be a boolean" --set-string activeLoop.admission.persistence.keepOnUninstall=false
+expect_active_loop_failure "string admission slice accounting" "requireSliceAccounting must be a boolean" --set-string activeLoop.admission.requireSliceAccounting=false
+expect_active_loop_failure "string extender slice accounting" "requireSliceAccounting must be a boolean" --set-string activeLoop.extender.requireSliceAccounting=false
+expect_active_loop_failure "unitless unscheduled timeout" "unscheduledTimeout" --set activeLoop.leaseGateController.unscheduledTimeout=5
+expect_active_loop_failure "numeric string unscheduled timeout" "unscheduledTimeout" --set-string activeLoop.leaseGateController.unscheduledTimeout=5
 expect_active_loop_failure "non-list exempt namespaces" "exemptNamespaces" --set activeLoop.leaseGateController.webhook.exemptNamespaces=kube-system
 expect_active_loop_failure "invalid exempt namespace name" "exemptNamespaces" --set 'activeLoop.leaseGateController.webhook.exemptNamespaces[0]=Bad_NS'
 cat >"$tmp/invalid-exempt.yaml" <<'EOF'
@@ -1664,6 +1730,8 @@ admission = by_component(default_docs, "Deployment", "admission")
 extender = by_component(default_docs, "Deployment", "extender")
 gate = by_component(default_docs, "Deployment", "lease-gate-controller")
 observer = by_component(default_docs, "Deployment", "observer")
+assert flag_values(admission)["-margin-mib"] == "512", "admission margin default"
+assert flag_values(extender)["-margin-mib"] == "512", "extender margin default"
 assert_probes(admission, "admission", "/readyz", "/healthz", "http")
 assert_probes(extender, "extender", "/readyz", "/healthz", "http")
 assert_probes(observer, "observer", "/readyz", "/healthz", "metrics")

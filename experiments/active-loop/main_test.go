@@ -5,15 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
 const (
 	frozenCSVSHA256     = "b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803"
-	frozenSummarySHA256 = "b627ed6db265d5fbba9421f2740fac850993bede667a35cb88d78c9954001347"
+	frozenSummarySHA256 = "7838a45344a09cac20014d396a3d9a63de161aa4fb3e8f0dbcacd3f44cedac75"
 	expectedRowCount    = 500
 )
 
@@ -67,6 +71,23 @@ func TestActiveLoopDeterminismAndPins(t *testing.T) {
 	if !strings.Contains(string(summaryData), "evidence_class=synthetic_functional\n") ||
 		!strings.Contains(string(summaryData), "claim_grade=false\n") {
 		t.Fatal("summary does not state the synthetic_functional claim_grade=false boundary")
+	}
+	for _, line := range []string{
+		"timer_arm_require_freshness=true\n",
+		"timer_arm_require_fresh_activation=true\n",
+		"timer_arm_named_callers=true\n",
+		"timer_arm_require_terminal_evidence=false\n",
+		"timer_arm_active_identity_policy=false\n",
+		"evidence_arm_require_freshness=true\n",
+		"evidence_arm_require_fresh_activation=true\n",
+		"evidence_arm_named_callers=true\n",
+		"evidence_arm_require_terminal_evidence=true\n",
+		"evidence_arm_active_identity_policy=true\n",
+		"matched_control_non_evidence_configuration=true\n",
+	} {
+		if !strings.Contains(string(summaryData), line) {
+			t.Fatalf("summary does not record matched-control line %q", strings.TrimSpace(line))
+		}
 	}
 	if failedCheckCount(firstRows) != 0 {
 		t.Fatalf("failed check count = %d, want 0", failedCheckCount(firstRows))
@@ -248,6 +269,59 @@ func TestSummaryMarksFailedCheck(t *testing.T) {
 	summary = string(renderSummary(healthyRows, csvData, false))
 	if !strings.Contains(summary, "repeat_matches=false\n") || !strings.Contains(summary, "criteria=fail\n") {
 		t.Fatalf("summary did not report repeat mismatch:\n%s", summary)
+	}
+}
+
+func TestTimerBaselineMatchesActiveFreshnessControls(t *testing.T) {
+	clock := newFakeClock(logicalStartMillis)
+	source := newDeterministicCardSource()
+	timerEnvironment, err := newTimerOnlyAdmissionEnvironment(clock, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer timerEnvironment.close()
+	if timerEnvironment.store.ActivePolicy() {
+		t.Fatal("timer baseline unexpectedly enabled the active identity policy")
+	}
+	if timerEnvironment.store.RequireTerminalEvidence() {
+		t.Fatal("timer baseline unexpectedly requires terminal evidence")
+	}
+
+	activeEnvironment, err := newActiveAdmissionEnvironment(clock, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer activeEnvironment.close()
+	if !activeEnvironment.store.ActivePolicy() {
+		t.Fatal("evidence-gated arm did not enable the active identity policy")
+	}
+	if !activeEnvironment.store.RequireTerminalEvidence() {
+		t.Fatal("evidence-gated arm did not require terminal evidence")
+	}
+
+	prefix := "timer-baseline-freshness"
+	pending, err := reservePendingLease(timerEnvironment, "pod-timer-freshness", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bindPendingLease(timerEnvironment, pending.leaseID, "uid-timer-freshness", prefix); err != nil {
+		t.Fatal(err)
+	}
+	source.SetMeasuredOffset(-(telemetryMaxAgeMillis + 1))
+	response, err := sendAdmissionRequest(timerEnvironment.mux, http.MethodPost, "/activate", admission.LeaseIDRequest{
+		LeaseID:   pending.leaseID,
+		RequestID: prefix + "-activate-stale",
+	}, ownerCallerToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !responseHasErrorCode(response, http.StatusConflict, admission.ErrorCodeActivationRejected) {
+		t.Fatalf("timer baseline stale activation status = %d body %s, want 409 activation_rejected",
+			response.statusCode, string(response.body))
+	}
+	unchanged, found := timerEnvironment.store.Manager().Get(pending.leaseID)
+	if !found || unchanged.State != model.LeasePending || unchanged.ActivationMillis != 0 {
+		t.Fatalf("timer baseline pending lease changed after stale activation: found=%v lease=%+v", found, unchanged)
 	}
 }
 

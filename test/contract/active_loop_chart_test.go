@@ -47,6 +47,13 @@ func TestActiveLoopChartValuesDefineProfileAndDigestImages(t *testing.T) {
 			t.Errorf("chart values.yaml is missing component block %q", component)
 		}
 	}
+	activeLoopValues := yamlBlockAtHeading(t, values, "activeLoop:")
+	if strings.Count(activeLoopValues, "marginMiB: 512") != 2 {
+		t.Error("activeLoop values must default both margins to 512")
+	}
+	if !strings.Contains(activeLoopValues, `hostPath: ""`) {
+		t.Error("activeLoop values must default telemetry.hostPath to empty")
+	}
 }
 
 // TestActiveLoopChartImageReferenceSupportsDigestPins guards the shared image
@@ -76,6 +83,10 @@ func TestActiveLoopChartImageReferenceSupportsDigestPins(t *testing.T) {
 		`sleep {{ .intervalSeconds }}`,
 		`join "," $cleaned`,
 		`must be key=value`,
+		`requireBoolean`,
+		`requireInteger`,
+		`le $total 0.0`,
+		`float64 (int64 $value)`,
 	} {
 		if !strings.Contains(helpers, want) {
 			t.Errorf("chart _helpers.tpl is missing %q", want)
@@ -118,6 +129,9 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"validateWebhookNamespaceSelector",
 		"webhook.path must be /mutate",
 		"namespaceSelector",
+		"rotated audit segment",
+		"activeLoop.telemetry.hostPath",
+		"directory writable by UID/GID 65532",
 	} {
 		if !strings.Contains(admission, want) {
 			t.Errorf("active-loop-admission.yaml is missing %q", want)
@@ -262,6 +276,41 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 	}
 }
 
+// TestActiveLoopChartNotesWarnOnEmptyObjectSelector guards the post-install
+// guidance for empty objectSelector and legacy admin port-forwarding.
+func TestActiveLoopChartNotesWarnOnEmptyObjectSelector(t *testing.T) {
+	notes := readFixtureFile(t, "deploy/helm/gpu-reconcile-scheduler/templates/NOTES.txt")
+	for _, want := range []string{
+		`if not (.Values.activeLoop.leaseGateController.webhook.objectSelector | default dict)`,
+		"WARNING: activeLoop.leaseGateController.webhook.objectSelector is empty with",
+		"failurePolicy=Fail",
+		"activeLoop.leaseGateController.webhook.objectSelector to an explicit selector",
+		"port-forward service/{{ $fullname }} {{ .Values.admin.port | default 9091 }}:{{ .Values.admin.port | default 9091 }}",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("NOTES.txt is missing %q", want)
+		}
+	}
+}
+
+// TestLegacyChartRejectsActiveContractOptionCombinations guards the render-time
+// rejection of legacy extender and admission options the CLI refuses.
+func TestLegacyChartRejectsActiveContractOptionCombinations(t *testing.T) {
+	deployment := readFixtureFile(t, "deploy/helm/gpu-reconcile-scheduler/templates/deployment.yaml")
+	for _, want := range []string{
+		"extender.reconcileEnabled=false is not supported on the active path",
+		"extender.allowNoMaxAge=true is not accepted on the active path",
+		"admission.allowNoMaxAge=true is not accepted on the active path",
+		"gpu-reconcile-scheduler.requirePositiveDuration",
+		`"extender.maxAge"`,
+		`"admission.maxAge"`,
+	} {
+		if !strings.Contains(deployment, want) {
+			t.Errorf("deployment.yaml is missing %q", want)
+		}
+	}
+}
+
 // TestLegacyChartTemplatesSkipActiveLoopProfile guards that enabling activeLoop
 // replaces legacy single-component resources instead of rendering duplicates.
 func TestLegacyChartTemplatesSkipActiveLoopProfile(t *testing.T) {
@@ -320,6 +369,10 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"matchExpressions",
 		"exemptNamespaces",
 		"sleep 90",
+		"512",
+		"0m0s",
+		"does not install kube-scheduler",
+		"hostPath",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("chart README is missing %q", want)
@@ -369,6 +422,15 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"fractional-second collector interval",
 		"script template changes",
 		"checksum/collector-config",
+		"fractional admission margin",
+		"fractional extender margin",
+		"string enforceSchedulerName",
+		"string webhook timeout",
+		"string admission margin",
+		"rotated audit segment",
+		"existingClaim-only",
+		"activeLoop default telemetry failure",
+		"activeLoop.telemetry.maxAge",
 	} {
 		if !strings.Contains(chartScript, want) {
 			t.Errorf("hack/verify-chart.sh is missing %q", want)

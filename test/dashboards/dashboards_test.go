@@ -152,6 +152,40 @@ func checkExpression(expr string) string {
 	return ""
 }
 
+// TestOperationsDashboardUsesAdmissionLeaseMetrics guards the active-loop
+// truth boundary: the lease panel uses admission_leases, and reference
+// exporter metrics may only appear in panels that label them as reference or
+// simulator data.
+func TestOperationsDashboardUsesAdmissionLeaseMetrics(t *testing.T) {
+	path := filepath.Join("..", "..", "deploy", "dashboards", "operations.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "sum by (state) (admission_leases)") {
+		t.Fatal("operations.json does not query admission_leases by state")
+	}
+	if !strings.Contains(string(data), `"title": "Active leases by state"`) {
+		t.Fatal("operations.json has no Active leases by state panel")
+	}
+	var d dashboard
+	if err := json.Unmarshal(data, &d); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range d.Panels {
+		for _, target := range p.Targets {
+			if !strings.Contains(target.Expr, "lease_active_total") &&
+				!strings.Contains(target.Expr, "lease_reclaimed_total") {
+				continue
+			}
+			description := strings.ToLower(p.Description)
+			if !strings.Contains(description, "reference") && !strings.Contains(description, "simulator") {
+				t.Errorf("panel %q uses reference exporter metrics without a reference/simulator label: %s", p.Title, target.Expr)
+			}
+		}
+	}
+}
+
 func TestDashboards(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("..", "..", "deploy", "dashboards", "*.json"))
 	if err != nil {

@@ -1,0 +1,54 @@
+# Configuration for the optional dedicated kube-scheduler of the activeLoop
+# profile. The ConfigMap carries both the KubeSchedulerConfiguration and a
+# kubeconfig that reads the pod service account token; no token is embedded.
+# The default profile schedulerName is gpu-reconcile-scheduler. bootstrap.sh
+# replaces that profile line when --scheduler-name selects another name.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: active-loop-scheduler-config
+  namespace: @@NAMESPACE@@
+  labels:
+    app: active-loop-scheduler
+data:
+  config.yaml: |
+    apiVersion: kubescheduler.config.k8s.io/v1
+    kind: KubeSchedulerConfiguration
+    clientConnection:
+      kubeconfig: /etc/scheduler/kubeconfig
+    leaderElection:
+      leaderElect: false
+    profiles:
+      - schedulerName: gpu-reconcile-scheduler
+    extenders:
+      - urlPrefix: "http://@@EXTENDER_SERVICE@@.@@NAMESPACE@@.svc.cluster.local:8080/extender"
+        filterVerb: "filter"
+        prioritizeVerb: "prioritize"
+        preemptVerb: "preempt"
+        weight: 1
+        nodeCacheCapable: false
+        httpTimeout: 5s
+        ignorable: false
+        managedResources:
+          - name: nvidia.com/gpu
+            ignoredByScheduler: true
+          - name: nvidia.com/gpumem
+            ignoredByScheduler: true
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: cluster
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    users:
+      - name: scheduler
+        user:
+          tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    contexts:
+      - name: scheduler
+        context:
+          cluster: cluster
+          user: scheduler
+    current-context: scheduler

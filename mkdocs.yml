@@ -51,6 +51,7 @@ nav:
       - "Quickstart": docs/getting-started/quickstart.md
   - Architecture:
       - "Assessment: December 2026": docs/architecture/assessment-2026-12.md
+      - "Closed-loop trace": docs/architecture/closed-loop-trace.md
       - "Contribution and closure": docs/architecture/contribution-and-closure.md
       - "Design implementation and evidence": docs/architecture/design-implementation-and-evidence.md
       - "Design interrogation: December 2026": docs/architecture/design-interrogation-2026-12.md
@@ -61,8 +62,12 @@ nav:
       - "Experiment methodology": docs/architecture/experiment-methodology.md
       - "First principles": docs/architecture/first-principles.md
       - "Formal contract": docs/architecture/formal-contract.md
+      - "Frozen historical contract extensions": docs/architecture/formal-contract-frozen.md
+      - "Lease state machine": docs/architecture/lease-state-machine.md
       - "Mathematical model of the active core": docs/architecture/math-model.md
+      - "Frozen historical mathematical models": docs/architecture/math-model-frozen.md
       - "Active negative results ledger": docs/architecture/negative-results.md
+      - "Open validation boundaries": docs/architecture/open-boundaries.md
       - "Architecture overview": docs/architecture/overview.md
       - "Persistence and HA boundary": docs/architecture/persistence-ha.md
       - "PreFilter and card-source boundary": docs/architecture/prefilter-boundary.md
@@ -70,6 +75,7 @@ nav:
       - "Queue and quota boundary": docs/architecture/quota-boundary.md
       - "Repository layout": docs/architecture/repository-layout.md
       - "Requirements and design traceability": docs/architecture/requirements-traceability.md
+      - "Requirements traceability archive (historical)": docs/architecture/requirements-traceability-archive.md
       - "Thesis alignment: task book, proposal, and the active repository": docs/architecture/thesis-alignment-2026-12.md
       - "Thesis completeness and interrogation: December 2026": docs/architecture/thesis-completeness-and-interrogation-2026-12.md
   - Interfaces and research:

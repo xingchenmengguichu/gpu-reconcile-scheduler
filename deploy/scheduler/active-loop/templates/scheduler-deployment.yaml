@@ -1,0 +1,79 @@
+# Dedicated kube-scheduler for the activeLoop profile. It serves only the
+# gpu-reconcile-scheduler profile and never contests the control-plane
+# scheduler lease. bootstrap.sh renders this template with a digest-pinned
+# image supplied through --scheduler-image; do not apply the template directly.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: active-loop-scheduler
+  namespace: @@NAMESPACE@@
+  labels:
+    app: active-loop-scheduler
+spec:
+  replicas: 1
+  # One scheduler for the profile; no overlapping instance serves it.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: active-loop-scheduler
+  template:
+    metadata:
+      labels:
+        app: active-loop-scheduler
+    spec:
+      serviceAccountName: active-loop-scheduler
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: scheduler
+          image: @@SCHEDULER_IMAGE@@
+          imagePullPolicy: IfNotPresent
+          command:
+            - kube-scheduler
+          args:
+            - --config=/etc/scheduler/config.yaml
+            - --authentication-kubeconfig=/etc/scheduler/kubeconfig
+            - --authorization-kubeconfig=/etc/scheduler/kubeconfig
+            # The control-plane scheduler owns the kube-scheduler lease.
+            - --leader-elect=false
+            - --v=2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /etc/scheduler/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: kubeconfig
+              mountPath: /etc/scheduler/kubeconfig
+              subPath: kubeconfig
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: active-loop-scheduler-config
+        - name: kubeconfig
+          configMap:
+            name: active-loop-scheduler-config
