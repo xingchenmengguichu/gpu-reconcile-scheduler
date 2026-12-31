@@ -32,6 +32,7 @@ notes, and the rules for adding a package are in
 | `ledger` | Cumulative and weighted fairness accounting |
 | `capacityledger` | Deterministic append-only capacity/quota double-entry ledger and regional reconciliation model |
 | `roleplacement` | Deterministic paired prefill/decode placement with KV topology constraints and evidence-gated group lifecycle |
+| `regionalplan` | Deterministic regional plan delivery with local fencing, replay, compensation, and reconciliation convergence |
 | `audit` | Read-only capacity invariant checks |
 | `telemetry` | Snapshot parsing, bounded HTTP/DCGM fetch, declared-view projection, and publishing |
 | `trust` | Opt-in cross-channel telemetry consistency checks |

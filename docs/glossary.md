@@ -26,6 +26,7 @@ field and validation details live on the [lease state machine page](architecture
 | Prefill/decode role group | A paired placement and lifecycle unit with immutable prefill/decode roles, KV topology constraints, and group-level failure/release states. |
 | Pre-bind gate | The check that rejects a missing, stale, future, or short measured sample before a pod is bound, followed by declared provenance, optional declared freshness, and optional measured slice accounting. |
 | Region epoch | A monotonic regional fencing value for ledger transactions; a stale epoch fails closed and cannot mutate balances. |
+| Regional plan | An immutable allocation request delivered from the global controller to a region-local authority with region epoch and plan version fencing. |
 | Reclaim | The idle-timeout path for pending leases. It returns capacity once; active leases are never timer-reclaimed and end only through an evidence-gated terminal transition. |
 | Snapshot | An immutable copy of card state and telemetry at one instant. |
 | Stale telemetry | A measurement older than the configured maximum age, missing a sample timestamp, or later than the decision clock. The gate rejects it. |
