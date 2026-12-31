@@ -174,7 +174,7 @@ func TestStatusMissingFieldsAreCompatible(t *testing.T) {
 		case "/readyz":
 			w.WriteHeader(http.StatusOK)
 		case "/status":
-			io.WriteString(w, `{"leases":[{"id":"lease-empty","state":"pending"}]}`)
+			_, _ = io.WriteString(w, `{"leases":[{"id":"lease-empty","state":"pending"}]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -326,7 +326,7 @@ func TestStatusHTTPSWithCA(t *testing.T) {
 		case "/readyz":
 			w.WriteHeader(http.StatusOK)
 		case "/status":
-			io.WriteString(w, `{"epoch":1,"leases":[{"id":"lease-tls","state":"active","node":"node-a","card_id":"card-a"}]}`)
+			_, _ = io.WriteString(w, `{"epoch":1,"leases":[{"id":"lease-tls","state":"active","node":"node-a","card_id":"card-a"}]}`)
 		default:
 			http.NotFound(w, r)
 		}
