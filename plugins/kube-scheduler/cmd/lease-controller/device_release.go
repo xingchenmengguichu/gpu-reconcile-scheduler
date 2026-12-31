@@ -202,7 +202,10 @@ type deviceReleaseProbe interface {
 // BaselineUsedSlices values, including their zero defaults. The global values
 // apply only when BaselineFile is empty, preserving single-card compatibility.
 type telemetrySnapshotDeviceReleaseSource struct {
-	Path               string
+	Path string
+	// Dir loads one snapshot per node from every *.json file in the directory
+	// and merges their cards. Path and Dir are mutually exclusive.
+	Dir                string
 	DeclaredSource     string
 	MaxAgeMillis       int64
 	BaselineFile       string
@@ -227,8 +230,11 @@ func (s telemetrySnapshotDeviceReleaseSource) Validate() error {
 }
 
 func (s telemetrySnapshotDeviceReleaseSource) validateConfig() error {
-	if strings.TrimSpace(s.Path) == "" {
+	if strings.TrimSpace(s.Path) == "" && strings.TrimSpace(s.Dir) == "" {
 		return errors.New("device-release snapshot path is required")
+	}
+	if strings.TrimSpace(s.Path) != "" && strings.TrimSpace(s.Dir) != "" {
+		return errors.New("device-release snapshot path and directory are mutually exclusive")
 	}
 	if strings.TrimSpace(s.DeclaredSource) == "" {
 		return errors.New("device-release declared source is required")
@@ -265,7 +271,16 @@ func (s telemetrySnapshotDeviceReleaseSource) Load(nowMillis int64) (deviceRelea
 			return deviceReleaseSnapshot{}, err
 		}
 	}
-	cards, snapshot, err := telemetry.Load(s.Path, nowMillis, s.MaxAgeMillis)
+	var (
+		cards    []model.Card
+		snapshot telemetry.Snapshot
+		err      error
+	)
+	if strings.TrimSpace(s.Dir) != "" {
+		cards, snapshot, err = telemetry.LoadDir(s.Dir, nowMillis, s.MaxAgeMillis)
+	} else {
+		cards, snapshot, err = telemetry.Load(s.Path, nowMillis, s.MaxAgeMillis)
+	}
 	if err != nil {
 		return deviceReleaseSnapshot{}, fmt.Errorf("device-release snapshot: %w", err)
 	}

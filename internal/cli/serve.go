@@ -29,6 +29,7 @@ func runServe(args []string, stderr io.Writer) int {
 	allowRequestCards := fs.Bool("allow-request-cards", false, "retired: not accepted on the active serve path; request-supplied cards bypass trusted telemetry")
 	ownershipFile := fs.String("ownership-file", "", "strict JSON card ownership manifest; new admissions require owner=lease cards with matching node/card_id/UUID/PCI identity (incompatible with -allow-request-cards)")
 	deviceMapFile := fs.String("device-map", "", "optional strict DRA device mapping file supplying exact device/partition bindings for device_id requests")
+	nodeZonesFile := fs.String("node-zones-file", "", "optional strict node-to-zone JSON catalog {\"zones\":{\"node-a\":\"zone-a\"}} enabling zone-filtered selection")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; must be > 0 on the active path")
 	evidenceMaxAge := fs.Duration("evidence-max-age", 30*time.Second, "maximum age of device-release evidence at a terminal transition; must be > 0 on the active path")
@@ -76,6 +77,7 @@ func runServe(args []string, stderr io.Writer) int {
 	*authConfig = cleanCLIPath(*authConfig)
 	*ownershipFile = cleanCLIPath(*ownershipFile)
 	*deviceMapFile = cleanCLIPath(*deviceMapFile)
+	*nodeZonesFile = cleanCLIPath(*nodeZonesFile)
 	*tlsCert = cleanCLIPath(*tlsCert)
 	*tlsKey = cleanCLIPath(*tlsKey)
 	*clientCA = cleanCLIPath(*clientCA)
@@ -240,6 +242,15 @@ func runServe(args []string, stderr io.Writer) int {
 		}
 		ownership = loaded
 	}
+	var nodeZones map[string]string
+	if *nodeZonesFile != "" {
+		loaded, err := admission.LoadNodeZonesFile(*nodeZonesFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "serve: node zones: %v\n", err)
+			return 1
+		}
+		nodeZones = loaded
+	}
 	var devices admission.DeviceSource
 	if *deviceMapFile != "" {
 		mappings, err := dra.LoadCardMappings(*deviceMapFile)
@@ -302,6 +313,7 @@ func runServe(args []string, stderr io.Writer) int {
 		Checker:                 feasibility.Checker{FormPolicy: formPolicyValue},
 		Cards:                   cards,
 		Devices:                 devices,
+		NodeZones:               nodeZones,
 		AllowRequestCards:       *allowRequestCards,
 		RequireFreshness:        *requireFreshness,
 		AllowNoMaxAge:           *allowNoMaxAge,

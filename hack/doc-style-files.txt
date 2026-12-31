@@ -42,3 +42,4 @@ deploy/dashboards/README.md
 deploy/helm/gpu-reconcile-scheduler/README.md
 deploy/scheduler/active-loop/README.md
 test/e2e/active-loop/README.md
+docs/architecture/multinode-flow.md

@@ -325,8 +325,11 @@ active loop; the webhook fails closed for matching Pods.
 The default `activeLoop` profile remains single-card and is unchanged. The
 multi-card DRA path is default off (`activeLoop.multiCard.enabled=false`).
 Enable it for one node with multiple cards, one card per Pod, and one live
-lease per card; N cards per Pod, multiple nodes, high availability, and
-real NVIDIA DRA or claim-grade validation are not supported.
+lease per card. An optional multi-node extension
+(`activeLoop.multiNode.enabled=true`, also default off) keeps one admission
+authority inside one cluster and requires a shared telemetry volume visible on
+every node. N cards per Pod, multiple clusters, high availability, and real
+NVIDIA DRA, real multi-node GPU, or claim-grade validation are not supported.
 
 Generate multi-card inputs by replacing `--card` with `--multi-card`:
 
@@ -354,7 +357,14 @@ bash deploy/active-loop/bootstrap.sh generate \
 
 The generated values set `activeLoop.node`, leave `activeLoop.card` empty,
 write `activeLoop.multiCard.{enabled,deviceClass,driverName,claimPrefix}`, and
-render per-card `activeLoop.observer.deviceReleaseBaselines`. Use
+render per-card `activeLoop.observer.deviceReleaseBaselines`. Set
+`activeLoop.multiCard.deviceMapExistingConfigMap` to an existing ConfigMap
+with the strict device mapping; admission mounts it and receives `-device-map`.
+
+For multi-node mode leave `activeLoop.node` empty, set
+`activeLoop.multiNode.enabled=true`, provide `activeLoop.multiNode.nodeZones`
+when Pods use zone node selectors, and use a telemetry volume visible on every
+node. Use
 `--baseline-file FILE` for a JSON map that carries `uuid` and `pci_address` per
 card; with no baseline flags the map is empty and the observer keeps the
 global baseline flags. The lease-gate controller receives `-multi-card`,

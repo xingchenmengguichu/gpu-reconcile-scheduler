@@ -18,6 +18,7 @@
 | active 门与终态租约 | active `extender` 拒绝禁用门和非正 max age。active `serve` 要求新鲜遥测与命名调用方，并且只有 Pod 消失加设备释放证据齐备后才让活跃租约进入终态。 | [形式化契约](docs/architecture/formal-contract.md) C1-C3；required CI 测试 |
 | active 单节点闭环 | 可选 ADR 0027 与 ADR 0028 模式：只读 `/status` 与 `/live-leases`、带 `-require-lease` 的 live-lease 叠加、带 webhook 的 lease-gate controller，以及独立的 `evidence_observer` 角色。 | 确定性合成实验与 kind 功能冒烟；只验证接线，不是 claim-grade OOM 证据 |
 | 多卡 DRA 实验 | 默认关闭的 ADR 0031 路径：单节点多卡、每 Pod 一卡、每卡一条活跃租约、exact DRA claim 与任意 Pod webhook/gate 登记。仅确定性模型、合成 kind spike 与本地多卡 API/UI 演示。 | [多卡流程](docs/architecture/multicard-flow.md)、[ADR 0031](docs/adr/0031-multicard-dra-claim-and-lease.md)、[模型实验](experiments/active-multicard/README.md)、[DRA spike](evidence/multicard-dra-spike.md)；不是真实多卡、NVIDIA DRA 或 claim-grade |
+| 多节点与多可用区实验 | 默认关闭的 ADR 0032 扩展，限定在单集群内：共享的逐节点遥测目录、可选可用区筛选、无固定节点的 gate 对账，以及目录驱动的 observer 证据。 | [多节点流程](docs/architecture/multinode-flow.md)、[ADR 0032](docs/adr/0032-multinode-multizone-active-loop.md)、两节点合成 kind 运行 `test/e2e/multinode/run.sh`；不是真实多节点 GPU、NVIDIA DRA、HA、多集群或 claim-grade |
 | 只读 admission 面板 | 默认关闭的 `panel` 子命令与可选 chart 组件，服务端持有 `read_only` token；页面与只读 GET API 展示 overview、leases、cards、components 与 audit events。仅本地 loopback 演示；无数据面写操作，未做集群 owner 验证。 | [只读面板](docs/operations/panel.md)；legacy `extender` 控制台保持冻结且独立 |
 | 打包 active 闭环与发布 | Helm `activeLoop` 是受支持安装方式。`v0.0.8` 已于 2026-12-30 发布，五个 GHCR 镜像包含四个 active-loop 镜像与冻结兼容镜像 `dra-driver`。`VERSION` 为 `0.0.8`。 | [安装](docs/getting-started/install.md#active-loop-profile-activeloop)、[v0.0.8 发布记录](docs/operations/releases/v0.0.8.md)、[ADR 0029](docs/adr/0029-deployable-active-loop.md)、[ADR 0030](docs/adr/0030-release-assurance-and-active-loop-hardening.md) |
 | claim-grade 单节点证据 | 尚未展示。Windows/WDDM 上的首次 collect 运行，以及 Windows/WDDM 与 WSL2 上的页写入探针都是平台性负结果。原生 Linux 阶段由 owner 门控且未运行。 | [单节点结果](experiments/single-node/RESULTS.md)、[证据矩阵](docs/scope.md#evidence-boundary) |
@@ -65,7 +66,9 @@ active `extender` 拒绝 `-reconcile-enabled=false` 和 `-max-age <= 0`。active
 
 确定性合成功能实验见 [experiments/active-loop](experiments/active-loop/README.md)，kind 功能冒烟见 `test/e2e/active-loop/README.md`；二者都不是 OOM 或 claim-grade 证据。原生 Linux 闭环部署阶段预注册在 [experiments/single-node/README.md](experiments/single-node/README.md)，但由 owner 门控且尚未运行。
 
-[ADR 0031](docs/adr/0031-multicard-dra-claim-and-lease.md) 与[多卡流程](docs/architecture/multicard-flow.md)定义默认关闭的多卡 DRA 实验：单节点多卡、每 Pod 一卡、每卡一条活跃租约、exact claim 绑定与任意 Pod webhook/gate 登记。DRA（`resource.k8s.io/v1`）是卡级强制执行的前提。确定性[模型实验](experiments/active-multicard/README.md)、[合成 kind spike](evidence/multicard-dra-spike.md)与本地 loopback [只读面板](docs/operations/panel.md)演示不验证真实多卡硬件、NVIDIA DRA、集群部署或 claim-grade 行为。
+[ADR 0031](docs/adr/0031-multicard-dra-claim-and-lease.md) 与[多卡流程](docs/architecture/multicard-flow.md)定义默认关闭的多卡 DRA 实验：单节点多卡、每 Pod 一卡、每卡一条活跃租约、exact claim 绑定与任意 Pod webhook/gate 登记。
+
+[ADR 0032](docs/adr/0032-multinode-multizone-active-loop.md) 与[多节点流程](docs/architecture/multinode-flow.md)将其默认关闭地扩展到单集群多节点与多可用区。DRA（`resource.k8s.io/v1`）是卡级强制执行的前提。确定性[模型实验](experiments/active-multicard/README.md)、[合成 kind spike](evidence/multicard-dra-spike.md)、两节点合成运行与本地 loopback [只读面板](docs/operations/panel.md)演示不验证真实多卡或多节点硬件、NVIDIA DRA、集群部署或 claim-grade 行为。
 
 单写者 `serve` 准入服务持久化 journal 租约。它在任何租约状态或 journal revision 变化前拒绝无效 scheduled window，将解析到终态租约的幂等 create 重放明确报告，并在 lease status 视图中保留 `pod_bound_millis`，使 bound-pending 超时使用绑定时间。默认 extender 不创建租约，也不消费账本。参考仿真器和 exporter 仍承载冻结历史的租约、回收与账本演示。
 

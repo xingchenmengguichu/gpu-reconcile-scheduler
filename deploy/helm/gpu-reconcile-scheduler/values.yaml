@@ -637,6 +637,23 @@ activeLoop:
     driverName: dra.gpu-reconcile.io
     attributeDomain: gpu-reconcile.io
     claimPrefix: gpu-reconcile
+    # Existing ConfigMap containing the strict DRA device mapping JSON used by
+    # admission's exact-device selection (-device-map). Required when
+    # activeLoop.multiCard.enabled=true. The key is mounted at deviceMapMountPath.
+    deviceMapExistingConfigMap: ""
+    deviceMapKey: device-map.json
+    deviceMapMountPath: /etc/gpu-reconcile/device-map
+  # Experimental multi-node and multi-zone mode for the multi-card path.
+  # Default off; requires activeLoop.multiCard.enabled=true and activeLoop.node
+  # empty. The shared telemetry volume must be visible on every node (for
+  # example an RWX claim or a host directory mounted on all nodes). In this mode
+  # each collector writes <mountPath>/<node-name>.json and admission, extender,
+  # and observer read the directory. A mutating Pod carrying nodeSelector
+  # topology.kubernetes.io/zone restricts selection to nodes mapped in
+  # multiNode.nodeZones; no zone selector keeps all nodes eligible.
+  multiNode:
+    enabled: false
+    nodeZones: {}
   # Watched/enrolled namespace; empty uses the release namespace. The default
   # webhook namespaceSelector selects this namespace, plus any exemptNamespaces
   # as matchExpressions when exemptions are configured. The observer/lease-gate
@@ -764,9 +781,11 @@ activeLoop:
       enforceSchedulerName: true
       exemptNamespaces: []
   observer:
-    # Empty uses the shared telemetry snapshot path. A snapshot matching the
-    # collector snapshot requires deviceReleaseSource to equal
-    # activeLoop.telemetry.declaredSource; set a distinct path for another source.
+    # Empty uses the shared telemetry snapshot path (or the shared telemetry
+    # directory in multi-node mode). A snapshot matching the collector snapshot
+    # requires deviceReleaseSource to equal activeLoop.telemetry.declaredSource;
+    # set a distinct path for another source. In multi-node mode set this empty
+    # and use the shared directory.
     deviceReleaseSnapshot: ""
     # Explicit device-release source: static-capacity or allocator. Empty uses
     # activeLoop.telemetry.declaredSource. Rendering fails when both are empty

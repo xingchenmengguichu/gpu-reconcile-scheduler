@@ -92,6 +92,10 @@ spec:
       image: lease-gate-controller:e2e
     - name: admission
       image: fake-admission:e2e
+    - name: serve
+      image: admission:e2e
+    - name: observer
+      image: lease-controller:e2e
 YAML
   if ! bash "${BASH_SOURCE[0]}" --root "$good" >/dev/null; then
     echo "verify-image-pins: self-test failed: valid fixture was rejected" >&2
@@ -186,6 +190,8 @@ LOCAL_PATTERNS = [
     re.compile(r"^dra-driver:[A-Za-z0-9._-]+$"),
     re.compile(r"^dra-workload:[A-Za-z0-9._-]+$"),
     re.compile(r"^lease-gate-controller:[A-Za-z0-9._-]+$"),
+    re.compile(r"^lease-controller:[A-Za-z0-9._-]+$"),
+    re.compile(r"^admission:[A-Za-z0-9._-]+$"),
     re.compile(r"^fake-admission:[A-Za-z0-9._-]+$"),
     re.compile(r"^gpu-reconcile-observability-smoke-[A-Za-z0-9._:-]+$"),
     re.compile(r"^(?:ghcr\.io/)?xingchenmengguichu/gpu-reconcile-scheduler:[A-Za-z0-9._-]+$"),

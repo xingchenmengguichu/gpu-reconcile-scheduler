@@ -243,17 +243,21 @@ func (c *Controller) ReconcileOnce(ctx context.Context) (err error) {
 		}
 		return errors.Join(errorsOut...)
 	}
-	node, err := c.resolveNode(ctx)
-	if err != nil {
-		for _, candidate := range candidates {
-			uid := string(candidate.pod.UID)
-			if !c.retryAllowed(uid, now) {
-				continue
+	node := ""
+	if c.multiCard == nil || strings.TrimSpace(c.node) != "" {
+		var resolveErr error
+		node, resolveErr = c.resolveNode(ctx)
+		if resolveErr != nil {
+			for _, candidate := range candidates {
+				uid := string(candidate.pod.UID)
+				if !c.retryAllowed(uid, now) {
+					continue
+				}
+				c.recordFailure(uid, now)
 			}
-			c.recordFailure(uid, now)
+			errorsOut = append(errorsOut, resolveErr)
+			return errors.Join(errorsOut...)
 		}
-		errorsOut = append(errorsOut, err)
-		return errors.Join(errorsOut...)
 	}
 	for _, candidate := range candidates {
 		uid := string(candidate.pod.UID)
@@ -1032,9 +1036,13 @@ func (c *Controller) reconcileUnscheduledTimeouts(ctx context.Context, pods []*c
 	if len(candidates) == 0 {
 		return nil
 	}
-	node, err := c.resolveNode(ctx)
-	if err != nil {
-		return []error{err}
+	fixedNode := ""
+	if c.multiCard == nil || strings.TrimSpace(c.node) != "" {
+		resolved, resolveErr := c.resolveNode(ctx)
+		if resolveErr != nil {
+			return []error{resolveErr}
+		}
+		fixedNode = resolved
 	}
 	leases, err := c.admission.StatusLeases(ctx)
 	if err != nil {
@@ -1058,7 +1066,7 @@ func (c *Controller) reconcileUnscheduledTimeouts(ctx context.Context, pods []*c
 		expectedCard := card
 		if c.multiCard != nil {
 			if annotatedLeaseID != "" {
-				if annotatedCard == "" || annotatedNode != node {
+				if annotatedCard == "" || annotatedNode == "" || (fixedNode != "" && annotatedNode != fixedNode) {
 					errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: stale lease annotations", pod.Namespace, pod.Name))
 					continue
 				}
@@ -1066,7 +1074,7 @@ func (c *Controller) reconcileUnscheduledTimeouts(ctx context.Context, pods []*c
 			} else {
 				expectedCard = ""
 			}
-		} else if annotatedLeaseID != "" && (annotatedCard != card || annotatedNode != node) {
+		} else if annotatedLeaseID != "" && (annotatedCard != card || annotatedNode != fixedNode) {
 			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: stale lease annotations", pod.Namespace, pod.Name))
 			continue
 		}
@@ -1100,7 +1108,19 @@ func (c *Controller) reconcileUnscheduledTimeouts(ctx context.Context, pods []*c
 		if found == nil || (found.State != model.LeaseActive && found.State != model.LeasePending) {
 			continue
 		}
-		expectation := expectLeaseForPod(pod, request, node, expectedCard)
+		effectiveNode := fixedNode
+		if c.multiCard != nil {
+			if strings.TrimSpace(found.Placement.Node) == "" {
+				errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: lease %q has no node", pod.Namespace, pod.Name, found.ID))
+				continue
+			}
+			if effectiveNode != "" && found.Placement.Node != effectiveNode {
+				errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: lease %q node %q does not match %q", pod.Namespace, pod.Name, found.ID, found.Placement.Node, effectiveNode))
+				continue
+			}
+			effectiveNode = found.Placement.Node
+		}
+		expectation := expectLeaseForPod(pod, request, effectiveNode, expectedCard)
 		expectation.LeaseID = found.ID
 		expectation.RequirePodUID = true
 		expectation.AllowedStates = []model.LeaseState{model.LeaseActive, model.LeasePending}

@@ -68,6 +68,7 @@ nav:
       - "Mathematical model of the active core": docs/architecture/math-model.md
       - "Frozen historical mathematical models": docs/architecture/math-model-frozen.md
       - "Multi-card DRA claim and lease flow": docs/architecture/multicard-flow.md
+      - "Multi-node and multi-zone active loop flow": docs/architecture/multinode-flow.md
       - "Active negative results ledger": docs/architecture/negative-results.md
       - "Open validation boundaries": docs/architecture/open-boundaries.md
       - "Architecture overview": docs/architecture/overview.md
@@ -164,6 +165,7 @@ nav:
           - "0029: Deployable active single-node closed loop": docs/adr/0029-deployable-active-loop.md
           - "0030: Release assurance and active-loop hardening": docs/adr/0030-release-assurance-and-active-loop-hardening.md
           - "0031: Multi-card DRA exact claim binding and per-card leases": docs/adr/0031-multicard-dra-claim-and-lease.md
+          - "0032: Multi-node and multi-zone active loop within one cluster": docs/adr/0032-multinode-multizone-active-loop.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

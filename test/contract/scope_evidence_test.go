@@ -251,7 +251,9 @@ func TestScopeFrozenTableKeepsAdr0029Boundaries(t *testing.T) {
 		"hack/verify-chart.sh",
 		"Kustomize closed-loop deployment",
 		"Supply-chain certification",
-		"Multi-node and high availability",
+		"High availability and multi-cluster",
+		"ADR 0032",
+		"single-cluster multi-node",
 		"DRA and MIG",
 	} {
 		if !strings.Contains(scope, want) {
