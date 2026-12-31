@@ -122,6 +122,7 @@ type leaseDetailResponse struct {
 type cardView struct {
 	ID                      string `json:"id"`
 	Node                    string `json:"node"`
+	Zone                    string `json:"zone,omitempty"`
 	UUID                    string `json:"uuid"`
 	PCIAddress              string `json:"pci_address"`
 	Form                    string `json:"form"`
@@ -146,10 +147,47 @@ type cardsWire struct {
 
 type cardsSummary struct {
 	Total       int   `json:"total"`
+	Nodes       int   `json:"nodes"`
+	Zones       int   `json:"zones"`
 	Stale       int   `json:"stale"`
 	GapPositive int   `json:"gap_positive"`
 	GapTotalMiB int64 `json:"gap_total_mib"`
 	LiveLeases  int   `json:"live_leases"`
+}
+
+type topologyNode struct {
+	Node            string `json:"node"`
+	Zone            string `json:"zone,omitempty"`
+	Cards           int    `json:"cards"`
+	Stale           int    `json:"stale"`
+	GapPositive     int    `json:"gap_positive"`
+	GapTotalMiB     int64  `json:"gap_total_mib"`
+	DeclaredFreeMiB int64  `json:"declared_free_mib"`
+	MeasuredFreeMiB int64  `json:"measured_free_mib"`
+	LiveLeases      int    `json:"live_leases"`
+}
+
+type topologyZone struct {
+	Zone            string `json:"zone,omitempty"`
+	Nodes           int    `json:"nodes"`
+	Cards           int    `json:"cards"`
+	Stale           int    `json:"stale"`
+	GapPositive     int    `json:"gap_positive"`
+	GapTotalMiB     int64  `json:"gap_total_mib"`
+	DeclaredFreeMiB int64  `json:"declared_free_mib"`
+	MeasuredFreeMiB int64  `json:"measured_free_mib"`
+	LiveLeases      int    `json:"live_leases"`
+}
+
+type topologyResponse struct {
+	Available         bool           `json:"available"`
+	State             string         `json:"state,omitempty"`
+	Message           string         `json:"message,omitempty"`
+	GeneratedAtMillis int64          `json:"generated_at_millis"`
+	Nodes             []topologyNode `json:"nodes"`
+	Zones             []topologyZone `json:"zones"`
+	NodeCount         int            `json:"node_count"`
+	ZoneCount         int            `json:"zone_count"`
 }
 
 type cardsResponse struct {
@@ -247,6 +285,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleLeaseDetail(w, r)
 	case path == "/api/cards":
 		s.handleCards(w, r)
+	case path == "/api/topology":
+		s.handleTopology(w, r)
 	case path == "/api/events":
 		s.handleEvents(w, r)
 	case path == "/api/components":
@@ -612,7 +652,15 @@ func deriveCardView(raw cardView, nowMillis int64) cardView {
 
 func summarizeCards(cards []cardView) cardsSummary {
 	summary := cardsSummary{Total: len(cards)}
+	nodes := make(map[string]struct{})
+	zones := make(map[string]struct{})
 	for _, card := range cards {
+		if card.Node != "" {
+			nodes[card.Node] = struct{}{}
+		}
+		if card.Zone != "" {
+			zones[card.Zone] = struct{}{}
+		}
 		if card.Stale {
 			summary.Stale++
 		}
@@ -622,6 +670,8 @@ func summarizeCards(cards []cardView) cardsSummary {
 		summary.GapTotalMiB += card.GapMiB
 		summary.LiveLeases += card.LiveLeases
 	}
+	summary.Nodes = len(nodes)
+	summary.Zones = len(zones)
 	return summary
 }
 
@@ -761,6 +811,106 @@ func (s *Server) handleCards(w http.ResponseWriter, r *http.Request) {
 		GeneratedAtMillis: nowMillis,
 		Cards:             cards,
 		Summary:           &summary,
+	})
+}
+
+func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
+	if _, err := parseQuery(r); err != nil {
+		writeJSONError(w, r, http.StatusBadRequest, "invalid_query", err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	defer cancel()
+	nowMillis := s.nowMillis()
+	response, err := s.getAdmission(ctx, "/cards", nil)
+	if err != nil {
+		writeUpstreamFailure(w, r, s.upstreamFailureFor("/cards", response, err))
+		return
+	}
+	if state, message, ok := s.optionalUnavailable("/cards", response); ok {
+		writeJSON(w, r, http.StatusOK, topologyResponse{
+			Available: false, State: state, Message: message, GeneratedAtMillis: nowMillis,
+		})
+		return
+	}
+	if response.statusCode < 200 || response.statusCode >= 300 {
+		writeUpstreamFailure(w, r, s.upstreamFailureFor("/cards", response, nil))
+		return
+	}
+	var wire cardsWire
+	if err := json.Unmarshal(response.body, &wire); err != nil || wire.Cards == nil {
+		writeJSONError(w, r, http.StatusBadGateway, "upstream_invalid_response", "admission GET /cards returned an invalid JSON card list")
+		return
+	}
+	nodes := make(map[string]*topologyNode)
+	zones := make(map[string]*topologyZone)
+	for _, raw := range *wire.Cards {
+		card := deriveCardView(raw, nowMillis)
+		node := nodes[card.Node]
+		if node == nil {
+			node = &topologyNode{Node: card.Node, Zone: card.Zone}
+			nodes[card.Node] = node
+		} else if node.Zone == "" && card.Zone != "" {
+			node.Zone = card.Zone
+		}
+		node.Cards++
+		if card.Stale {
+			node.Stale++
+		}
+		if card.GapMiB > 0 {
+			node.GapPositive++
+		}
+		node.GapTotalMiB += card.GapMiB
+		node.DeclaredFreeMiB += card.DeclaredFreeMiB
+		node.MeasuredFreeMiB += card.MeasuredFreeMiB
+		node.LiveLeases += card.LiveLeases
+
+		zone := zones[card.Zone]
+		if zone == nil {
+			zone = &topologyZone{Zone: card.Zone}
+			zones[card.Zone] = zone
+		}
+		zone.Cards++
+		if card.Stale {
+			zone.Stale++
+		}
+		if card.GapMiB > 0 {
+			zone.GapPositive++
+		}
+		zone.GapTotalMiB += card.GapMiB
+		zone.DeclaredFreeMiB += card.DeclaredFreeMiB
+		zone.MeasuredFreeMiB += card.MeasuredFreeMiB
+		zone.LiveLeases += card.LiveLeases
+	}
+	nodeNames := make([]string, 0, len(nodes))
+	for name := range nodes {
+		nodeNames = append(nodeNames, name)
+	}
+	sort.Strings(nodeNames)
+	nodeList := make([]topologyNode, 0, len(nodeNames))
+	for _, name := range nodeNames {
+		nodeList = append(nodeList, *nodes[name])
+	}
+	zoneNames := make([]string, 0, len(zones))
+	for zone := range zones {
+		zoneNames = append(zoneNames, zone)
+	}
+	sort.Strings(zoneNames)
+	zoneList := make([]topologyZone, 0, len(zoneNames))
+	for _, zoneName := range zoneNames {
+		zone := *zones[zoneName]
+		zone.Nodes = 0
+		for _, node := range nodeList {
+			if node.Zone == zoneName {
+				zone.Nodes++
+			}
+		}
+		zoneList = append(zoneList, zone)
+	}
+	writeJSON(w, r, http.StatusOK, topologyResponse{
+		Available: true, GeneratedAtMillis: nowMillis,
+		Nodes: nodeList, Zones: zoneList,
+		NodeCount: len(nodeList), ZoneCount: len(zoneList),
 	})
 }
 

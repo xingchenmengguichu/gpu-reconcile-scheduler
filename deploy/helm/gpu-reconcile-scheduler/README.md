@@ -147,7 +147,10 @@ Defaults are `activeLoop.panel.port=8080`, `activeLoop.panel.timeout=5s`, and
 component readiness probes for admission, extender, lease-gate controller, and
 observer. Override `activeLoop.panel.components` with a map of component name
 to `http://` or `https://` URL to change the probes. The panel only issues GET
-requests and sends its bearer token to the admission URL.
+requests and sends its bearer token to the admission URL. Pages cover overview,
+leases with transition history, cards, nodes/zones topology, component
+readiness, and audit events; the topology page groups cards by node and the
+optional zone returned by admission from `activeLoop.multiNode.nodeZones`.
 
 Port-forward the panel after install:
 

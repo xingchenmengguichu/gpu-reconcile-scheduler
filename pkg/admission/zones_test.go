@@ -1,7 +1,9 @@
 package admission
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +56,28 @@ func TestReserveSelectionZoneRequiresCatalog(t *testing.T) {
 	rec := doJSON(t, handler.Mux(), http.MethodPost, "/reserve-selection", request, "")
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "zone filtering is not configured") {
 		t.Fatalf("unconfigured zone status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCardsViewIncludesConfiguredZone(t *testing.T) {
+	cardA := selectionCard("card-a", 8192)
+	cardB := selectionCard("card-b", 8192)
+	cardB.Node = "node-b"
+	handler, _, _ := newSelectionHandler(t, []model.Card{cardA, cardB}, nil, func(cfg *Config) {
+		cfg.NodeZones = map[string]string{"node-a": "zone-a", "node-b": "zone-b"}
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/cards", nil)
+	handler.Mux().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /cards status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var response CardsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Cards) != 2 || response.Cards[0].Zone != "zone-a" || response.Cards[1].Zone != "zone-b" {
+		t.Fatalf("cards view = %+v", response.Cards)
 	}
 }
 

@@ -18,7 +18,8 @@ lease and identity authority.
 |---|---|---|---|
 | Overview | `/`, `/overview` | Admission readiness, lease counts, stale telemetry, and declared-versus-measured gap summary. | count, MiB |
 | Leases | `/leases` | State, card, and node filters; lease details and `transition_history` ordered by sequence with time and `request_id`. | MiB, UTC |
-| Cards | `/cards` | Card capacity, declared and measured free memory, gap, freshness age, stale flag, and live lease count. | MiB, seconds |
+| Cards | `/cards` | Card capacity, node, optional zone, declared and measured free memory, gap, freshness age, stale flag, and live lease count. | MiB, seconds |
+| Topology | `/topology` | Cards, stale telemetry, positive gap, declared and measured free memory, and live leases grouped by node and optional availability zone. | count, MiB |
 | Components | `/components` | Readiness, HTTP status, latency, and bounded error summary for each configured component. | milliseconds |
 | Events / Audit | `/events` | Read-only audit-event tail, newest first, with page-size and offset controls and explicit empty or unavailable states. | count, UTC |
 
@@ -37,7 +38,8 @@ mutation route and no arbitrary upstream proxy route.
 | `GET /api/overview` | Calls `GET /readyz`, `GET /status`, and optional `GET /cards`. Reports admission readiness, lease counts, card summary, and `degraded` with `degraded_reasons`. |
 | `GET /api/leases?state=&card=&node=` | Reads `GET /status` and filters by exact state, card ID, or node. Unknown parameters return `400`. |
 | `GET /api/leases/{id}` | Returns one lease and its `transition_history` from `GET /status`; an unknown lease returns `404`. |
-| `GET /api/cards` | Reads `GET /cards` and adds `gap_mib` and `freshness_age_millis`. |
+| `GET /api/cards` | Reads `GET /cards` and adds `gap_mib`, `freshness_age_millis`, node/zone counts, and the optional `zone` field returned by admission. |
+| `GET /api/topology` | Reads `GET /cards` and groups capacity, stale counts, positive gaps, free memory, and live leases by node and optional zone. |
 | `GET /api/events?limit=&offset=` | Reads the `GET /events?limit=N` tail and returns newest-first pages. `limit` defaults to `50` and is at most `200`; `offset` plus `limit` is at most `500`. |
 | `GET /api/components` | Probes each configured `<component-url>/readyz` in parallel and returns status, latency, and a bounded error summary in configured order. |
 | `GET /healthz` | Reports panel process liveness only; upstream state appears on the pages. |
@@ -84,9 +86,11 @@ waits until Ctrl-C. It never prints a token value; temporary processes and
 files are removed by its exit trap. Set `ADMISSION_PORT` or `PANEL_PORT` to
 choose loopback ports, or `LOCAL_UI_DEMO_NO_WAIT=1` to run the checks and exit.
 
-The cards and events views require the admission `GET /cards` and
-`GET /events` endpoints. The script checks both views and exits with a clear
-error when the configured admission build does not expose them.
+The cards, topology, and events views require the admission `GET /cards` and
+`GET /events` endpoints. The script supplies a synthetic node-to-zone catalog
+with `-node-zones-file`, checks the topology view's node and zone counts, and
+exits with a clear error when the configured admission build does not expose
+these endpoints.
 
 ## Chart deployment
 
@@ -137,7 +141,8 @@ container listener has no TLS configuration. The admission server enforces the
 | Admission `/cards` or `/events` is missing (`404`) or denied (`403`) | JSON `200` with `available=false`; the UI shows an unavailable or not enabled notice. |
 | Admission is unavailable or times out | JSON `503` or `504` with a timeout or failure message. |
 | A configured component is not ready | Components page shows not ready, the HTTP status, latency, and a bounded error summary. |
-| Cards report stale telemetry | Cards page marks each stale card; Overview sets `degraded=true` and counts stale cards. |
+| Cards report stale telemetry | Cards page marks each stale card; Topology counts it per node and zone; Overview sets `degraded=true` and counts stale cards. |
+| Admission has no node-zone catalog | Cards omit `zone`; Topology groups cards under the unassigned zone; no error is raised. |
 
 Run the focused tests and syntax check locally:
 
