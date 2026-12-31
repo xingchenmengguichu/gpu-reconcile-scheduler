@@ -241,13 +241,6 @@ func validateForm(form string) error {
 	}
 }
 
-func normalizeZone(zone string) (string, error) {
-	if err := validToken("zone", zone, false); err != nil {
-		return "", err
-	}
-	return zone, nil
-}
-
 func validateDeclared(sample DeclaredSample) error {
 	if err := validToken("cluster", sample.Cluster, true); err != nil {
 		return err
