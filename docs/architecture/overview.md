@@ -19,7 +19,7 @@ evidence-gated terminal lease, scoped to one node with one GPU. Start with
 | Proof obligations and assumptions ledger | [Proof obligations](proof-obligations.md) |
 | Lease transitions and transition history | [Lease state machine](lease-state-machine.md) |
 | Active closed-loop design | [ADR 0027](../adr/0027-active-single-node-closed-loop.md), [ADR 0028](../adr/0028-closed-loop-evidence-and-recovery.md), [ADR 0029](../adr/0029-deployable-active-loop.md), [ADR 0030](../adr/0030-release-assurance-and-active-loop-hardening.md) |
-| Active-loop functional evidence | [Synthetic experiment](../../experiments/active-loop/README.md), [kind smoke](../../test/e2e/active-loop/README.md) |
+| Active-loop functional evidence | [Synthetic experiment](../../experiments/active-loop/README.md), [kind smoke](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/test/e2e/active-loop/README.md) |
 | Single-node protocol and results | [Protocol](../../experiments/single-node/README.md), [RESULTS](../../experiments/single-node/RESULTS.md), [Platform-limited run](../../experiments/single-node/platform-limited/README.md) |
 | Frozen contract and model | [formal-contract-frozen.md](formal-contract-frozen.md), [math-model-frozen.md](math-model-frozen.md) |
 | Package and directory map | [Repository layout](repository-layout.md) |

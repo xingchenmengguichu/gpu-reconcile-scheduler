@@ -47,7 +47,7 @@ func TestStatusReadsReadinessAndLeases(t *testing.T) {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
-			io.WriteString(w, `{"epoch":2,"revision":5,"live":2,"terminal":1,"leases":[
+			_, _ = io.WriteString(w, `{"epoch":2,"revision":5,"live":2,"terminal":1,"leases":[
 				{"id":"lease-1","pod_id":"pod-1","node":"node-a","card_id":"card-a","state":"active",
 				 "transition_history":[
 				   {"sequence":1,"to_state":"pending","operation":"reserve","at_millis":1000,"request_id":"req-1"},
@@ -123,7 +123,7 @@ func TestStatusJSONPrintsRawStatusResponse(t *testing.T) {
 		case "/readyz":
 			w.WriteHeader(http.StatusOK)
 		case "/status":
-			io.WriteString(w, raw)
+			_, _ = io.WriteString(w, raw)
 		default:
 			http.NotFound(w, r)
 		}
@@ -146,7 +146,7 @@ func TestStatusShowsNotReadyReadiness(t *testing.T) {
 		case "/readyz":
 			http.Error(w, "telemetry snapshot is stale", http.StatusServiceUnavailable)
 		case "/status":
-			io.WriteString(w, `{"leases":[{"id":"lease-a","state":"active","pod_id":"pod-a","node":"node-a","card_id":"card-a"}]}`)
+			_, _ = io.WriteString(w, `{"leases":[{"id":"lease-a","state":"active","pod_id":"pod-a","node":"node-a","card_id":"card-a"}]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -377,7 +377,7 @@ func TestStatusStillPrintsRawJSONWhenNotReady(t *testing.T) {
 		case "/readyz":
 			http.Error(w, "telemetry snapshot is stale", http.StatusServiceUnavailable)
 		case "/status":
-			io.WriteString(w, raw)
+			_, _ = io.WriteString(w, raw)
 		default:
 			http.NotFound(w, r)
 		}
