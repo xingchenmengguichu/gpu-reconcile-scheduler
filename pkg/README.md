@@ -31,6 +31,7 @@ notes, and the rules for adding a package are in
 | `plugin` | Scheduler-agnostic plugin lifecycle |
 | `ledger` | Cumulative and weighted fairness accounting |
 | `capacityledger` | Deterministic append-only capacity/quota double-entry ledger and regional reconciliation model |
+| `catalog` | Deterministic declared/measured virtual GPU catalog merge with staleness, identity/ownership conflicts, capacity, gap, and lease differences |
 | `roleplacement` | Deterministic paired prefill/decode placement with KV topology constraints and evidence-gated group lifecycle |
 | `regionalplan` | Deterministic regional plan delivery with local fencing, replay, compensation, and reconciliation convergence |
 | `audit` | Read-only capacity invariant checks |

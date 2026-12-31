@@ -41,6 +41,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0033](0033-capacity-quota-ledger-and-regional-reconciliation.md) | Capacity and quota ledger with regional fencing and reconciliation | Accepted |
 | [0034](0034-role-group-placement-and-lifecycle.md) | Prefill/decode role-group placement and lifecycle model | Accepted |
 | [0035](0035-regional-plan-delivery-and-convergence.md) | Regional plan delivery, fencing, and convergence model | Accepted |
+| [0036](0036-virtual-catalog-reconciliation.md) | Virtual GPU catalog reconciliation | Accepted |
 
 ## Format
 

@@ -77,7 +77,7 @@ exercises.
 | Occupancy | `pkg/execute`, `pkg/lease`, `pkg/leaseagent` | Bind/reserve/activate/complete/reclaim, journal, restore, effective-card overlay |
 | Services and entry points | `pkg/admission`, `pkg/extender`, `internal/cli` | Single-writer admission API, kube-scheduler extender, CLI and `serve` |
 | Reference evidence | `pkg/evaluate`, `pkg/scenarios` | Audit events, metrics, deterministic scenarios |
-| Supporting active packages | `pkg/audit`, `pkg/capacityledger`, `pkg/regionalplan`, `pkg/roleplacement`, `pkg/metrics`, `pkg/strictjson`, `pkg/filelock`, `pkg/fsutil`, `pkg/admission/client` | Capacity audit, deterministic capacity/quota ledger, regional plan delivery, prefill/decode role-placement cores, metrics, strict JSON, locks, atomic-write helpers, admission client |
+| Supporting active packages | `pkg/audit`, `pkg/catalog`, `pkg/capacityledger`, `pkg/regionalplan`, `pkg/roleplacement`, `pkg/metrics`, `pkg/strictjson`, `pkg/filelock`, `pkg/fsutil`, `pkg/admission/client` | Capacity audit, deterministic catalog reconciliation, capacity/quota ledger, regional plan delivery, prefill/decode role-placement cores, metrics, strict JSON, locks, atomic-write helpers, admission client |
 
 The authoritative active package list, including the active experiments and
 contract tests, is `hack/active-packages.txt`. `hack/verify-active.sh` runs

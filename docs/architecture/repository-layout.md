@@ -99,6 +99,7 @@ adapters; the layout would be no clearer.
 | `pkg/capacityledger` | Deterministic append-only capacity/quota double-entry ledger and regional reconciliation model | Active core library |
 | `pkg/roleplacement` | Deterministic paired prefill/decode placement with KV topology constraints and evidence-gated group lifecycle model | Active core library |
 | `pkg/regionalplan` | Deterministic regional plan delivery, local fencing, partition/lost-result replay, and reconciliation convergence model | Active core library |
+| `pkg/catalog` | Deterministic declared/measured virtual GPU catalog merge with staleness, conflict, capacity, gap, and lease differences | Active core library |
 | `pkg/audit` | Read-only capacity invariant checker over directory and leases | Beta |
 | `pkg/telemetry` | Telemetry snapshot parsing, bounded HTTP/DCGM fetch, declared-view projection, and publishing | Beta |
 | `pkg/trust` | Opt-in cross-channel telemetry consistency checks | Beta |

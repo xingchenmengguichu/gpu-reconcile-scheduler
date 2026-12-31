@@ -46,3 +46,4 @@ docs/architecture/multinode-flow.md
 docs/architecture/capacity-ledger.md
 docs/architecture/role-placement.md
 docs/architecture/regional-planning.md
+docs/architecture/catalog-reconciliation.md
