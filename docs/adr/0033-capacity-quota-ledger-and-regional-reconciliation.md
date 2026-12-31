@@ -28,8 +28,9 @@ capacity/quota accounting layer:
   only increase;
 - account names are deterministic: regional `free`, `reserved`, and `inuse`
   capacity accounts; tenant `quota_available`, `quota_reserved`, and
-  `quota_inuse` quota-token accounts; opening `supply` accounts are the only
-  negative balances;
+  `quota_inuse` quota-token accounts; opening `supply` accounts and the
+  separate `quota_supply` account are the only negative balances; identifiers
+  reject `/`, and composite transaction keys escape separators;
 - a coordinator model exercises reserve, settle, release, compensate,
   borrow, repay, transfer, and region-level reconciliation over the ledger
   without creating or releasing local leases itself;

@@ -37,14 +37,17 @@ func (c *Controller) SetQuota(tenant string, cards, memoryMiB, atMillis int64) e
 // Prepare reserves ledger capacity and quota for one deterministic plan. The
 // plan identity is derived from the region and reservation id.
 func (c *Controller) Prepare(region, tenant, reservationID string, cards, memoryMiB int64, epoch, planVersion uint64, atMillis int64) (Plan, error) {
-	if _, err := c.ledger.Reserve(region, tenant, reservationID, cards, memoryMiB, epoch, planVersion, atMillis); err != nil {
-		return Plan{}, err
-	}
 	plan := Plan{
 		ID: "plan:" + region + ":" + reservationID, Region: region, ReservationID: reservationID,
 		Tenant: tenant, Cards: cards, MemoryMiB: memoryMiB, Epoch: epoch, PlanVersion: planVersion, AtMillis: atMillis,
 	}
 	if err := validatePlan(plan); err != nil {
+		return Plan{}, err
+	}
+	if err := validToken("lease id", "lease:"+region+":"+reservationID); err != nil {
+		return Plan{}, err
+	}
+	if _, err := c.ledger.Reserve(region, tenant, reservationID, cards, memoryMiB, epoch, planVersion, atMillis); err != nil {
 		return Plan{}, err
 	}
 	return plan, nil
@@ -69,15 +72,32 @@ func (c *Controller) Deliver(plan Plan, local *LocalAuthority) (PlanResult, erro
 		if errors.Is(err, ErrPlanConflict) {
 			return PlanResult{}, err
 		}
-		if _, compensateErr := c.ledger.Compensate(plan.Region, plan.ReservationID, plan.Epoch, plan.PlanVersion, plan.AtMillis); compensateErr != nil {
+		epoch, planVersion := c.currentFencing(plan)
+		if _, compensateErr := c.ledger.Compensate(plan.Region, plan.ReservationID, epoch, planVersion, plan.AtMillis); compensateErr != nil {
 			return PlanResult{}, errors.Join(err, fmt.Errorf("regional plan: compensate rejected plan: %w", compensateErr))
 		}
 		return PlanResult{}, err
 	}
-	if _, err := c.ledger.Settle(plan.Region, plan.ReservationID, result.LeaseID, plan.Epoch, plan.PlanVersion, plan.AtMillis); err != nil {
+	epoch, planVersion := c.currentFencing(plan)
+	if _, err := c.ledger.Settle(plan.Region, plan.ReservationID, result.LeaseID, epoch, planVersion, plan.AtMillis); err != nil {
 		return result, fmt.Errorf("regional plan: settle local lease %q: %w", result.LeaseID, err)
 	}
 	return result, nil
+}
+
+// currentFencing returns the greater of the plan's fencing values and the
+// ledger's current region epoch and plan version, so replaying a known local
+// result after a recovery epoch bump can still settle or compensate.
+func (c *Controller) currentFencing(plan Plan) (uint64, uint64) {
+	epoch := plan.Epoch
+	if current, ok := c.ledger.Ledger().RegionEpoch(plan.Region); ok && current > epoch {
+		epoch = current
+	}
+	planVersion := plan.PlanVersion
+	if current := c.ledger.Ledger().RegionPlanVersion(plan.Region); current > planVersion {
+		planVersion = current
+	}
+	return epoch, planVersion
 }
 
 // Terminate releases one local lease with terminal evidence and records the

@@ -20,7 +20,9 @@ Add `pkg/roleplacement`, a dependency-free deterministic model with two parts.
 `PlanGroup` places a group of prefill/decode pairs over trusted cards, optional
 live lease overlays, and a declared topology. Every pair gets one prefill card
 and one decode card; every member has an immutable pod and card identity; each
-card is used at most once in the group. Gate and feasibility are hard checks.
+card is used at most once in the group. Duplicate card, UUID, and node-local
+PCI inventory identities are rejected before search. Gate and feasibility are
+hard checks.
 
 Each pair must satisfy a KV constraint: hierarchy distance at most
 `MaxDistance` and, when `AllowedLinks` is non-empty, a declared link class in
@@ -34,10 +36,10 @@ placement or failing all-or-none. Search work is capped by `MaxPairs` and
 `Group` tracks immutable member identities, a failure policy, and ordered
 transitions from `pending` to `active` to `failing` to `released`. Failed
 members keep capacity held until every member has Pod-gone and device-release
-evidence. `failure-policy-release-all-on-failure` releases automatically when
-all evidence is present; `failure-policy-hold-for-operator` requires explicit
-compensation. Capacity returns once at the group release transition, and a
-released group cannot be reactivated.
+evidence. `release-all-on-failure` releases automatically when all evidence is
+present; `hold-for-operator` requires explicit compensation. `Activate`,
+`Fail`, and `Compensate` require a request id for replay. Capacity returns once
+at the group release transition, and a released group cannot be reactivated.
 
 ## Scope boundaries
 
