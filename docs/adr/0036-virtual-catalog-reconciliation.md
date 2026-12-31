@@ -19,18 +19,19 @@ Add `pkg/catalog`, a dependency-free deterministic reconciliation core:
 - samples are merged by the canonical key `(cluster, node, card id)`;
   declared and measured views may arrive in any order;
 - within each view the highest `epoch` wins; ties use `sequence`, then sample
-  time, then a deterministic canonical serialization tie-break; older samples
-  are counted as superseded and equal-rank conflicts are reported;
+  time, then an injective deterministic canonical serialization tie-break;
+  older samples are counted as superseded and equal-rank conflicts are reported;
 - freshness uses configurable maximum ages for declared and measured views;
   missing, future, or stale samples never produce available capacity;
 - available memory is the minimum of fresh declared and measured free memory;
-  available slices use the measured slice count minus used slices only when
-  measured slice accounting is known;
+  known measured slice accounting requires free plus used slices to equal the
+  measured slice count, and available slices are the minimum of declared and
+  measured free slices;
 - UUID, PCI address, zone, owner, duplicate UUID, and node-local duplicate PCI
-  conflicts fail closed and set available capacity to zero;
+  conflicts across both views fail closed and set available capacity to zero;
 - live lease projections are compared with measured usage by memory and slices;
   gaps are reported as deterministic differences, and leases without a catalog
-  entry are reported as orphan leases;
+  entry are reported as per-resource orphan lease differences;
 - entries, conflicts, and differences are sorted deterministically.
 
 ## Scope boundaries

@@ -233,4 +233,93 @@ func TestPlanGroupRejectsDuplicateInventoryAndBadTopology(t *testing.T) {
 	if _, err := PlanGroup(request, testGate(), feasibility.Checker{}); !errors.Is(err, ErrInvalidInventory) {
 		t.Fatalf("node mismatch error = %v", err)
 	}
+	request.Cards = []model.Card{
+		testCard("card-1", "node-1", 4096),
+		testCard("card-2", "node-1", 4096),
+	}
+	request.Cards[0].UUID = "GPU-SHARED"
+	request.Cards[1].UUID = "GPU-SHARED"
+	if _, err := PlanGroup(request, testGate(), feasibility.Checker{}); !errors.Is(err, ErrInvalidInventory) {
+		t.Fatalf("duplicate uuid inventory error = %v", err)
+	}
+	request.Cards[0].UUID = "GPU-1"
+	request.Cards[1].UUID = "GPU-2"
+	request.Cards[0].PCIAddress = "0000:01:00.0"
+	request.Cards[1].PCIAddress = "0000:01:00.0"
+	if _, err := PlanGroup(request, testGate(), feasibility.Checker{}); !errors.Is(err, ErrInvalidInventory) {
+		t.Fatalf("duplicate pci inventory error = %v", err)
+	}
+}
+
+func TestPlanGroupUsesEachCardAtMostOnce(t *testing.T) {
+	topo := testTopology(t, []topology.Endpoint{
+		{ID: "card-1", Node: "node-1", Switch: "switch-1", Rack: "rack-1", Domain: "domain-a"},
+		{ID: "card-2", Node: "node-1", Switch: "switch-1", Rack: "rack-1", Domain: "domain-a"},
+	}, nil)
+	timesliceCard := func(id string) model.Card {
+		card := testCard(id, "node-1", 4096)
+		card.Form = model.FormTimeSlice
+		card.SliceCount = 4
+		card.MeasuredSliceKnown = true
+		card.MeasuredUsedSlices = 0
+		return card
+	}
+	gate := testGate()
+	gate.RequireSliceAccounting = true
+	request := Request{
+		GroupID: "group-cards-once",
+		Pairs: []Pair{
+			{Prefill: testPod("p1", 512), Decode: testPod("d1", 512)},
+			{Prefill: testPod("p2", 512), Decode: testPod("d2", 512)},
+		},
+		Cards:      []model.Card{timesliceCard("card-1"), timesliceCard("card-2")},
+		Topology:   topo,
+		Constraint: Constraint{MaxDistance: 0},
+	}
+	if _, err := PlanGroup(request, gate, feasibility.Checker{}); !errors.Is(err, ErrUnschedulable) {
+		t.Fatalf("card reuse error = %v, want ErrUnschedulable", err)
+	}
+	request.Cards = append(request.Cards, timesliceCard("card-3"), timesliceCard("card-4"))
+	request.Topology = testTopology(t, []topology.Endpoint{
+		{ID: "card-1", Node: "node-1", Switch: "switch-1", Rack: "rack-1", Domain: "domain-a"},
+		{ID: "card-2", Node: "node-1", Switch: "switch-1", Rack: "rack-1", Domain: "domain-a"},
+		{ID: "card-3", Node: "node-1", Switch: "switch-1", Rack: "rack-1", Domain: "domain-a"},
+		{ID: "card-4", Node: "node-1", Switch: "switch-1", Rack: "rack-1", Domain: "domain-a"},
+	}, nil)
+	plan, err := PlanGroup(request, gate, feasibility.Checker{})
+	if err != nil {
+		t.Fatalf("PlanGroup with distinct cards: %v", err)
+	}
+	used := make(map[string]string)
+	for _, assignment := range plan.Assignments {
+		if previous, duplicate := used[assignment.Placement.CardID]; duplicate {
+			t.Fatalf("members %s and %s share card %s", previous, assignment.MemberID, assignment.Placement.CardID)
+		}
+		used[assignment.Placement.CardID] = assignment.MemberID
+	}
+}
+
+func TestPlanGroupNamesDecodeMemberWhenNoDecodeCardFits(t *testing.T) {
+	topo := testTopology(t, []topology.Endpoint{
+		{ID: "card-1", Node: "node-1", Switch: "switch-1", Rack: "rack-1", Domain: "domain-a"},
+		{ID: "card-2", Node: "node-1", Switch: "switch-1", Rack: "rack-1", Domain: "domain-a"},
+	}, nil)
+	request := Request{
+		GroupID: "group-decode-fail",
+		Pairs: []Pair{{
+			Prefill: testPod("p1", 1024),
+			Decode:  testPod("d1", 4096),
+		}},
+		Cards:      []model.Card{testCard("card-1", "node-1", 2048), testCard("card-2", "node-1", 2048)},
+		Topology:   topo,
+		Constraint: Constraint{MaxDistance: 0},
+	}
+	_, err := PlanGroup(request, testGate(), feasibility.Checker{})
+	var unschedulable *UnschedulableError
+	if !errors.As(err, &unschedulable) {
+		t.Fatalf("error = %v, want UnschedulableError", err)
+	}
+	if unschedulable.PairIndex != 0 || unschedulable.Role != RoleDecode || unschedulable.MemberID != "d1" || unschedulable.Reason == "" {
+		t.Fatalf("unschedulable detail = %+v", unschedulable)
+	}
 }

@@ -301,10 +301,37 @@ func TestReconcileLeaseDifferencesAndOrphanLease(t *testing.T) {
 	if !hasDiff(snapshot, DifferenceOrphanLease, "card-missing") {
 		t.Fatalf("orphan differences = %+v", snapshot.Differences)
 	}
+	orphanByResource := make(map[string]Difference)
 	for _, diff := range snapshot.Differences {
-		if diff.Kind == DifferenceOrphanLease && (diff.LeaseID != "lease-orphan" || diff.Lease != 1024) {
-			t.Fatalf("orphan difference = %+v", diff)
+		if diff.Kind != DifferenceOrphanLease {
+			continue
 		}
+		if diff.LeaseID != "lease-orphan" {
+			t.Fatalf("unexpected orphan lease id: %+v", diff)
+		}
+		orphanByResource[diff.Resource] = diff
+	}
+	if len(orphanByResource) != 2 || orphanByResource["memory_mib"].Lease != 1024 ||
+		orphanByResource["slices"].Lease != 1 {
+		t.Fatalf("orphan differences by resource = %+v", orphanByResource)
+	}
+	slicesOnly := LeaseSample{ID: "lease-slices", Cluster: "cluster-a", Node: "node-a", CardID: "card-missing-slices", Slices: 2}
+	snapshot, err = Reconcile(testConfig(), []DeclaredSample{declared}, []MeasuredSample{measured}, []LeaseSample{slicesOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSlices := false
+	for _, diff := range snapshot.Differences {
+		if diff.Kind != DifferenceOrphanLease || diff.LeaseID != "lease-slices" {
+			continue
+		}
+		if diff.Resource != "slices" || diff.Lease != 2 {
+			t.Fatalf("slices orphan difference = %+v", diff)
+		}
+		foundSlices = true
+	}
+	if !foundSlices {
+		t.Fatalf("slices-only orphan not reported: %+v", snapshot.Differences)
 	}
 }
 
@@ -332,6 +359,14 @@ func TestReconcileValidationAndDeterministicOutput(t *testing.T) {
 		func() MeasuredSample { s := measuredA(); s.FreeMemoryMiB = 5000; return s }(),
 		func() MeasuredSample { s := measuredA(); s.UsedSlices = 5; return s }(),
 		func() MeasuredSample { s := measuredA(); s.SliceKnown = false; s.UsedSlices = 1; return s }(),
+		func() MeasuredSample { s := measuredA(); s.FreeSlices = 1; s.UsedSlices = 1; return s }(),
+		func() MeasuredSample {
+			s := measuredA()
+			s.SliceKnown = false
+			s.FreeSlices = 1
+			s.UsedSlices = 0
+			return s
+		}(),
 		func() MeasuredSample { s := measuredA(); s.SampledAtMillis = -2; return s }(),
 	}
 	for _, sample := range badMeasured {
@@ -409,6 +444,87 @@ func TestReconcileInputOrderDoesNotChangeSnapshot(t *testing.T) {
 	}
 	if !reflect.DeepEqual(first, second) {
 		t.Fatalf("input order changed snapshot:\n%+v\n%+v", first, second)
+	}
+}
+
+func TestReconcileCanonicalRankingIsDelimiterSafe(t *testing.T) {
+	first := declaredA()
+	first.Zone = "z|card-a"
+	first.UUID = "x"
+	first.PCIAddress = "y"
+	first.Owner = "o"
+	second := declaredA()
+	second.Zone = "z"
+	second.UUID = "card-a"
+	second.PCIAddress = "x"
+	second.Owner = "y|o"
+
+	forward, err := Reconcile(testConfig(), []DeclaredSample{first, second}, []MeasuredSample{measuredA()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reverse, err := Reconcile(testConfig(), []DeclaredSample{second, first}, []MeasuredSample{measuredA()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(forward, reverse) {
+		t.Fatalf("equal-rank delimiter collision changed with input order:\n%+v\n%+v", forward, reverse)
+	}
+	if forward.Entries[0].Status != StatusConflict ||
+		!hasDiff(forward, DifferenceConflictingSample, "card-a") {
+		t.Fatalf("equal-rank delimiter collision was not reported: %+v", forward)
+	}
+}
+
+func TestReconcileIndexesDuplicateIdentitiesFromBothViews(t *testing.T) {
+	declaredFirst := declaredA()
+	declaredFirst.UUID = "GPU-SHARED"
+	declaredFirst.PCIAddress = "0000:aa:00.0"
+	measuredFirst := measuredA()
+	measuredFirst.UUID = "GPU-SECOND"
+	measuredFirst.PCIAddress = "0000:bb:00.0"
+	declaredSecond := declaredA()
+	declaredSecond.CardID = "card-b"
+	declaredSecond.UUID = "GPU-SECOND"
+	declaredSecond.PCIAddress = "0000:bb:00.0"
+	measuredSecond := measuredA()
+	measuredSecond.CardID = "card-b"
+	measuredSecond.UUID = "GPU-SECOND"
+	measuredSecond.PCIAddress = "0000:bb:00.0"
+
+	snapshot, err := Reconcile(testConfig(),
+		[]DeclaredSample{declaredFirst, declaredSecond},
+		[]MeasuredSample{measuredFirst, measuredSecond}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range snapshot.Entries {
+		if entry.Status != StatusConflict || entry.AvailableFreeMiB != 0 {
+			t.Fatalf("duplicate identity entry = %+v", entry)
+		}
+		if !contains(entry.Conflicts, DifferenceDuplicateUUID) || !contains(entry.Conflicts, DifferenceDuplicatePCI) {
+			t.Fatalf("duplicate identity conflicts = %v, want uuid and pci", entry.Conflicts)
+		}
+	}
+	if !hasDiff(snapshot, DifferenceDuplicateUUID, "card-b") || !hasDiff(snapshot, DifferenceDuplicatePCI, "card-a") {
+		t.Fatalf("duplicate view differences = %+v", snapshot.Differences)
+	}
+}
+
+func TestReconcileAvailableSlicesUseDeclaredAndMeasuredFree(t *testing.T) {
+	declared := declaredA()
+	declared.FreeSlices = 2
+	measured := measuredA()
+	measured.SliceCount = 4
+	measured.FreeSlices = 3
+	measured.UsedSlices = 1
+	measured.SliceKnown = true
+	snapshot, err := Reconcile(testConfig(), []DeclaredSample{declared}, []MeasuredSample{measured}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Entries[0].Status != StatusOK || snapshot.Entries[0].AvailableFreeSlices != 2 {
+		t.Fatalf("available slices entry = %+v, want 2", snapshot.Entries[0])
 	}
 }
 

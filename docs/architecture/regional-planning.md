@@ -31,9 +31,16 @@ local epoch, and its plan version is newer than the last accepted plan. A
 stale epoch or plan fails before capacity changes; a controller that reserved
 ledger capacity for that rejected plan compensates the reservation.
 
+`Prepare` validates the derived plan and lease identities before reserving
+ledger capacity. `Deliver` submits settlement or compensation at the ledger's
+current fenced epoch and plan version when those have advanced past the plan,
+so a known rejection or lost result after an epoch bump still converges.
+
 Applying the same plan ID and payload again returns the stored local result.
 Reusing a plan ID with a different payload fails closed. An epoch bump fences
-stale controllers while keeping existing local leases held.
+stale controllers while keeping existing local leases held. Local reports list
+active leases in deterministic lease-ID order, and returned release evidence
+is a copy.
 
 ## Failure and convergence
 
@@ -60,6 +67,8 @@ go test -race ./pkg/regionalplan
 ```
 
 Tests cover reserve/deliver/settle/terminate, duplicate delivery, plan
-conflicts, stale epoch compensation and recovery, insufficient local capacity,
-lost result settlement, partitioned local release convergence, and invalid
+conflicts, stale epoch compensation and recovery, compensation at the current
+fenced epoch, oversized derived identifiers, capacity overflow rejection,
+insufficient local capacity, lost result settlement, partitioned local release
+convergence, evidence-copy isolation, deterministic reports, and invalid
 evidence/plan rejection.

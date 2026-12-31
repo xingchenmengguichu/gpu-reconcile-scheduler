@@ -45,19 +45,21 @@ pending --activate--> active --fail(member)--> failing --release evidence all me
 | `failing` | At least one member failed, was preempted, or was lost | Still all held |
 | `released` | Every member has terminal evidence and the group released | Returned once; terminal |
 
-`failure-policy-release-all-on-failure` releases the group automatically when
-every member has Pod-gone and device-release evidence. The
-`failure-policy-hold-for-operator` policy keeps the group in `failing` until an
-explicit `Compensate` call approves release after the same full evidence.
-A single failed member never releases a partial group. Duplicate transitions
-and evidence are idempotent; conflicting replay fails closed.
+`release-all-on-failure` releases the group automatically when every member
+has Pod-gone and device-release evidence. The `hold-for-operator` policy keeps
+the group in `failing` until an explicit `Compensate` call approves release
+after the same full evidence. A single failed member never releases a partial
+group. Duplicate transitions and evidence are idempotent; conflicting replay
+fails closed. `Activate`, `Fail`, and `Compensate` require a request id.
 
 ## Failure paths
 
 | Failure | Effect |
 |---|---|
-| A pair is infeasible or topology constraint fails | No plan, no partial placement, input cards unchanged |
+| A pair is infeasible or topology constraint fails | No plan, no partial placement, input cards unchanged; the error names the failing pair, role, and member |
 | Duplicate pod/member/card identity | Request rejected before search |
+| Duplicate UUID or node-local PCI identity | Inventory rejected before search |
+| Card assigned twice in one group | Not allowed; each member occupies a distinct card |
 | Search bound exceeded | `ErrSearchLimit`; no plan |
 | Member fails while active | Group enters `failing`; all member allocations stay held |
 | Evidence missing or incomplete | Release rejected; capacity stays held |
@@ -72,9 +74,10 @@ go test -race ./pkg/roleplacement
 ```
 
 Tests cover deterministic assignment, KV distance and link filtering,
-backtracking across pairs, lease overlay rejection, atomic failure, evidence
-completeness, both failure policies, idempotent replay, and terminal-state
-protection.
+backtracking across pairs, distinct-card enforcement, duplicate inventory
+identity rejection, detailed unschedulable errors, lease overlay rejection,
+atomic failure, evidence completeness, both failure policies, required request
+ids, idempotent replay, and terminal-state protection.
 
 ## Boundary
 
