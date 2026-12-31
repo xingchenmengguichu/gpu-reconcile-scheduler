@@ -309,7 +309,7 @@ check_view_available() {
     return 1
   fi
   if grep -Fq '"available":false' "$out"; then
-    echo "local-ui-demo: admission GET /$name is not available; the card, topology, and event views require the admission /cards and /events endpoints." >&2
+    echo "local-ui-demo: admission GET /$name is not available; the card, catalog, topology, and event views require the matching read-only admission endpoints." >&2
     echo "local-ui-demo: rerun this script after the read-only admission endpoints are integrated." >&2
     return 1
   fi
@@ -318,12 +318,17 @@ check_view_available() {
 if ! check_view_available cards; then
   exit 1
 fi
+if ! check_view_available catalog; then
+  exit 1
+fi
 if ! check_view_available events; then
   exit 1
 fi
 if ! check_view_available topology; then
   exit 1
 fi
+curl -fsS "http://$panel_addr/api/catalog" >"$tmp/catalog.json"
+grep -Fq '"total":3' "$tmp/catalog.json" || fail "catalog did not report 3 cards"
 curl -fsS "http://$panel_addr/api/topology" >"$tmp/topology.json"
 grep -Fq '"node_count":1' "$tmp/topology.json" || fail "topology did not report 1 node"
 grep -Fq '"zone_count":1' "$tmp/topology.json" || fail "topology did not report 1 zone"

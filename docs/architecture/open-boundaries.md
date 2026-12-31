@@ -27,9 +27,9 @@ The ADR 0031 multi-card experiment, ADR 0032 multi-node/multi-zone extension,
 ADR 0033 deterministic ledger core, ADR 0034 role-placement model, and ADR 0035
 regional plan delivery model do not close any row in this ledger. All are
 default off, synthetic, and `claim_grade=false`; the default-off read-only
-panel is an operator view and adds no evidence claim here. N cards per Pod,
-production multi-cluster operation, real PD runtime integration, and phase 2
-are recorded as assumptions only.
+panel and read-only catalog projection are operator views and add no evidence
+claim here. N cards per Pod, production multi-cluster operation, real PD
+runtime integration, and phase 2 are recorded as assumptions only.
 
 ## Related pages
 

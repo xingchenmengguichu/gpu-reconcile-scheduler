@@ -19,6 +19,7 @@ lease and identity authority.
 | Overview | `/`, `/overview` | Admission readiness, lease counts, stale telemetry, and declared-versus-measured gap summary. | count, MiB |
 | Leases | `/leases` | State, card, and node filters; lease details and `transition_history` ordered by sequence with time and `request_id`. | MiB, UTC |
 | Cards | `/cards` | Card capacity, node, optional zone, declared and measured free memory, gap, freshness age, stale flag, and live lease count. | MiB, seconds |
+| Catalog | `/catalog` | Declared and measured card views merged with live lease occupancy, status, available capacity, slice accounting, conflicts, and differences. | count, MiB, slices |
 | Topology | `/topology` | Cards, stale telemetry, positive gap, declared and measured free memory, and live leases grouped by node and optional availability zone. | count, MiB |
 | Components | `/components` | Readiness, HTTP status, latency, and bounded error summary for each configured component. | milliseconds |
 | Events / Audit | `/events` | Read-only audit-event tail, newest first, with page-size and offset controls and explicit empty or unavailable states. | count, UTC |
@@ -39,14 +40,15 @@ mutation route and no arbitrary upstream proxy route.
 | `GET /api/leases?state=&card=&node=` | Reads `GET /status` and filters by exact state, card ID, or node. Unknown parameters return `400`. |
 | `GET /api/leases/{id}` | Returns one lease and its `transition_history` from `GET /status`; an unknown lease returns `404`. |
 | `GET /api/cards` | Reads `GET /cards` and adds `gap_mib`, `freshness_age_millis`, node/zone counts, and the optional `zone` field returned by admission. |
+| `GET /api/catalog` | Reads `GET /catalog` and returns reconciled entries, differences, and summary counts from the admission authority. |
 | `GET /api/topology` | Reads `GET /cards` and groups capacity, stale counts, positive gaps, free memory, and live leases by node and optional zone. |
 | `GET /api/events?limit=&offset=` | Reads the `GET /events?limit=N` tail and returns newest-first pages. `limit` defaults to `50` and is at most `200`; `offset` plus `limit` is at most `500`. |
 | `GET /api/components` | Probes each configured `<component-url>/readyz` in parallel and returns status, latency, and a bounded error summary in configured order. |
 | `GET /healthz` | Reports panel process liveness only; upstream state appears on the pages. |
 
-When admission returns `404` or `403` for `GET /cards` or `GET /events`, the
-panel returns `200` with `"available": false`, `"state": "unavailable"`, a
-message, and a null data array. The UI shows an explicit unavailable or not
+When admission returns `404` or `403` for `GET /cards`, `GET /catalog`, or
+`GET /events`, the panel returns `200` with `"available": false`,
+`"state": "unavailable"`, a message, and a null data array. The UI shows an explicit unavailable or not
 enabled notice instead of an empty table. Other upstream failures return a
 JSON error with `502`, `503`, or `504` and a bounded message. The panel caps an
 upstream response at 4 MiB, does not follow redirects, and bounds every
@@ -87,10 +89,10 @@ files are removed by its exit trap. Set `ADMISSION_PORT` or `PANEL_PORT` to
 choose loopback ports, or `LOCAL_UI_DEMO_NO_WAIT=1` to run the checks and exit.
 
 The cards, topology, and events views require the admission `GET /cards` and
-`GET /events` endpoints. The script supplies a synthetic node-to-zone catalog
-with `-node-zones-file`, checks the topology view's node and zone counts, and
-exits with a clear error when the configured admission build does not expose
-these endpoints.
+`GET /events` endpoints; the catalog view additionally requires `GET /catalog`.
+The script supplies a synthetic node-to-zone catalog with `-node-zones-file`,
+checks the topology view's node and zone counts, and exits with a clear error
+when the configured admission build does not expose these endpoints.
 
 ## Chart deployment
 

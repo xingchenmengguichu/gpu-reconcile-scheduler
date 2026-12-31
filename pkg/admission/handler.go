@@ -547,11 +547,11 @@ func newHandler(cfg Config) (*Handler, error) {
 
 // Mux returns the admission routes. Mutation routes are POST /admit, /reserve,
 // /reserve-selection, /activate, /unreserve, /heartbeat, /bind, /complete, and
-// /abort; GET /status, /live-leases, /cards, and /events expose lease, card,
-// and audit state. /healthz, /readyz, and /metrics are unauthenticated probes.
-// Other routes authorize before rate limiting; handler errors are mapped to
-// HTTP statuses and machine-readable codes by writeLeaseError and the explicit
-// activation/ownership paths.
+// /abort; GET /status, /live-leases, /cards, /catalog, and /events expose
+// lease, card, reconciliation, and audit state. /healthz, /readyz, and
+// /metrics are unauthenticated probes. Other routes authorize before rate
+// limiting; handler errors are mapped to HTTP statuses and machine-readable
+// codes by writeLeaseError and the explicit activation/ownership paths.
 func (h *Handler) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	// Authentication runs before rate limiting so unauthenticated requests
@@ -569,6 +569,7 @@ func (h *Handler) Mux() *http.ServeMux {
 	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.denyEvidenceObserver(h.rateLimit("status", h.status)))))
 	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.denyEvidenceObserver(h.rateLimit("live-leases", h.liveLeases)))))
 	mux.HandleFunc("/cards", h.instrument("cards", h.authorize(h.denyEvidenceObserver(h.rateLimit("cards", h.cardsView)))))
+	mux.HandleFunc("/catalog", h.instrument("catalog", h.authorize(h.denyEvidenceObserver(h.rateLimit("catalog", h.catalogView)))))
 	mux.HandleFunc("/events", h.instrument("events", h.authorize(h.denyEvidenceObserver(h.rateLimit("events", h.eventsView)))))
 	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -794,12 +795,12 @@ func (h *Handler) denyEvidenceObserver(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // denyReadOnly rejects a read_only credential on every route except the
-// read-only status, live-leases, cards, and events views. Read-only callers
-// cannot select, create, or mutate leases through any lifecycle route.
+// read-only status, live-leases, cards, catalog, and events views. Read-only
+// callers cannot select, create, or mutate leases through any lifecycle route.
 func (h *Handler) denyReadOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if identityFrom(r).ReadOnly {
-			writeError(w, http.StatusForbidden, "read_only callers may only call GET /status, GET /live-leases, GET /cards, and GET /events")
+			writeError(w, http.StatusForbidden, "read_only callers may only call GET /status, GET /live-leases, GET /cards, GET /catalog, and GET /events")
 			return
 		}
 		next(w, r)

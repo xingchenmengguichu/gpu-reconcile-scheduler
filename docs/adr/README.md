@@ -42,6 +42,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0034](0034-role-group-placement-and-lifecycle.md) | Prefill/decode role-group placement and lifecycle model | Accepted |
 | [0035](0035-regional-plan-delivery-and-convergence.md) | Regional plan delivery, fencing, and convergence model | Accepted |
 | [0036](0036-virtual-catalog-reconciliation.md) | Virtual GPU catalog reconciliation | Accepted |
+| [0037](0037-read-only-catalog-projection.md) | Read-only catalog projection | Accepted |
 
 ## Format
 

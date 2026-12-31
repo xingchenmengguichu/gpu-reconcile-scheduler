@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/catalog"
 )
 
 const (
@@ -199,6 +201,20 @@ type cardsResponse struct {
 	Summary           *cardsSummary `json:"summary,omitempty"`
 }
 
+type catalogWire struct {
+	Catalog *catalog.Snapshot `json:"catalog"`
+}
+
+type catalogResponse struct {
+	Available         bool                 `json:"available"`
+	State             string               `json:"state,omitempty"`
+	Message           string               `json:"message,omitempty"`
+	GeneratedAtMillis int64                `json:"generated_at_millis"`
+	Entries           []catalog.Entry      `json:"entries"`
+	Differences       []catalog.Difference `json:"differences"`
+	Summary           *catalog.Summary     `json:"summary,omitempty"`
+}
+
 type auditEvent struct {
 	Sequence  uint64 `json:"sequence"`
 	AtMillis  int64  `json:"at_millis"`
@@ -285,6 +301,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleLeaseDetail(w, r)
 	case path == "/api/cards":
 		s.handleCards(w, r)
+	case path == "/api/catalog":
+		s.handleCatalog(w, r)
 	case path == "/api/topology":
 		s.handleTopology(w, r)
 	case path == "/api/events":
@@ -810,6 +828,60 @@ func (s *Server) handleCards(w http.ResponseWriter, r *http.Request) {
 		Available:         true,
 		GeneratedAtMillis: nowMillis,
 		Cards:             cards,
+		Summary:           &summary,
+	})
+}
+
+func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
+	if _, err := parseQuery(r); err != nil {
+		writeJSONError(w, r, http.StatusBadRequest, "invalid_query", err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
+	defer cancel()
+	nowMillis := s.nowMillis()
+	response, err := s.getAdmission(ctx, "/catalog", nil)
+	if err != nil {
+		writeUpstreamFailure(w, r, s.upstreamFailureFor("/catalog", response, err))
+		return
+	}
+	if state, message, ok := s.optionalUnavailable("/catalog", response); ok {
+		writeJSON(w, r, http.StatusOK, catalogResponse{
+			Available:         false,
+			State:             state,
+			Message:           message,
+			GeneratedAtMillis: nowMillis,
+		})
+		return
+	}
+	if response.statusCode < 200 || response.statusCode >= 300 {
+		writeUpstreamFailure(w, r, s.upstreamFailureFor("/catalog", response, nil))
+		return
+	}
+	var wire catalogWire
+	if err := json.Unmarshal(response.body, &wire); err != nil || wire.Catalog == nil {
+		writeJSONError(w, r, http.StatusBadGateway, "upstream_invalid_response", "admission GET /catalog returned an invalid JSON catalog snapshot")
+		return
+	}
+	snapshot := *wire.Catalog
+	entries := snapshot.Entries
+	if entries == nil {
+		entries = []catalog.Entry{}
+	}
+	differences := snapshot.Differences
+	if differences == nil {
+		differences = []catalog.Difference{}
+	}
+	generatedAt := snapshot.GeneratedAtMillis
+	if generatedAt <= 0 {
+		generatedAt = nowMillis
+	}
+	summary := snapshot.Summary
+	writeJSON(w, r, http.StatusOK, catalogResponse{
+		Available:         true,
+		GeneratedAtMillis: generatedAt,
+		Entries:           entries,
+		Differences:       differences,
 		Summary:           &summary,
 	})
 }

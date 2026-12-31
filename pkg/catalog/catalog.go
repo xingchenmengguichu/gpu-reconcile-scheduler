@@ -87,7 +87,9 @@ func (c Config) declaredMaxAgeMillis() int64 {
 
 // DeclaredSample is one accounting/allocator view for a card. Owner is the
 // declared device authority (for example lease or dra); an empty owner keeps
-// legacy compatibility.
+// legacy compatibility. Static marks a fixed capacity declaration that has no
+// sample clock; its SampledAtMillis must be zero and its freshness does not
+// expire.
 type DeclaredSample struct {
 	Cluster         string
 	Node            string
@@ -104,6 +106,7 @@ type DeclaredSample struct {
 	SampledAtMillis int64
 	Epoch           uint64
 	Sequence        uint64
+	Static          bool
 }
 
 // MeasuredSample is one measured/telemetry view for a card. Owner is the
@@ -268,6 +271,9 @@ func validateDeclared(sample DeclaredSample) error {
 	if sample.SampledAtMillis < 0 {
 		return fmt.Errorf("%w: card %s/%s/%s has a negative sample timestamp", ErrInvalidSample, sample.Cluster, sample.Node, sample.CardID)
 	}
+	if sample.Static && sample.SampledAtMillis != 0 {
+		return fmt.Errorf("%w: card %s/%s/%s static declaration must not carry a sample timestamp", ErrInvalidSample, sample.Cluster, sample.Node, sample.CardID)
+	}
 	return nil
 }
 
@@ -328,10 +334,10 @@ func validateLease(lease LeaseSample) error {
 }
 
 func declaredCanonical(sample DeclaredSample) string {
-	return fmt.Sprintf("%q,%q,%q,%q,%q,%q,%q,%q,%d,%d,%d,%d,%d,%d,%d",
+	return fmt.Sprintf("%q,%q,%q,%q,%q,%q,%q,%q,%d,%d,%d,%d,%d,%d,%d,%t",
 		sample.Cluster, sample.Node, sample.Zone, sample.CardID, sample.UUID, sample.PCIAddress,
 		sample.Owner, sample.Form, sample.SliceCount, sample.MemoryMiB, sample.FreeSlices,
-		sample.FreeMemoryMiB, sample.SampledAtMillis, sample.Epoch, sample.Sequence)
+		sample.FreeMemoryMiB, sample.SampledAtMillis, sample.Epoch, sample.Sequence, sample.Static)
 }
 
 func measuredCanonical(sample MeasuredSample) string {
@@ -499,7 +505,7 @@ func Reconcile(config Config, declared []DeclaredSample, measured []MeasuredSamp
 			entry.Form = declaredSample.Form
 			entry.DeclaredFreeMiB = declaredSample.FreeMemoryMiB
 			entry.DeclaredFreeSlices = declaredSample.FreeSlices
-			entry.DeclaredStale = !fresh(declaredSample.SampledAtMillis, config.NowMillis, config.declaredMaxAgeMillis())
+			entry.DeclaredStale = !declaredSample.Static && !fresh(declaredSample.SampledAtMillis, config.NowMillis, config.declaredMaxAgeMillis())
 		}
 		if hasMeasured {
 			if entry.Zone == "" {
