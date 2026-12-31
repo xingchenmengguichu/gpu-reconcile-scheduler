@@ -153,6 +153,39 @@ func copyTerminalEvidence(evidence map[string]TerminalEvidence) map[string]Termi
 	return copied
 }
 
+func cloneTransitionHistory(history []model.LeaseTransition) []model.LeaseTransition {
+	if len(history) == 0 {
+		return nil
+	}
+	copied := make([]model.LeaseTransition, len(history))
+	copy(copied, history)
+	return copied
+}
+
+// cloneLease returns a lease whose mutable slice metadata is owned by the
+// caller. Manager and Store never expose their internal transition history.
+func cloneLease(l model.Lease) model.Lease {
+	l.TransitionHistory = cloneTransitionHistory(l.TransitionHistory)
+	return l
+}
+
+// transitionStateLocked is the single place a lease state changes and its
+// transition history is appended. FromState is the state before the change, so
+// creation (which starts from the zero state) records an empty FromState. The
+// caller must hold m.mu or own l before inserting it into the map.
+func (m *Manager) transitionStateLocked(l *model.Lease, to model.LeaseState, operation string, atMillis int64, requestID string) {
+	from := l.State
+	l.State = to
+	l.TransitionHistory = append(l.TransitionHistory, model.LeaseTransition{
+		Sequence:  len(l.TransitionHistory) + 1,
+		FromState: from,
+		ToState:   to,
+		Operation: operation,
+		AtMillis:  atMillis,
+		RequestID: requestID,
+	})
+}
+
 // Acquire creates an active lease for a pod. The caller must already have
 // reserved the placement in the directory.
 func (m *Manager) Acquire(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
@@ -197,7 +230,6 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		PodID:                pod.ID,
 		PodUID:               pod.PodUID,
 		Placement:            placement,
-		State:                state,
 		StartMillis:          nowMillis,
 		DurationMillis:       pod.DurationMillis,
 		DeviceID:             deviceID,
@@ -228,8 +260,9 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		// reservations leave ActivationMillis zero until Activate assigns it.
 		l.ActivationMillis = nowMillis
 	}
+	m.transitionStateLocked(&l, state, createKind, nowMillis, requestID)
 	m.leases[id] = l
-	return l
+	return cloneLease(l)
 }
 
 // ValidLeaseWindow reports whether scheduledStart and scheduledEnd form a
@@ -294,23 +327,27 @@ func ValidHardEnd(startMillis, scheduledStart, scheduledEnd, hardEnd int64) bool
 // Activate moves a pending lease to active. It returns false for an unknown or
 // non-pending lease.
 func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
+	return m.activateWithOperation(id, nowMillis, "activate", "")
+}
+
+func (m *Manager) activateWithOperation(id string, nowMillis int64, operation, requestID string) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
 	if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
-		return l, false
+		return cloneLease(l), false
 	}
 	if m.activePolicy && l.PodUID == "" {
-		return l, false
+		return cloneLease(l), false
 	}
 	if l.ScheduledStartMillis > 0 && nowMillis < l.ScheduledStartMillis {
-		return l, false
+		return cloneLease(l), false
 	}
-	l.State = model.LeaseActive
+	m.transitionStateLocked(&l, model.LeaseActive, operation, nowMillis, requestID)
 	l.ActivationMillis = nowMillis
 	l.LastActiveMillis = nowMillis
 	m.leases[id] = l
-	return l, true
+	return cloneLease(l), true
 }
 
 // ActivateAll moves a set of pending leases to active under one lock. It
@@ -343,11 +380,11 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 		leases = append(leases, l)
 	}
 	for i, l := range leases {
-		l.State = model.LeaseActive
+		m.transitionStateLocked(&l, model.LeaseActive, "activate", nowMillis, "")
 		l.ActivationMillis = nowMillis
 		l.LastActiveMillis = nowMillis
 		m.leases[l.ID] = l
-		leases[i] = l
+		leases[i] = cloneLease(l)
 	}
 	return leases, true
 }
@@ -390,22 +427,22 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 		return model.Lease{}, fmt.Errorf("%w: %q", ErrLeaseNotFound, id)
 	}
 	if l.State != model.LeaseActive && l.State != model.LeasePending {
-		return l, fmt.Errorf("%w: lease %q is already terminal", ErrInvalidTransition, id)
+		return cloneLease(l), fmt.Errorf("%w: lease %q is already terminal", ErrInvalidTransition, id)
 	}
 	if !liveClockOK(l, nowMillis) {
-		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
+		return cloneLease(l), fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
 	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy, m.evidenceMaxAgeMillis); err != nil {
-		return l, err
+		return cloneLease(l), err
 	}
 	needsEvidence := RequiresTerminalEvidence(l)
-	l.State = state
+	m.transitionStateLocked(&l, state, "release", nowMillis, "")
 	l.EndMillis = nowMillis
 	m.leases[id] = l
 	if needsEvidence && evidence != nil {
 		m.terminalEvidence[id] = *evidence
 	}
-	return l, nil
+	return cloneLease(l), nil
 }
 
 // Claim atomically moves a lease from one of the allowed states to a terminal
@@ -415,7 +452,7 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, err := m.claimLocked(id, allowed, target, nowMillis, nil, m.requireTerminalEvidence || m.activePolicy, m.evidenceMaxAgeMillis)
+	l, err := m.claimLocked(id, allowed, target, nowMillis, nil, m.requireTerminalEvidence || m.activePolicy, m.evidenceMaxAgeMillis, "claim", "")
 	if err != nil {
 		return l, false
 	}
@@ -429,19 +466,19 @@ func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.Leas
 func (m *Manager) ClaimWithEvidence(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence TerminalEvidence) (model.Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.claimLocked(id, allowed, target, nowMillis, &evidence, true, m.evidenceMaxAgeMillis)
+	return m.claimLocked(id, allowed, target, nowMillis, &evidence, true, m.evidenceMaxAgeMillis, "claim", "")
 }
 
-func (m *Manager) claimWithEvidenceRules(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool, evidenceMaxAgeMillis int64) (model.Lease, error) {
+func (m *Manager) claimWithEvidenceRules(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool, evidenceMaxAgeMillis int64, operation, requestID string) (model.Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if evidenceMaxAgeMillis < 0 {
 		return model.Lease{}, fmt.Errorf("lease: evidence max age must be >= 0")
 	}
-	return m.claimLocked(id, allowed, target, nowMillis, evidence, required, evidenceMaxAgeMillis)
+	return m.claimLocked(id, allowed, target, nowMillis, evidence, required, evidenceMaxAgeMillis, operation, requestID)
 }
 
-func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool, evidenceMaxAgeMillis int64) (model.Lease, error) {
+func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool, evidenceMaxAgeMillis int64, operation, requestID string) (model.Lease, error) {
 	if !isTerminal(target) {
 		return model.Lease{}, fmt.Errorf("%w: target state %q is not terminal", ErrInvalidTransition, target)
 	}
@@ -457,22 +494,22 @@ func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target mode
 		}
 	}
 	if !allowedState {
-		return l, fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, id, target)
+		return cloneLease(l), fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, id, target)
 	}
 	if !liveClockOK(l, nowMillis) {
-		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
+		return cloneLease(l), fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
 	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy, evidenceMaxAgeMillis); err != nil {
-		return l, err
+		return cloneLease(l), err
 	}
 	needsEvidence := RequiresTerminalEvidence(l)
-	l.State = target
+	m.transitionStateLocked(&l, target, operation, nowMillis, requestID)
 	l.EndMillis = nowMillis
 	m.leases[id] = l
 	if needsEvidence && evidence != nil {
 		m.terminalEvidence[id] = *evidence
 	}
-	return l, nil
+	return cloneLease(l), nil
 }
 
 func isTerminal(state model.LeaseState) bool {
@@ -542,7 +579,7 @@ func (m *Manager) setTransitionMetadata(id, kind, requestID string) model.Lease 
 		l.LastTransitionRequestID = requestID
 	}
 	m.leases[id] = l
-	return l
+	return cloneLease(l)
 }
 
 // ReclaimOptions configures ReclaimWithOptions. The zero value preserves the
@@ -601,10 +638,10 @@ func (m *Manager) ReclaimWithOptions(nowMillis, idleAfterMillis int64, opts Recl
 		if l.ActivationMillis > 0 && nowMillis < l.ActivationMillis {
 			continue
 		}
-		l.State = model.LeaseExpired
+		m.transitionStateLocked(&l, model.LeaseExpired, "reclaim", nowMillis, "")
 		l.EndMillis = nowMillis
 		m.leases[id] = l
-		out = append(out, l)
+		out = append(out, cloneLease(l))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -615,7 +652,7 @@ func (m *Manager) Get(id string) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
-	return l, ok
+	return cloneLease(l), ok
 }
 
 // List returns all leases sorted by ID.
@@ -624,7 +661,7 @@ func (m *Manager) List() []model.Lease {
 	defer m.mu.Unlock()
 	out := make([]model.Lease, 0, len(m.leases))
 	for _, l := range m.leases {
-		out = append(out, l)
+		out = append(out, cloneLease(l))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -641,7 +678,7 @@ func (m *Manager) LiveLeases() []model.Lease {
 		if l.State != model.LeasePending && l.State != model.LeaseActive {
 			continue
 		}
-		out = append(out, l)
+		out = append(out, cloneLease(l))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -688,7 +725,8 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 	liveDevices := make(map[string]string)
 	livePartitions := make(map[string]string)
 	next := 0
-	for _, l := range leases {
+	for _, input := range leases {
+		l := cloneLease(input)
 		if l.ID == "" {
 			return fmt.Errorf("lease: empty ID")
 		}
@@ -781,6 +819,9 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 			}
 		default:
 			return fmt.Errorf("lease: %q has unknown state %q", l.ID, l.State)
+		}
+		if err := model.ValidateLeaseTransitionHistory(l); err != nil {
+			return err
 		}
 		if l.State == model.LeasePending || l.State == model.LeaseActive {
 			if err := rememberRestoredLiveLease(l, liveAllocations, liveClaims, liveClaimUIDs, liveDevices, livePartitions); err != nil {

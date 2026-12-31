@@ -147,19 +147,21 @@ telemetry:
 # operator console stay process-local and reset on restart unless
 # admin.runtimeConfigFile mounts a durable single-writer file.
 extender:
-  # Tri-state initial gate state: null omits -reconcile-enabled; true/false
-  # render the flag. The gate starts enabled by default.
+  # Tri-state initial gate state: null omits -reconcile-enabled; true renders
+  # the flag. false is rejected at render because the active CLI path refuses
+  # -reconcile-enabled=false.
   reconcileEnabled: null
-  # Optional margin in MiB; null omits -margin-mib.
+  # Optional margin in MiB; null omits -margin-mib. Must be >= 0.
   marginMiB: null
-  # Optional Go duration such as 10s. "0" or "0s" disables the age check;
-  # empty omits -max-age.
+  # Optional positive Go duration such as 10s; empty omits -max-age. Zero,
+  # negative, and multi-segment zero durations fail render because the active
+  # CLI path requires -max-age > 0.
   maxAge: ""
   # Optional declared-channel max age in milliseconds; 0 omits
   # -declared-max-age-millis and preserves legacy declared-freshness behavior.
   declaredMaxAgeMillis: 0
-  # Opt-in strict freshness: require positive maxAge and a positive decision
-  # clock unless allowNoMaxAge explicitly permits maxAge=0.
+  # The active CLI path always requires freshness. requireFreshness is retained
+  # for compatibility; allowNoMaxAge must stay false and is rejected at render.
   requireFreshness: false
   allowNoMaxAge: false
   # Opt-in measured-slice fail-closed check in the reconciliation gate.
@@ -220,8 +222,8 @@ admission:
   # Optional declared-channel max age in milliseconds; 0 omits
   # -declared-max-age-millis and preserves legacy declared-freshness behavior.
   declaredMaxAgeMillis: 0
-  # Opt-in strict freshness: require positive maxAge and a positive decision
-  # clock unless allowNoMaxAge explicitly permits maxAge=0.
+  # The active CLI path always requires freshness. requireFreshness is retained
+  # for compatibility; allowNoMaxAge must stay false and is rejected at render.
   requireFreshness: false
   allowNoMaxAge: false
   # Opt-in activation-time revalidation of pending leases against the trusted
@@ -645,9 +647,11 @@ activeLoop:
   # Shared atomic telemetry snapshot volume. The collector writes
   # <mountPath>/<snapshotFile> atomically; admission, extender, and observer
   # mount the same volume read-only. hostPath and existingClaim are mutually
-  # exclusive. hostPath requires the directory to be writable by UID/GID 65532.
+  # exclusive and exactly one is required: hostPath is empty by default, so set
+  # hostPath to a node-local directory writable by UID/GID 65532 or set
+  # existingClaim to an existing PersistentVolumeClaim.
   telemetry:
-    hostPath: /var/lib/gpu-reconcile/telemetry
+    hostPath: ""
     existingClaim: ""
     mountPath: /var/lib/gpu-reconcile/telemetry
     snapshotFile: snapshot.json
@@ -660,7 +664,8 @@ activeLoop:
     declaredMaxAgeMillis: 30000
     evidenceMaxAge: 30s
   admission:
-    marginMiB: 0
+    # Margin in MiB; must be >= 0. The default matches the binary default 512.
+    marginMiB: 512
     # Optional form policy: "" keeps the binary default; legacy or strict.
     formPolicy: strict
     requireSliceAccounting: false
@@ -688,7 +693,8 @@ activeLoop:
       # journal. Reinstall with existingClaim to reuse the retained claim.
       keepOnUninstall: true
   extender:
-    marginMiB: 0
+    # Margin in MiB; must be >= 0. The default matches the binary default 512.
+    marginMiB: 512
     # Empty maxAge / zero declaredMaxAgeMillis inherit activeLoop.telemetry.
     maxAge: ""
     declaredMaxAgeMillis: 0

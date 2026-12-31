@@ -5,7 +5,7 @@ reference scenarios, and environment-gated harnesses used by the repository.
 It is an inventory, not a second results page: each entry links its own README
 and the matching page under `evidence/`.
 
-> **Active scope (2026-12-30):** the evidence classes and claim levels are
+> **Active scope (2026-12-31):** the evidence classes and claim levels are
 > defined by the matrix in [`docs/scope.md`](../docs/scope.md#evidence-boundary).
 > `single-node/` is the only real-GPU protocol; `active-contract-model` and
 > `active-loop` are deterministic active checks; `active-faults` is a
@@ -17,6 +17,11 @@ and the matching page under `evidence/`.
 > the short active load run) and single-node harness tests plus the provenance
 > status/navigation locks; frozen experiment byte-reproduction runs in the
 > non-required historical job.
+>
+> Closed-loop hop mapping is in
+> [closed-loop-trace](../docs/architecture/closed-loop-trace.md); long-lived
+> external validation boundaries are in
+> [open-boundaries](../docs/architecture/open-boundaries.md).
 
 ## Reproduction classes
 
@@ -37,12 +42,24 @@ and the matching page under `evidence/`.
 New deterministic experiment directories must contain frozen CSV output(s),
 byte-identical repeat output(s), and clean `artifactmeta/v1` sidecars. Older
 frozen artifacts are not retroactively annotated; their missing or historical
-sidecars are classified explicitly by `test/provenance`. `active-loop/` is a
-synthetic functional experiment and `active-faults/` is a deterministic failure
-matrix whose outputs sit beside their runners and are verified byte-for-byte by
-their package tests; neither is a claim-grade dataset. `active-load/` records
-loopback timing and host metadata per run, verifies structural invariants in its
-package test, and is excluded from byte reproduction.
+sidecars are classified explicitly by `test/provenance`.
+
+`active-loop/` is a synthetic functional experiment and `active-faults/` is a
+deterministic failure matrix whose CSV and summary outputs sit beside their
+runners and are hash-pinned by their package tests and required guards; neither
+is a claim-grade dataset and neither carries an `artifactmeta/v1` sidecar. The
+`active-loop` artifacts are pinned in `experiments/active-loop/main_test.go`
+and `experiments/active-loop/README.md` (`active-loop.csv` SHA-256
+`b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803`,
+`summary.txt` SHA-256
+`7838a45344a09cac20014d396a3d9a63de161aa4fb3e8f0dbcacd3f44cedac75`);
+`hack/verify-active-docs.sh` checks the CSV digest and row count against the
+summary. The `active-faults` artifacts and failure-matrix boundary are in
+[`active-faults/README.md`](active-faults/README.md); that experiment is local
+deterministic fault injection only, not GPU, real crash, or claim-grade
+evidence. `active-load/` records loopback timing and host metadata per run,
+verifies structural invariants in its package test, and is excluded from byte
+reproduction.
 
 ## Inventory
 

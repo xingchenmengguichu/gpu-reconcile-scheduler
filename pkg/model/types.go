@@ -136,6 +136,19 @@ const (
 	LeaseFailed   LeaseState = "failed"
 )
 
+// LeaseTransition is one persisted state change in a lease lifecycle.
+// Sequence starts at 1 and is contiguous within a lease. FromState is empty
+// only for the creation record. AtMillis is the transition clock and RequestID
+// is the idempotency key supplied for that transition, when any.
+type LeaseTransition struct {
+	Sequence  int        `json:"sequence"`
+	FromState LeaseState `json:"from_state,omitempty"`
+	ToState   LeaseState `json:"to_state"`
+	Operation string     `json:"operation"`
+	AtMillis  int64      `json:"at_millis"`
+	RequestID string     `json:"request_id,omitempty"`
+}
+
 // Lease is an occupancy contract. Every lease reaches a terminal state.
 type Lease struct {
 	ID          string
@@ -212,6 +225,138 @@ type Lease struct {
 	// transition retry can replay the resulting lease.
 	LastTransition          string `json:"last_transition,omitempty"`
 	LastTransitionRequestID string `json:"last_transition_request_id,omitempty"`
+	// TransitionHistory is the persisted, ordered record of state changes for
+	// this lease. It is lifecycle metadata, not lease identity. Readers must
+	// deep-copy the slice before exposing or mutating it.
+	TransitionHistory []LeaseTransition `json:"transition_history,omitempty"`
+}
+
+// MaxLeaseTransitionHistory bounds a lease lifecycle: create, activate, and
+// one terminal transition. A legacy lease with no history may append a shorter
+// suffix that also fits this bound.
+const MaxLeaseTransitionHistory = 3
+
+// ValidLeaseState reports whether state is one of the five lease states.
+func ValidLeaseState(state LeaseState) bool {
+	switch state {
+	case LeasePending, LeaseActive, LeaseReleased, LeaseExpired, LeaseFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// KnownLeaseTransitionOperation reports whether operation names a supported
+// lease state transition operation. MarkActive and Bind do not change state and
+// never appear in TransitionHistory.
+func KnownLeaseTransitionOperation(operation string) bool {
+	switch operation {
+	case "reserve", "admit", "activate", "complete", "abort", "unreserve", "evict", "reclaim", "claim", "release":
+		return true
+	default:
+		return false
+	}
+}
+
+func terminalLeaseState(state LeaseState) bool {
+	return state == LeaseReleased || state == LeaseExpired || state == LeaseFailed
+}
+
+func validTransitionOperation(transition LeaseTransition) bool {
+	liveSource := transition.FromState == LeasePending || transition.FromState == LeaseActive
+	switch transition.Operation {
+	case "reserve":
+		return transition.FromState == "" && transition.ToState == LeasePending
+	case "admit":
+		return transition.FromState == "" && transition.ToState == LeaseActive
+	case "activate":
+		return transition.FromState == LeasePending && transition.ToState == LeaseActive
+	case "complete":
+		return transition.FromState == LeaseActive && transition.ToState == LeaseReleased
+	case "abort":
+		return liveSource && transition.ToState == LeaseFailed
+	case "unreserve":
+		return transition.FromState == LeasePending && transition.ToState == LeaseFailed
+	case "evict":
+		return transition.FromState == LeaseActive && transition.ToState == LeaseFailed
+	case "reclaim":
+		return liveSource && transition.ToState == LeaseExpired
+	case "claim", "release":
+		return liveSource && terminalLeaseState(transition.ToState)
+	default:
+		return false
+	}
+}
+
+// ValidateLeaseTransitionHistory validates a lease's persisted transition
+// history against its current state and start time. Empty history is valid for
+// legacy journals. Non-empty history must start at sequence 1, be contiguous,
+// have a creation record (empty FromState) or a live legacy suffix as its first
+// record, never follow a terminal state, end at the lease's current state, keep
+// non-decreasing timestamps at or after StartMillis, and use known operations
+// that match the state pair. Callers validate the lease state itself
+// separately.
+func ValidateLeaseTransitionHistory(l Lease) error {
+	history := l.TransitionHistory
+	if len(history) == 0 {
+		return nil
+	}
+	if len(history) > MaxLeaseTransitionHistory {
+		return fmt.Errorf("lease: %q has %d transition records, want at most %d", l.ID, len(history), MaxLeaseTransitionHistory)
+	}
+	var previousTo LeaseState
+	var previousAt int64
+	for index, transition := range history {
+		if transition.Sequence != index+1 {
+			return fmt.Errorf("lease: %q transition sequence %d at index %d, want %d", l.ID, transition.Sequence, index, index+1)
+		}
+		if !ValidLeaseState(transition.ToState) {
+			return fmt.Errorf("lease: %q transition %d has unknown to_state %q", l.ID, transition.Sequence, transition.ToState)
+		}
+		if transition.AtMillis < 0 || transition.AtMillis < l.StartMillis {
+			return fmt.Errorf("lease: %q transition %d at %d precedes lease start %d", l.ID, transition.Sequence, transition.AtMillis, l.StartMillis)
+		}
+		if index > 0 && transition.AtMillis < previousAt {
+			return fmt.Errorf("lease: %q transition %d at %d precedes prior transition at %d", l.ID, transition.Sequence, transition.AtMillis, previousAt)
+		}
+		if index > 0 && terminalLeaseState(previousTo) {
+			return fmt.Errorf("lease: %q transition %d follows terminal state %q", l.ID, transition.Sequence, previousTo)
+		}
+		if transition.FromState == "" {
+			if index != 0 {
+				return fmt.Errorf("lease: %q transition %d has empty from_state after the first record", l.ID, transition.Sequence)
+			}
+			if transition.ToState != LeasePending && transition.ToState != LeaseActive {
+				return fmt.Errorf("lease: %q creation transition ends in %q, want pending or active", l.ID, transition.ToState)
+			}
+		} else {
+			if !ValidLeaseState(transition.FromState) {
+				return fmt.Errorf("lease: %q transition %d has unknown from_state %q", l.ID, transition.Sequence, transition.FromState)
+			}
+			if transition.FromState == transition.ToState {
+				return fmt.Errorf("lease: %q transition %d does not change state %q", l.ID, transition.Sequence, transition.ToState)
+			}
+			if index == 0 {
+				if terminalLeaseState(transition.FromState) {
+					return fmt.Errorf("lease: %q transition history starts from terminal state %q", l.ID, transition.FromState)
+				}
+			} else if transition.FromState != previousTo {
+				return fmt.Errorf("lease: %q transition %d starts at %q, want %q", l.ID, transition.Sequence, transition.FromState, previousTo)
+			}
+		}
+		if !KnownLeaseTransitionOperation(transition.Operation) {
+			return fmt.Errorf("lease: %q transition %d has unknown operation %q", l.ID, transition.Sequence, transition.Operation)
+		}
+		if !validTransitionOperation(transition) {
+			return fmt.Errorf("lease: %q transition %d cannot use operation %q for %q to %q", l.ID, transition.Sequence, transition.Operation, transition.FromState, transition.ToState)
+		}
+		previousTo = transition.ToState
+		previousAt = transition.AtMillis
+	}
+	if previousTo != l.State {
+		return fmt.Errorf("lease: %q transition history ends at %q, lease state is %q", l.ID, previousTo, l.State)
+	}
+	return nil
 }
 
 // Snapshot is an immutable view of the directory at one instant.

@@ -39,13 +39,18 @@ require a code-owner review while the project is solo.
 [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that waits for
 `build and test`, `modules and provenance`, `repository guards`, `image matrix
 build and smoke`, `dco sign-off`, and `kind active-loop chart`. A failure in any
-of them fails the gate. Only `dco sign-off` may
-skip, and only on a non-pull-request event; any other skipped result fails the
-gate. The `historical checks` job runs on the same workflow triggers but is not
-required and is not a dependency of `ci gate`. `dependency review` runs on
-every pull request, and `codeql gate` is the aggregate job over the root,
-kube-scheduler, DRA, and etcd-backend analyses in the CodeQL workflow. The
-job-level and workflow-level skip rules are documented in [ci.md](ci.md).
+of them fails the gate. Only `dco sign-off` may skip, and only on a
+non-pull-request event; any other skipped result fails the gate.
+
+The `historical checks` job runs on the same workflow triggers but is not
+required and is not a dependency of `ci gate`. Its govulncheck and other full
+history checks never block merge.
+
+`dependency review` runs on every pull request. `codeql gate` is the aggregate
+job over the root, kube-scheduler, DRA, etcd-backend, and etcd-adapter analyses
+in the CodeQL workflow. Required `repository guards` include the ruleset, layout,
+Actionlint, markdownlint, and documentation-style checks. The job-level and
+workflow-level skip rules are documented in [ci.md](ci.md).
 
 Keeping one aggregate CI context means a new `ci` job does not require a
 ruleset edit as long as the gate depends on it. Do not add individual `ci`

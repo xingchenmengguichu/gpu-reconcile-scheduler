@@ -47,12 +47,12 @@ go run ./cmd/gpu-reconcile-scheduler sim -scenario trace
 
 | Scenario | What it shows | Evidence |
 |---|---|---|
-| `reconcile` | Pre-bind gate rejects a declared-fit placement that the measurement cannot satisfy | [evidence/reconcile-gate.md](../../evidence/reconcile-gate.md) |
-| `interference` | Sensitive pods avoid a noisy card when the score uses measured load | [evidence/interference-placement.md](../../evidence/interference-placement.md) |
-| `reclaim` | An idle lease expires and returns its capacity in one operation | [evidence/idle-reclaim.md](../../evidence/idle-reclaim.md) |
-| `ledger` | A cumulative ledger reduces deviation against a target | [evidence/governance-ledger.md](../../evidence/governance-ledger.md) |
-| `real-gap` | Declared free memory overstates measured free memory by a fixed offset plus the hidden hold | [evidence/real-gap-anchor.md](../../evidence/real-gap-anchor.md) |
-| `dense` | Dense light-edge admission over 5,000 pods and 80 small cards compares declared-only, gate, and score | [evidence/dense-packing.md](../../evidence/dense-packing.md) |
+| `reconcile` | Active pre-bind gate rejects a declared-fit placement that the measurement cannot satisfy | [evidence/reconcile-gate.md](../../evidence/reconcile-gate.md) |
+| `interference` | Frozen historical neighbor-choice demo: sensitive pods avoid a noisy card when the score uses measured load | [evidence/interference-placement.md](../../evidence/interference-placement.md) |
+| `reclaim` | Frozen legacy timer demo: an idle lease expires and returns capacity; active leases require evidence and are not timer-reclaimed | [evidence/idle-reclaim.md](../../evidence/idle-reclaim.md) |
+| `ledger` | Frozen historical count-only demo: a cumulative ledger reduces deviation against a target | [evidence/governance-ledger.md](../../evidence/governance-ledger.md) |
+| `real-gap` | Active arithmetic anchor: declared free memory overstates measured free memory by a fixed offset plus the hidden hold | [evidence/real-gap-anchor.md](../../evidence/real-gap-anchor.md) |
+| `dense` | Frozen historical dense light-edge admission over 5,000 pods and 80 small cards compares declared-only, gate, and score | [evidence/dense-packing.md](../../evidence/dense-packing.md) |
 | `trace` | A 1,000-pod deterministic trace compares declared-only, gate, and gate-plus-score; its final stale window is empty (n/a) and cumulative occupancy deviation is 3.20 pp | [evidence/trace-replay.md](../../evidence/trace-replay.md) |
 
 ## Read the output
@@ -93,16 +93,20 @@ The server speaks newline-delimited JSON-RPC over stdio and exposes read-only
 tools for the scenarios, the gate explanation, card scoring, and the default
 configuration. See [docs/integrations/mcp.md](../integrations/mcp.md).
 
-## Run the operator console
+## Run the operator console (legacy, frozen)
+
+> The operator console is frozen legacy `extender`-mode tooling, not part of the active loop. Helm `activeLoop` rejects `admin.enabled`; active-loop deployments use Prometheus/Grafana, `/readyz`, `/metrics`, and CLI read-only diagnostics instead.
+
+The admin listener is disabled by default. The panel shows actual card state only when the extender also receives `-telemetry-snapshot` or `-telemetry-dir`; without a telemetry source it has no live status. The active-loop deployment is not this panel.
 
 ```bash
 export EXTENDER_ADMIN_TOKEN="$(openssl rand -hex 16)"
 go run ./cmd/gpu-reconcile-scheduler extender \
-  -addr=:8080 -admin-addr=127.0.0.1:8081 -admin-token="$EXTENDER_ADMIN_TOKEN"
+  -addr=:8080 -admin-addr=127.0.0.1:8081 -admin-token="$EXTENDER_ADMIN_TOKEN" \
+  -telemetry-snapshot /path/telemetry.json
 ```
 
-Open <http://127.0.0.1:8081/ui>. The admin listener is separate and disabled by
-default. See [docs/operations/control-panel.md](../operations/control-panel.md).
+Open <http://127.0.0.1:8081/ui>. See [docs/operations/control-panel.md](../operations/control-panel.md).
 
 ## Run the observability stack
 

@@ -40,6 +40,7 @@ render \
   --set activeLoop.credentials.existingSecret=ci-active-credentials \
   --set activeLoop.leaseGateController.webhook.tls.existingSecret=ci-webhook-tls \
   --set activeLoop.leaseGateController.webhook.caBundle=Y2ktY2EtYnVuZGxl \
+  --set activeLoop.telemetry.hostPath=/var/lib/gpu-reconcile/telemetry \
   --set image.digest="$active_digest" \
   --set leaseController.image.repository=registry.example/lease-controller \
   --set leaseController.image.digest="$active_digest" \

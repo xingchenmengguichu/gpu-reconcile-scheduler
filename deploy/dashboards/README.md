@@ -6,8 +6,12 @@ Four Grafana dashboards cover the scheduler. They share the tag set `gpu`, `sche
 |---|---|---|
 | `overview.json` | `gpu-reconcile-overview` | Traffic, decisions, capacity, extender latency |
 | `reconcile.json` | `gpu-reconcile-reconcile` | Gap per card, decision reasons, feasibility failures |
-| `governance.json` | `gpu-reconcile-governance` | Fairness, leases, completion; requires the core exporter |
-| `operations.json` | `gpu-reconcile-operations` | Health, error ratio, configuration revision, switches, telemetry age, admission service health/leases/latency, active-loop gate-controller and observer readiness/actions, active alerts |
+| `governance.json` | `gpu-reconcile-governance` | Fairness, leases, completion; requires the reference core exporter |
+| `operations.json` | `gpu-reconcile-operations` | Health, error ratio, configuration revision, switches, telemetry age, admission service health/active leases/latency, active-loop gate-controller and observer readiness/actions, active alerts |
+
+The Governance dashboard and any reference-exporter panels are simulator /
+reference data, not active-loop measurements. The Operations admission row and
+Active loop row use the real admission, extender, and controller metrics.
 
 ## Layout
 
@@ -29,12 +33,15 @@ The JSON is hand-built, not imported from a community dashboard. It follows the 
 
 ## Import
 
-The local stack in `deploy/observability/` provisions the datasources and loads
-all four JSON files automatically:
+The local stack in `deploy/observability/` is a legacy extender/admission demo
+and provisions the datasources and loads all four JSON files automatically:
 
 ```bash
 docker compose -f deploy/observability/docker-compose.yaml up -d
 ```
+
+It is not the `activeLoop` stack. The active loop does not bundle Prometheus,
+Grafana, or Alertmanager; connect your own stack.
 
 Grafana UI manual import: **Dashboards → New → Import → Upload JSON**.
 
@@ -52,16 +59,49 @@ data:
     # contents of overview.json
 ```
 
+A Grafana dashboard sidecar can pick up a ConfigMap from the files:
+
+```bash
+kubectl create configmap gpu-reconcile-dashboards \
+  --from-file=deploy/dashboards/overview.json \
+  --from-file=deploy/dashboards/reconcile.json \
+  --from-file=deploy/dashboards/governance.json \
+  --from-file=deploy/dashboards/operations.json \
+  -n monitoring
+kubectl label configmap gpu-reconcile-dashboards grafana_dashboard=1 -n monitoring
+```
+
 The dashboards assume a Prometheus datasource. Set the `datasource` variable
-after import. The Operations dashboard also needs an Alertmanager datasource
-for the alert list panel.
+after import. The Operations dashboard also needs a Grafana Alertmanager
+datasource for the alert list panel; without one that panel shows no data.
+
+## Active-loop monitoring
+
+The `activeLoop` chart renders the admission, extender, lease-gate controller,
+and observer Pods with scrape annotations and Services with named ports. The
+collector is a DaemonSet that writes the shared telemetry snapshot; it has no
+metrics listener or scrape annotations.
+
+- With `observability.serviceMonitor.enabled=true` (Prometheus Operator), the
+  ServiceMonitor uses `jobLabel: app.kubernetes.io/component`, yielding the
+  `admission`, `extender`, `lease-gate-controller`, and `observer` job labels
+  used by the dashboards and alerts. It exposes both `http` and `metrics`
+  endpoints; the operator skips a port absent on a Service.
+- Without the ServiceMonitor, annotation-based discovery does not set `job` to
+  the component name. Add a relabel rule that copies
+  `__meta_kubernetes_pod_label_app_kubernetes_io_component` into `job`.
+- Deploy an Alertmanager datasource in Grafana and select it in the
+  Operations dashboard variable for the alert list.
+- `observability.prometheusRule.enabled=true` provides the matching alert
+  rules; the chart does not install Prometheus Operator CRDs or the monitoring
+  stack itself.
 
 ## Requirements
 
 - The extender must be scraped at `/metrics`; see [docs/operations/metrics.md](../../docs/operations/metrics.md).
-- The Governance dashboard needs the core metrics. Run the reference exporter with `gpu-reconcile-scheduler exporter -addr=:9090` and scrape it; a production deployment replaces it with the scheduler adapter. The dashboard states this at the top.
-- The Operations dashboard needs the file exporter or a real adapter for telemetry metrics, plus Alertmanager for the alert list.
-- The operator console is a separate admin listener; see [docs/operations/control-panel.md](../../docs/operations/control-panel.md). It is disabled by default.
+- The Governance dashboard needs the reference core metrics. Run `gpu-reconcile-scheduler exporter -addr=:9090` and scrape it; the panel states this. These metrics are synthetic and not active-loop measurements.
+- The Operations dashboard's admission and Active loop rows use real admission, extender, and controller metrics. The telemetry age panel needs the file exporter or a real adapter, and the alert list needs Alertmanager.
+- The active loop has no operator console. Read-only diagnosis uses `/status`, `/metrics`, and the `status` CLI. The frozen legacy console on the admin listener is documented in [docs/operations/control-panel.md](../../docs/operations/control-panel.md) and is disabled by default.
 
 ## Adding a panel
 

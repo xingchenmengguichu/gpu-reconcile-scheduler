@@ -119,6 +119,20 @@ func renderSummary(rows []metricRow, csvData []byte, repeatMatches bool) []byte 
 	fmt.Fprintf(&builder, "rows=%d\n", len(rows))
 	fmt.Fprintf(&builder, "checks=%d\n", len(rows))
 	fmt.Fprintf(&builder, "failures=%d\n", failures)
+	fmt.Fprintf(&builder, "timer_arm_require_freshness=%t\n", timerArmRequireFreshness)
+	fmt.Fprintf(&builder, "timer_arm_require_fresh_activation=%t\n", timerArmRequireFreshActivation)
+	fmt.Fprintf(&builder, "timer_arm_named_callers=%t\n", timerArmNamedCallers)
+	fmt.Fprintf(&builder, "timer_arm_require_terminal_evidence=%t\n", timerArmRequireTerminalEvidence)
+	fmt.Fprintf(&builder, "timer_arm_active_identity_policy=%t\n", timerArmActiveIdentityPolicy)
+	fmt.Fprintf(&builder, "evidence_arm_require_freshness=%t\n", evidenceArmRequireFreshness)
+	fmt.Fprintf(&builder, "evidence_arm_require_fresh_activation=%t\n", evidenceArmRequireFreshActivation)
+	fmt.Fprintf(&builder, "evidence_arm_named_callers=%t\n", evidenceArmNamedCallers)
+	fmt.Fprintf(&builder, "evidence_arm_require_terminal_evidence=%t\n", evidenceArmRequireTerminalEvidence)
+	fmt.Fprintf(&builder, "evidence_arm_active_identity_policy=%t\n", evidenceArmActiveIdentityPolicy)
+	fmt.Fprintf(&builder, "matched_control_non_evidence_configuration=%t\n",
+		timerArmRequireFreshness == evidenceArmRequireFreshness &&
+			timerArmRequireFreshActivation == evidenceArmRequireFreshActivation &&
+			timerArmNamedCallers == evidenceArmNamedCallers)
 	fmt.Fprintf(&builder, "premature_release_timer_only=%d\n", prematureReleaseTimer)
 	fmt.Fprintf(&builder, "premature_reuse_timer_only=%d\n", prematureReuseTimer)
 	fmt.Fprintf(&builder, "premature_release_evidence_gated=%d\n", prematureReleaseEvidence)

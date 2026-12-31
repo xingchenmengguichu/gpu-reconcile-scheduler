@@ -263,7 +263,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := h.store.Snapshot()
-	now := time.Now().UnixMilli()
+	now := h.nowMillis()
 	role := AdminRoleAdmin
 	if principal, ok := AdminPrincipalFromContext(r.Context()); ok {
 		role = principal.Role
@@ -293,17 +293,15 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	ready := true
-	reason := ""
+	catalog, reason := h.standardReadiness(now)
+	ready := reason == ""
 	var overviewCards []model.Card
 	switch {
 	case h.snapshotPath != "" && h.snapshotDir != "":
-		ready = false
-		reason = "telemetry snapshot and directory are both configured"
 		overview.Telemetry.Configured = true
 		overview.Telemetry.State = "error"
 		overview.Telemetry.Source = "ambiguous"
-		overview.Telemetry.LastError = reason
+		overview.Telemetry.LastError = boundedOverviewError(reason, h.snapshotPath, h.snapshotDir)
 	case h.snapshotPath != "":
 		overview.Telemetry.Configured = true
 		overview.Telemetry.Source = "snapshot"
@@ -311,24 +309,16 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 		overview.Telemetry.Configured = true
 		overview.Telemetry.Source = "directory"
 	}
-	if !overview.Telemetry.Configured {
-		if h.requireTelemetry {
-			ready = false
-			reason = "no telemetry source configured"
-		}
-	} else if ready {
-		cards, err := h.standardCards()
-		if err != nil {
-			ready = false
-			reason = err.Error()
+	if overview.Telemetry.Configured && overview.Telemetry.State != "error" {
+		if catalog == nil {
 			overview.Telemetry.State = "error"
-			overview.Telemetry.LastError = boundedOverviewError(err.Error(), h.snapshotPath, h.snapshotDir)
+			overview.Telemetry.LastError = boundedOverviewError(reason, h.snapshotPath, h.snapshotDir)
 		} else {
 			overview.Telemetry.State = "ok"
-			overviewCards = cards
-			gate := h.standardGate()
+			overviewCards = standardCatalogCardList(catalog)
+			gate := h.standardGateAt(now)
 			var newest int64
-			for _, card := range cards {
+			for _, card := range overviewCards {
 				if cardStaleForGate(card, gate) {
 					overview.Telemetry.StaleCards++
 				} else {

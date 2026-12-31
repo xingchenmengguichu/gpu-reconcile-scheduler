@@ -85,18 +85,21 @@ larger than the threshold is written to an empty current file rather than
 looping.
 
 The rotated segments are ordinary audit files with the same format and mode.
-Operators must archive or ship them before they age out; the service does not
+Operators must archive or ship them before they age out. The service does not
 upload them, and it deletes segments beyond `auditBackups` during rotation.
+
 `-audit-compress` (Helm `admission.auditCompress`, default `false`) gzips newly
-rotated segments as `<path>.N.gz` after the atomic `.N` rename, then removes
+rotated segments as `<path>.N.gz` after the atomic `.N` rename. It then removes
 the plain `.N` and fsyncs the directory; it requires `-audit-log` and
 `-audit-max-bytes > 0`. Existing plain `.N` segments remain readable, shift
 without recompression, and age out normally, so compression can be enabled on
-an existing log. A crash between installing identical `.N.gz` and removing the
-plain `.N` is healed on open by verifying the decompressed bytes match and
-removing the duplicate plain file; a differing or corrupt plain/gzip pair,
-corrupt gzip, or a sequence/format error still fails closed. Compression is not
-encryption or tamper-evidence.
+an existing log.
+
+A crash between installing identical `.N.gz` and removing the plain `.N` is
+healed on open by verifying the decompressed bytes match and removing the
+duplicate plain file. A differing or corrupt plain/gzip pair, corrupt gzip, or a
+sequence/format error still fails closed. Compression is not encryption or
+tamper-evidence.
 
 `gpu-reconcile-scheduler backup create -audit-log <path>` discovers and
 includes the current file plus contiguous `.1..N` segments (plain or `.gz`) in
@@ -112,12 +115,13 @@ and does not delete audit records.
 rotation backup before appending. An unknown field, missing `kind`, a
 non-contiguous or duplicate `sequence`, multiple JSON values on one line,
 negative timestamp, empty line, truncated trailing line, missing `.1` while
-older backups exist, or a sequence gap between backups/current fails startup
-instead of silently rewriting or dropping audit history. If the current file
-is missing or empty after a rotation crash, the sequence resumes from the
-newest surviving backup. A crash during an append can leave at most a
-truncated last line; copy the file aside, inspect it, and truncate the partial
-line only after an explicit decision, or restore from backup. A partial write
+older backups exist, or a sequence gap between backups and the current file
+fails startup instead of silently rewriting or dropping audit history.
+
+If the current file is missing or empty after a rotation crash, the sequence
+resumes from the newest surviving backup. A crash during an append can leave at
+most a truncated last line; copy the file aside, inspect it, and truncate the
+partial line only after an explicit decision, or restore from backup. A partial write
 or rotation failure during runtime is repaired or latched as broken so
 subsequent appends fail instead of corrupting the log.
 

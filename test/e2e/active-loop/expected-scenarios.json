@@ -13,7 +13,7 @@
     {"name": "admission_outage_fail_closed", "minimum_checks": 7},
     {"name": "succeeded_pod_complete", "minimum_checks": 7},
     {"name": "observer_hydration_after_pod_gone", "minimum_checks": 6},
-    {"name": "admission_restart_state", "minimum_checks": 12},
+    {"name": "admission_restart_state", "minimum_checks": 13},
     {"name": "persistent_journal", "minimum_checks": 8},
     {"name": "collector_fixture_telemetry", "minimum_checks": 5},
     {"name": "unsatisfiable_unscheduled_timeout", "minimum_checks": 9},

@@ -3093,6 +3093,8 @@ if lease.get("pod_id") != "default/admission-restart":
     raise SystemExit(f"bound-pending pod_id mismatch: {lease}")
 if int(lease.get("pod_bound_millis") or 0) <= 0:
     raise SystemExit(f"bound-pending lease has no pod_bound_millis: {lease}")
+if "transition_history" in lease:
+    raise SystemExit(f"live lease leaked transition_history: {lease}")
 PY
 then
   fail_check "bound-pending lease is not visible before admission restart"
@@ -3214,6 +3216,38 @@ if lease.get("state") != "released":
 PY
 then
   fail_check "terminal lease did not survive admission restart"
+fi
+pass_check
+if ! python3 - "$(admission_status)" "$restart_lease_id" <<'PY'
+import json, sys
+status = json.loads(sys.argv[1])
+lease_id = sys.argv[2]
+matches = [lease for lease in status.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1:
+    raise SystemExit(f"terminal lease lost after admission restart: {matches}")
+lease = matches[0]
+history = lease.get("transition_history")
+expected = [
+    (1, None, "pending", "reserve", "admission-restart-create"),
+    (2, "pending", "active", "activate", "admission-restart-activate"),
+    (3, "active", "released", "complete", "admission-restart-complete"),
+]
+if not isinstance(history, list) or len(history) != len(expected):
+    raise SystemExit(f"terminal lease transition_history is not the complete chain: {lease}")
+for index, (sequence, from_state, to_state, operation, request_id) in enumerate(expected):
+    entry = history[index]
+    if (entry.get("sequence") != sequence or entry.get("from_state") != from_state or
+            entry.get("to_state") != to_state or entry.get("operation") != operation or
+            entry.get("request_id") != request_id):
+        raise SystemExit(
+            f"transition_history[{index}] = {entry}, want {sequence}/{from_state}/{to_state}/{operation}/{request_id}"
+        )
+times = [entry.get("at_millis") for entry in history]
+if any(not isinstance(value, int) for value in times) or times != sorted(times) or times[0] < int(lease.get("start_millis", 0)):
+    raise SystemExit(f"transition_history timestamps are not monotonic from start_millis: {times}")
+PY
+then
+  fail_check "terminal lease transition history is not the complete reserve-activate-complete chain after restart"
 fi
 pass_check
 live="$(admission_live_leases)"

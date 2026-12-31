@@ -1,0 +1,3 @@
+# No current documents are pending. The active documentation manifest is
+# hack/doc-style-files.txt. Historical, evidence, release, and archive pages are
+# exempt from the current-document style check.

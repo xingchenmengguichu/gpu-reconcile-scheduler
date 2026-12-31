@@ -1,9 +1,9 @@
 name: e2e
 
 # The e2e smoke is optional and is not part of the required ci gate. Path
-# filters mean GitHub shows no run at all when no matching file changed;
-# adding the `e2e` label does not bypass them. Push a matching path, dispatch
-# the workflow manually, or wait for the weekly schedule to force a run.
+# filters mean GitHub shows no run at all when no matching file changed; no
+# label trigger is configured. Push a matching path, dispatch the workflow
+# manually, or wait for the weekly schedule to force a run.
 on:
   schedule:
     - cron: "23 4 * * 3"
@@ -23,7 +23,7 @@ on:
       - "go.sum"
       - ".github/workflows/e2e.yml"
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
     paths:
       - "cmd/gpu-reconcile-scheduler/**"
       - "pkg/**"

@@ -18,15 +18,26 @@
 {{- if lt $extenderDeclaredMaxAgeMillis 0 }}
 {{- fail "extender.declaredMaxAgeMillis must be >= 0" }}
 {{- end }}
+{{- if not (kindIs "invalid" $extender.reconcileEnabled) }}
+{{- if not (kindIs "bool" $extender.reconcileEnabled) }}
+{{- fail "extender.reconcileEnabled must be true, false, or null" }}
+{{- end }}
+{{- if not $extender.reconcileEnabled }}
+{{- fail "extender.reconcileEnabled=false is not supported on the active path; omit it or set true" }}
+{{- end }}
+{{- end }}
+{{- if not (kindIs "bool" $extender.allowNoMaxAge) }}
+{{- fail "extender.allowNoMaxAge must be a boolean" }}
+{{- end }}
 {{- $extenderRequireFreshness := $extender.requireFreshness | default false }}
-{{- $extenderAllowNoMaxAge := $extender.allowNoMaxAge | default false }}
+{{- $extenderAllowNoMaxAge := $extender.allowNoMaxAge }}
+{{- if $extenderAllowNoMaxAge }}
+{{- fail "extender.allowNoMaxAge=true is not accepted on the active path" }}
+{{- end }}
 {{- $extenderRequireSliceAccounting := $extender.requireSliceAccounting | default false }}
 {{- $extenderMaxAgeText := trim (toString $extender.maxAge) }}
-{{- if and $extenderRequireFreshness (not $extenderAllowNoMaxAge) (or (eq $extenderMaxAgeText "0") (eq $extenderMaxAgeText "0s") (eq $extenderMaxAgeText "0ms")) }}
-{{- fail "extender.requireFreshness requires positive extender.maxAge unless extender.allowNoMaxAge is true" }}
-{{- end }}
-{{- if and (or $extenderRequireFreshness $extenderRequireSliceAccounting) (not (kindIs "invalid" $extender.reconcileEnabled)) (not $extender.reconcileEnabled) }}
-{{- fail "extender.requireFreshness and extender.requireSliceAccounting require extender.reconcileEnabled=true" }}
+{{- if ne $extenderMaxAgeText "" }}
+{{- include "gpu-reconcile-scheduler.requirePositiveDuration" (dict "name" "extender.maxAge" "value" $extenderMaxAgeText) }}
 {{- end }}
 {{- $admissionDeclaredMaxAgeMillis := int64 0 }}
 {{- if not (kindIs "invalid" .Values.admission.declaredMaxAgeMillis) }}{{- $admissionDeclaredMaxAgeMillis = int64 .Values.admission.declaredMaxAgeMillis }}{{- end }}
@@ -34,7 +45,13 @@
 {{- fail "admission.declaredMaxAgeMillis must be >= 0" }}
 {{- end }}
 {{- $admissionRequireFreshness := .Values.admission.requireFreshness | default false }}
-{{- $admissionAllowNoMaxAge := .Values.admission.allowNoMaxAge | default false }}
+{{- if not (kindIs "bool" .Values.admission.allowNoMaxAge) }}
+{{- fail "admission.allowNoMaxAge must be a boolean" }}
+{{- end }}
+{{- $admissionAllowNoMaxAge := .Values.admission.allowNoMaxAge }}
+{{- if $admissionAllowNoMaxAge }}
+{{- fail "admission.allowNoMaxAge=true is not accepted on the active path" }}
+{{- end }}
 {{- $admissionRequireFreshActivation := .Values.admission.requireFreshActivation | default false }}
 {{- $admissionRequireActivationWindow := .Values.admission.requireActivationWindow | default false }}
 {{- $admissionRequireTerminalEvidence := .Values.admission.requireTerminalEvidence | default false }}
@@ -53,8 +70,8 @@
 {{- end }}
 {{- $admissionRequireSliceAccounting := .Values.admission.requireSliceAccounting | default false }}
 {{- $admissionMaxAgeText := trim (toString .Values.admission.maxAge) }}
-{{- if and $admissionRequireFreshness (not $admissionAllowNoMaxAge) (or (eq $admissionMaxAgeText "0") (eq $admissionMaxAgeText "0s") (eq $admissionMaxAgeText "0ms")) }}
-{{- fail "admission.requireFreshness requires positive admission.maxAge unless admission.allowNoMaxAge is true" }}
+{{- if ne $admissionMaxAgeText "" }}
+{{- include "gpu-reconcile-scheduler.requirePositiveDuration" (dict "name" "admission.maxAge" "value" $admissionMaxAgeText) }}
 {{- end }}
 {{- if .Values.admission.enabled }}
 {{- if eq $admissionEvidenceMaxAge "" }}

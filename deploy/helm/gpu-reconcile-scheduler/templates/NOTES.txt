@@ -24,6 +24,14 @@ The mutating webhook injects the lease scheduling gate and schedulerName
 {{ .Values.activeLoop.schedulerName }} for selected namespaces. Point the extender
 scheduler at Service {{ $fullname }} and enable the gate controller enrollment
 path before submitting GPU Pods.
+{{- if not (.Values.activeLoop.leaseGateController.webhook.objectSelector | default dict) }}
+
+WARNING: activeLoop.leaseGateController.webhook.objectSelector is empty with
+failurePolicy=Fail. Every Pod CREATE in the selected namespace(s) is sent to
+the lease-gate webhook, so any webhook outage blocks unrelated Pods too. Set
+activeLoop.leaseGateController.webhook.objectSelector to an explicit selector
+for enrolled GPU Pods when other Pods share the selected namespaces.
+{{- end }}
 
 Single-node, single-writer, no leader election, and no HA: rollouts use
 Recreate and each Deployment has a maxUnavailable=0 PodDisruptionBudget.
@@ -117,6 +125,11 @@ Check readiness:
 
 Forward the HTTP port:
   kubectl -n {{ .Release.Namespace }} port-forward service/{{ $fullname }} 8080:8080
+{{- if .Values.admin.enabled }}
+
+Forward the admin port:
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ $fullname }} {{ .Values.admin.port | default 9091 }}:{{ .Values.admin.port | default 9091 }}
+{{- end }}
 
 Health check:
   curl -fsS http://127.0.0.1:8080/healthz

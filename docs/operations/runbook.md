@@ -378,39 +378,48 @@ The controller recorded one or more operation errors in the last ten minutes.
 ## Chart deployment of reservation-controller
 
 `reservationController.enabled=true` renders one replica with `Recreate`, a
-ReadWriteOnce state volume (fsGroup 65532), `/healthz` liveness and `/readyz`
-readiness (requires a recent successful reconcile), optional metrics/control TLS
-via `reservationController.tls`, optional ServiceMonitor, conditional reservation
-rules, and (when `createWorkloads=true`) namespace RBAC plus node-get
-ClusterRole. The chart requires either `reservationController.inputsConfigMap`
-(keys such as `snapshot.json` and `device-map.json`, optional `topology.json`)
-or `allowStateVolumeInputs=true` with files mounted under the state volume, and
-requires `admission.enabled=true` or an explicit `reservationController.admissionURL`.
-When `networkPolicy.enabled=true`, the chart adds ingress for the reservation
-metrics port. SMTP credentials belong in an existing Secret referenced by
-`extraEnvFrom`. Opt-in `reservationController.holdSafePlanning=true` and
+ReadWriteOnce state volume (fsGroup 65532), `/healthz` liveness, and `/readyz`
+readiness that requires a recent successful reconcile. It also renders optional
+metrics/control TLS via `reservationController.tls`, an optional ServiceMonitor,
+conditional reservation rules, and, when `createWorkloads=true`, namespace RBAC
+plus a node-get ClusterRole.
+
+The chart requires either `reservationController.inputsConfigMap` (keys such as
+`snapshot.json` and `device-map.json`, with optional `topology.json`) or
+`allowStateVolumeInputs=true` with files mounted under the state volume. It
+requires `admission.enabled=true` or an explicit
+`reservationController.admissionURL`. When `networkPolicy.enabled=true`, the
+chart adds ingress for the reservation metrics port. SMTP credentials belong in
+an existing Secret referenced by `extraEnvFrom`.
+
+Opt-in `reservationController.holdSafePlanning=true` and
 `reservationController.strictHardEnd=true` render `-hold-safe-planning` and
 `-strict-hard-end`; both default false and preserve legacy planning. Admission
-mode supports opt-in `admission.requireTerminalEvidence`,
-`admission.requireFreshActivation`, `admission.requireFreshness`,
-`admission.requireActivationWindow`, and `admission.requireSliceAccounting` in
-both file and etcd modes; strict terminal evidence requires clients to send
-`PodGone` and `DeviceReleased` on active `/complete` and `/abort`
-(legacy defaults unchanged). Optional render-only `leaseController` and
-one-shot `placementController` components render their controllers with RBAC,
-read-only/non-root security contexts, and probes; both default disabled and are
-not a real-cluster deployment claim. With `admission.etcd.enabled=true`, multi-replica renders default to a
+supports opt-in `requireTerminalEvidence`, `requireFreshActivation`,
+`requireFreshness`, `requireActivationWindow`, and `requireSliceAccounting` in
+both file and etcd modes. Strict terminal evidence requires clients to send
+`PodGone` and `DeviceReleased` on active `/complete` and `/abort`; legacy
+defaults are unchanged.
+
+Optional render-only `leaseController` and one-shot `placementController`
+components render their controllers with RBAC, read-only/non-root security
+contexts, and probes. Both default disabled and are not a real-cluster
+deployment claim.
+
+With `admission.etcd.enabled=true`, multi-replica renders default to a
 `policy/v1` PodDisruptionBudget (`minAvailable: 1`), preferred pod
 anti-affinity, and a `ScheduleAnyway` topology spread on
-`kubernetes.io/hostname`; required separation (`mode: required` /
-`DoNotSchedule`) is an explicit opt-in for clusters with enough nodes, and each
-control can be disabled. Single-replica etcd and file/legacy renders emit none
-of these. The chart is still render-tested only; it is not an owner-cluster HA
-claim. Local validation can run `ETCD_BIN=<etcd-v3.7.5> bash
-backends/etcd/run-local-etcd-tests.sh`; with `etcdctl`/`etcdutl` beside the
-binary it also runs the two-process pause/resume takeover and snapshot
+`kubernetes.io/hostname`. Required
+separation (`mode: required` or `DoNotSchedule`) is an explicit opt-in for
+clusters with enough nodes, and each control can be disabled. Single-replica
+etcd and file/legacy renders emit none of these. The chart is still render-tested
+only; it is not an owner-cluster HA claim.
+
+Local validation can run `ETCD_BIN=<etcd-v3.7.5> bash
+backends/etcd/run-local-etcd-tests.sh`. With `etcdctl` and `etcdutl` beside the
+binary, it also runs the two-process pause/resume takeover and snapshot
 save/restore drill. This is a test harness, not an operator backup/restore
-procedure; RFC 0003 and ADR 0004 keep the operator workflow and shared audit
+procedure. RFC 0003 and ADR 0004 keep the operator workflow and shared audit
 sink outside the repository.
 
 With

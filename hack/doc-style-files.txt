@@ -1,0 +1,42 @@
+# Current documentation checked by hack/verify-doc-style.py.
+# Historical pages, evidence pages, release records, archive files, and
+# experiment records stay out of this list.
+README.md
+README.zh-CN.md
+ROADMAP.md
+docs/glossary.md
+docs/scope.md
+docs/style-guide.md
+docs/architecture/closed-loop-trace.md
+docs/architecture/contribution-and-closure.md
+docs/architecture/first-principles.md
+docs/architecture/formal-contract.md
+docs/architecture/lease-state-machine.md
+docs/architecture/math-model.md
+docs/architecture/negative-results.md
+docs/architecture/open-boundaries.md
+docs/architecture/overview.md
+docs/architecture/proof-obligations.md
+docs/architecture/repository-layout.md
+docs/architecture/requirements-traceability.md
+docs/getting-started/install.md
+docs/getting-started/quickstart.md
+docs/integrations/cli.md
+docs/integrations/kube-scheduler-extender.md
+docs/integrations/mcp.md
+docs/operations/alerting.md
+docs/operations/api-stability.md
+docs/operations/audit-log.md
+docs/operations/branch-protection.md
+docs/operations/ci.md
+docs/operations/collector.md
+docs/operations/control-panel.md
+docs/operations/metrics.md
+docs/operations/observability.md
+docs/operations/runbook.md
+docs/security/scan-limitations.md
+deploy/active-loop/README.md
+deploy/dashboards/README.md
+deploy/helm/gpu-reconcile-scheduler/README.md
+deploy/scheduler/active-loop/README.md
+test/e2e/active-loop/README.md

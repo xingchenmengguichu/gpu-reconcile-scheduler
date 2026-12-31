@@ -3,23 +3,30 @@
 > **Historical frozen scope.** The operator console belongs to the frozen
 > legacy `extender` compatibility mode and is not part of the active loop.
 > `docs/scope.md` lists the production control plane, including this console,
-> under frozen areas. Helm `activeLoop` rejects `admin.enabled` with
-> `admin.enabled is only supported in extender mode`, and no active-loop
-> template deploys this listener. Active-loop runtime visibility comes from
-> Prometheus/Grafana, the scheduling listener's `/readyz` and `/metrics`, and
-> read-only CLI diagnostics instead of this console. Maintenance changes here
-> keep the legacy console truthful and safe; they do not wire it into the
+> under frozen areas. The active loop has no built-in panel: Helm `activeLoop`
+> rejects `admin.enabled` (`admin.enabled is only supported in the legacy
+> extender mode; activeLoop uses the shared telemetry volume`), and no
+> active-loop template deploys this listener. Active-loop runtime visibility
+> comes from Prometheus/Grafana, component `/readyz` and `/metrics`, and the
+> read-only `status` CLI command instead of this console. Maintenance changes
+> here keep the legacy console truthful and safe; they do not wire it into the
 > active loop.
 
-The extender can expose a small operator console on a separate listener. It is
-disabled by default. The console edits four runtime settings:
+The extender can expose a small operator console on a separate listener. The
+listener is disabled by default (`-admin-addr` empty). The console edits
+runtime settings:
 
 | Setting | Effect |
 |---|---|
-| `reconcile_enabled` | Turns the pre-bind gate on or off. Off admits declared-only fits; use only for a documented rollback. |
+| `reconcile_enabled` | Pre-bind gate switch. The `extender` command runs the strict active contract, so the gate must stay enabled; `PUT /admin/config` rejects `false` with `400` and `/admin/overview` reports `capabilities.can_disable_gate=false`. |
 | `margin_mib` | Headroom subtracted from measured free memory. |
-| `max_age_ms` | Maximum telemetry sample age. Zero disables the age check. |
+| `max_age_ms` | Maximum telemetry sample age. The strict active contract requires a positive value; `0` is rejected with `400` and `/admin/overview` reports `capabilities.can_zero_max_age=false`. |
 | `weights` | Interference, gap, and packing weights. At least one must be positive. |
+
+`capabilities.require_freshness` is `true` on the CLI listener; legacy library
+handlers that do not enable strict freshness may still report the permissive
+`can_disable_gate`/`can_zero_max_age` values. The server validation is
+authoritative, and the console mirrors the reported capabilities.
 
 Every accepted update increments `config_revision`, appends an audit entry, and
 sets `feature_enabled{feature="reconcile"}`. The console never changes the
@@ -27,85 +34,138 @@ directory, leases, or a cluster.
 
 ## Run
 
+`-admin-addr` defaults to empty, which disables the admin listener. Enabling it
+requires an admin credential: `-admin-token` (default from
+`EXTENDER_ADMIN_TOKEN`) or `-admin-auth-config`. Prefer the environment variable
+so the token is not part of the process arguments.
+
+### Local HTTP (loopback only)
+
+Plain HTTP is for `127.0.0.1` only; do not bind it to a shared interface.
+
 ```bash
 export EXTENDER_ADMIN_TOKEN="$(openssl rand -hex 16)"
-export EXTENDER_ADMIN_INGEST_TOKEN="$(openssl rand -hex 16)"
+gpu-reconcile-scheduler extender \
+  -addr=:8080 \
+  -admin-addr=127.0.0.1:8081
+```
+
+Open <http://127.0.0.1:8081/ui> and paste the token.
+
+### TLS
+
+Generate a local self-signed certificate with a `127.0.0.1` subject
+alternative name, or use `mkcert 127.0.0.1` and pass its outputs.
+
+```bash
+openssl req -x509 -newkey rsa:2048 -nodes -days 7 \
+  -keyout admin-tls.key \
+  -subj "/CN=127.0.0.1" \
+  -addext "subjectAltName=IP:127.0.0.1" > admin-tls.crt
+
+export EXTENDER_ADMIN_TOKEN="$(openssl rand -hex 16)"
 gpu-reconcile-scheduler extender \
   -addr=:8080 \
   -admin-addr=127.0.0.1:8081 \
-  -admin-token="$EXTENDER_ADMIN_TOKEN" \
-  -admin-ingest-token="$EXTENDER_ADMIN_INGEST_TOKEN" \
   -admin-tls-cert=admin-tls.crt \
   -admin-tls-key=admin-tls.key
 ```
 
+Open <https://127.0.0.1:8081/ui>. A browser warns until the certificate or its
+issuer is trusted; `mkcert 127.0.0.1` avoids the local warning. TLS requires both
+`-admin-tls-cert` and `-admin-tls-key` plus `-admin-addr`. Add
+`-admin-client-ca <pem>` and the TLS flags to require and verify a client
+certificate (mTLS); client certificates do not replace bearer authentication.
+Certificates are not hot-reloaded, and this is not a security certification.
+
+The token stays in the browser tab's session storage, not in a cookie or the
+page source. Prometheus metrics remain on the scheduling API listener
+(`/metrics` on `:8080` by default); the admin listener does not serve or proxy
+`/metrics` and the console does not link to it.
+
+### Tokens and identities
+
 Omitting `-admin-ingest-token` keeps the single-token behavior: telemetry
 ingestion also accepts the admin token. With both tokens set, the collector can
 use the ingest token for `POST /admin/telemetry` without gaining access to
-`/admin/config` or `/admin/audit`. Omitting `-admin-tls-cert`/`-admin-tls-key`
-keeps the admin listener on plain HTTP for backward compatibility; TLS requires
-both flags and `-admin-addr`. Add `-admin-client-ca <pem>` together with the
-admin TLS flags to require and verify a client certificate (mTLS); it requires
-`-admin-addr` and incomplete combinations fail startup. Client certificates do
-not replace bearer authentication. The default remains server-only TLS, Helm
-exposes `admin.tls.clientCASecret`/`admin.tls.clientCAKey`/
-`admin.tls.clientCAMountPath`, certificates are not hot-reloaded, and this is
-not a security certification.
+`/admin/config` or `/admin/audit`.
 
 An optional `-admin-auth-config` file (strict JSON, mounted read-only from a
-Secret; Helm `admin.authConfigSecret`/`admin.authConfigKey`/`admin.authConfigMountPath`)
-adds static named bearer identities with fixed roles `viewer` (GET config,
-overview, audit), `operator` (viewer plus PUT config), `ingest` (POST telemetry
-only), or `admin` (all admin routes). A viewer or operator session gets a
-read-only or writable console according to the server-returned
-`overview.access`; the admin listener remains authoritative. Legacy
+Secret; Helm `admin.authConfigSecret`/`admin.authConfigKey`/
+`admin.authConfigMountPath`) adds static named bearer identities:
+
+| Role | Allowed routes | `overview.access.can_write` |
+|---|---|---|
+| `viewer` | GET `/admin/config`, `/admin/overview`, `/admin/audit` | `false` |
+| `operator` | viewer routes plus PUT `/admin/config` | `true` |
+| `admin` | all admin routes | `true` |
+| `ingest` | POST `/admin/telemetry` only | no overview access |
+
+The overview reports the authenticated caller's `access.role` and
+`access.can_write`; the admin listener stays authoritative. Legacy
 `-admin-token` and `-admin-ingest-token` remain additive compatibility
-credentials with actor names `admin` and `ingest`; duplicate tokens are
-rejected and tokens are never logged or returned. The config file is checked
-for content changes and reloaded atomically; a valid reload swaps identities
-without restarting, while a corrupt, missing, oversized, or duplicate-union
-reload is rejected and keeps the previous identities serving.
+credentials with roles `admin` and `ingest` and actor names `admin` and
+`ingest`. Duplicate tokens are rejected and tokens are never logged or
+returned. The config file reloads atomically on content change: a valid reload
+swaps identities without restarting, while a corrupt, missing, oversized, or
+duplicate-union reload is rejected and keeps the previous identities serving.
 
 An `ingest` identity may optionally declare `"nodes":["node-a","node-b"]` to
-limit telemetry ingestion to those valid node names. Duplicate, empty, or
-invalid node names, an empty `nodes` array, and `nodes` on a non-`ingest` role
-fail startup. A scoped identity receives `403` for a node outside its list
-before any file write; legacy tokens and identities without `nodes` keep
-all-node compatibility. This is static per-node scoping, not full RBAC or token
-rotation.
+limit telemetry ingestion to those node names. Duplicate, empty, or invalid
+node names, an empty `nodes` array, and `nodes` on a non-`ingest` role fail
+startup. A scoped identity receives `403` for a node outside its list before
+any file write; legacy tokens and identities without `nodes` keep all-node
+compatibility. This is static per-node scoping, not full RBAC or token rotation.
+
+### Legacy Helm admin Service
+
+In the frozen extender chart (`activeLoop.enabled=false` and
+`admission.enabled=false`), `admin.enabled=true` requires
+`admin.existingSecret` (token key `admin.tokenKey`, default `token`). The chart
+renders an in-pod `-admin-addr=:<admin.port>` and exposes it as a ClusterIP
+Service; `admin.port` defaults to `9091`. The Service name is the chart fullname:
+the release name when it already contains `gpu-reconcile-scheduler`, otherwise
+`<release>-gpu-reconcile-scheduler`.
+
+```bash
+kubectl port-forward svc/<service-name> 9091:9091
+```
+
+Open `http://127.0.0.1:9091/ui` for plain HTTP, or `https://127.0.0.1:9091/ui`
+when `admin.tls.enabled=true` (the Secret needs `tls.crt`/`tls.key`; optional
+`admin.tls.clientCASecret` enables mTLS).
 
 An optional `-runtime-config-file <path>` persists runtime configuration to a
 strict JSON file (`schema_version: 1`, state, audit ring). An existing file is
-loaded at startup and takes precedence over startup weight/gate overrides;
-corrupt, truncated, unknown-field, invalid, trailing, or duplicate-key files
-fail startup without overwriting the file. Each update takes a same-host
-advisory lock on `<path>.lock`, reads the persisted revision under that lock,
-rejects a stale in-memory store with `ErrRevisionConflict` instead of
-overwriting a newer revision, then writes a temp file in the same directory,
-fsyncs it, renames it over the target, and fsyncs the directory; revision
-numbers and audit entries (actor, reason, old/new values) continue across
-restarts. Failures before the atomic rename (encode, temp write/chmod/fsync, or
-rename) return `500` and leave the in-memory state, revision, and audit ring
-unchanged. If the rename succeeds but the parent-directory fsync fails, the
-save is commit-uncertain: the new snapshot is on disk and the committed
-in-memory state, revision, and audit ring are retained rather than rolled
-back; the API reports `500` and the operator must use `Reload`/`GET
-/admin/config` to confirm the current revision before retrying. The advisory
-lock and revision check serialize cooperating local processes on one host (or
-a filesystem that honors advisory locks); they are not distributed fencing or
-multi-replica consistency, so deploy one host writer group and reload stale
-stores. Empty keeps the default process-local behavior that resets on restart.
-Helm enables the file with `admin.runtimeConfigFile` and mounts a
-ReadWriteOnce PVC at `admin.runtimeConfig.mountPath` (or
-`admin.runtimeConfig.existingClaim`) while keeping one replica and `Recreate`.
-`/admin/overview` reports `process_local: false` and a file-backed `persistence`
-description when enabled.
+loaded at startup and takes precedence over startup weight and gate overrides.
+Corrupt, truncated, unknown-field, invalid, trailing, or duplicate-key files
+fail startup without overwriting the file.
 
-Open <http://127.0.0.1:8081/ui> and paste the token. The token is kept in the
-browser tab's session storage, not in a cookie or the page source. Prometheus
-metrics remain on the scheduling API listener (`/metrics` on `:8080` by
-default); the admin listener does not serve or proxy `/metrics` and the console
-does not link to it.
+Each update takes a same-host advisory lock on `<path>.lock`, reads the
+persisted revision under that lock, and rejects a stale in-memory store with
+`ErrRevisionConflict` instead of overwriting a newer revision. It then writes a
+temp file in the same directory, fsyncs it, renames it over the target, and
+fsyncs the directory. Revision numbers and audit entries (actor, reason,
+old/new values) continue across restarts.
+
+Failures before the atomic rename (encode, temp write/chmod/fsync, or rename)
+return `500` and leave the in-memory state, revision, and audit ring unchanged.
+If the rename succeeds but the parent-directory fsync fails, the save is
+commit-uncertain. The new snapshot is on disk and the committed in-memory
+state, revision, and audit ring are retained rather than rolled back. The API
+reports `500`; the operator must use `Reload` or `GET /admin/config` to confirm
+the current revision before retrying.
+
+The advisory lock and revision check serialize cooperating local processes on
+one host (or a filesystem that honors advisory locks). They are not distributed
+fencing or multi-replica consistency, so deploy one host writer group and
+reload stale stores. Empty keeps the default process-local behavior that resets
+on restart.
+
+Helm enables the file with `admin.runtimeConfigFile` and mounts a ReadWriteOnce
+PVC at `admin.runtimeConfig.mountPath` (or `admin.runtimeConfig.existingClaim`)
+while keeping one replica and `Recreate`. `/admin/overview` reports
+`process_local: false` and a file-backed `persistence` description when enabled.
 
 ## Console behavior
 
@@ -114,12 +174,13 @@ does not link to it.
   cleared; it is never written back into the DOM, rendered, or logged. A page
   refresh with a stored token reconnects automatically without pre-filling the
   field. While connected, `Connect` is hidden until a new token is typed, at
-  which point it becomes `Switch token`. `Disconnect` clears the stored token
-  and resets the settings, overview, and audit view. A `401` clears the token
-  and returns the console to the disconnected state. Disconnecting or switching
+  which point it becomes `Switch token`.
+- **Disconnect and leave guards.** `Disconnect` clears the stored token and
+  resets the settings, overview, and audit view. A `401` clears the token and
+  returns the console to the disconnected state. Disconnecting or switching
   tokens with unsaved configuration edits or an audit reason asks for
-  confirmation first, and a `beforeunload` guard asks the browser to confirm
-  leaving the page while edits or an audit reason are unsaved.
+  confirmation first. A `beforeunload` guard asks the browser to confirm leaving
+  the page while edits or an audit reason are unsaved.
 - **Switch and fields.** `Gate enabled` is a native checkbox with
   `role="switch"`, synced `aria-checked`, visible On/Off text, and keyboard
   operation; it is disabled while connecting, loading, or saving. The numbers,
@@ -140,18 +201,19 @@ does not link to it.
   token input are disabled while a request is in flight; overlapping requests
   are prevented and stale responses are ignored.
 - **Errors and validation.** Client-side validation mirrors the server:
-  `margin_mib` and `max_age_ms` must be non-negative integers (`0` is valid),
-  each weight must be finite and `>= 0`, and the weight total must be finite
-  and greater than `0`. Invalid fields show inline messages, set
-  `aria-invalid`, and receive focus on submit. A rejected `PUT` keeps the local
-  edits and the previous server snapshot so the operator can correct and
-  retry. Full `Reload` discards unsaved edits and says so in the status message;
-  it asks for confirmation first when configuration edits or an audit reason
-  are unsaved. Requests
-  time out after 15 seconds. A failed audit refresh after a successful config
-  load or save is reported as a warning instead of replacing the success
-  message. After an ambiguous timeout, use `Reload` to confirm the server
-  revision before applying again.
+  `margin_mib` must be a non-negative integer; `max_age_ms` must be positive
+  when `capabilities.can_zero_max_age` is false (otherwise `0` is valid); each
+  weight must be finite and `>= 0`; and the weight total must be finite and
+  greater than `0`. Invalid fields show inline messages, set `aria-invalid`,
+  and receive focus on submit.
+- **Rejected writes, reload, and timeout.** A rejected `PUT` keeps the local
+  edits and the previous server snapshot so the operator can correct and retry.
+  Full `Reload` discards unsaved edits and says so in the status message; it
+  asks for confirmation first when configuration edits or an audit reason are
+  unsaved. Requests time out after 15 seconds. A failed audit refresh after a
+  successful config load or save is reported as a warning instead of replacing
+  the success message. After an ambiguous timeout, use `Reload` to confirm the
+  server revision before applying again.
 - **Status refresh.** `Refresh status` reloads only `GET /admin/overview` and
   `GET /admin/audit` and updates the `Updated HH:MM:SS UTC` timestamp. It never
   refetches `/admin/config`, so unsaved form edits, the dirty badge, and the
@@ -159,103 +221,91 @@ does not link to it.
   overview remains visible with a card-level error and the status message
   reports the failure. Full `Reload` remains the separate destructive action
   that refetches configuration, audit, and overview.
-- **Layout and audit.** The page is fully static HTML, CSS, and JavaScript
-  served from the embedded assets: no build step, external fonts, CDN, or
-  third-party dependencies. It follows light/dark `color-scheme`, stacks
-  fields and buttons on narrow screens, stacks the audit and flow tables into
-  labelled rows below 560px, and respects `prefers-reduced-motion`. Audit rows
-  and flow rows (cards, leases, reservations, notifications) are built with
-  DOM text nodes (`textContent`), never HTML injection; each flow cell carries
-  a real `.cell-label` span plus `.cell-value` so mobile rows keep their
-  column meaning when `thead` is hidden. Values from the API are rendered as
-  text. The audit table shows newest entries first,
-  includes `Time (UTC)`, `Actor`, `Revision`, `Reason`, `Fields`, and `Changes`
-  columns (empty reasons render as `—`), and has an explicit empty state.
-  Status messages use a live region (`role="status"`).
-- **Overview and concurrency.** The read-only Runtime status card loads
-  `GET /admin/overview`. Effective config labels each weight
-  (`Interference`, `Gap`, `Packing`) with a normalized percentage when the
-  weight total is positive. Durations such as `max_age_ms` and telemetry sample
-  age are formatted in human-readable units (ms, s, min, h). The card shows
-  health, readiness, telemetry, and pod inventory state badges, the service
-  `version` and process `started_at` (UTC RFC3339), a formatted topology policy
-  summary, and `form_policy` when present. It also renders `process_local` and
-  `persistence` from the overview so file-backed and process-local modes are
-  distinguishable, and `health.status` is `ok` only when readiness is true,
-  telemetry and inventory are not in error, and an optional flow view is not
-  degraded; otherwise it is `degraded`. Telemetry and
-  inventory errors are rendered inside their items with `has-error` styling and
-  `aria-describedby`/`aria-live` associations; overview fetch failures use a
-  card-level error region. `GET /admin/config` returns an ETag revision and the
+- **Layout.** The page is fully static HTML, CSS, and JavaScript served from
+  the embedded assets: no build step, external fonts, CDN, or third-party
+  dependencies. It follows light/dark `color-scheme`, stacks fields and buttons
+  on narrow screens, stacks the audit and flow tables into labelled rows below
+  560px, and respects `prefers-reduced-motion`.
+- **Audit and flow rendering.** Audit rows and flow rows (cards, leases,
+  reservations, notifications) are built with DOM text nodes (`textContent`),
+  never HTML injection. Each flow cell carries a real `.cell-label` span plus
+  `.cell-value` so mobile rows keep their column meaning when `thead` is hidden.
+  Values from the API are rendered as text. The audit table shows newest entries
+  first, includes `Time (UTC)`, `Actor`, `Revision`, `Reason`, `Fields`, and
+  `Changes` columns (empty reasons render as `—`), and has an explicit empty
+  state. Status messages use a live region (`role="status"`).
+- **Overview rendering.** The read-only Runtime status card loads
+  `GET /admin/overview`. It shows health, readiness, telemetry, and pod
+  inventory state badges, plus `version`, `started_at` (UTC RFC3339), a
+  formatted topology summary, `form_policy`, `process_local`, and `persistence`.
+  Effective config labels weights (`Interference`, `Gap`, `Packing`) with a
+  normalized percentage when the total is positive, and durations render in
+  human-readable units. Readiness uses the same ownership-filtered,
+  handler-clock decision as `/readyz`, so a stale or filtered-out snapshot is
+  not reported ready while the probe returns 503. `health.status` is `ok` only
+  when readiness is true, telemetry and inventory are not in error, and an
+  optional flow view is not degraded; otherwise it is `degraded`.
+- **Overview errors.** Telemetry and inventory errors render inside their items
+  with `has-error` styling and `aria-describedby`/`aria-live` associations;
+  overview fetch failures use a card-level error region.
+- **Config concurrency.** `GET /admin/config` returns an ETag revision and the
   UI sends `If-Match` with each partial PUT; a concurrent change returns `409`,
-  keeps local edits, and asks the operator to Reload. If an overview response
-  reports a revision above the form's baseline revision, the console shows a
-  stale notice with a Reload action, disables Apply, and refuses to submit the
-  old form, so a newer server revision is not overwritten by stale local state.
-  Older clients that omit `If-Match` keep unconditional behavior. Disabling the
-  gate or setting `max_age_ms=0` requires explicit confirmation. Runtime changes
-  are process-local and reset on restart by default; optional
-  `-runtime-config-file` persists them through a same-host advisory lock and
-  revision check, and they are never replicated across hosts or replicas by
-  this console.
+  keeps local edits, and asks the operator to Reload. If an overview reports a
+  revision above the form baseline, the console shows a stale notice, disables
+  Apply, and refuses to submit the old form. Older clients that omit `If-Match`
+  keep unconditional behavior. When the capabilities allowed it, disabling the
+  gate or setting `max_age_ms=0` required explicit confirmation; the strict
+  active listener rejects both.
 - **Capabilities and strict controls.** `GET /admin/overview` includes
   `capabilities` with `require_freshness`, `can_disable_gate`, and
-  `can_zero_max_age`. The values mirror the `PUT /admin/config` validation on
-  the server. When `can_disable_gate` is false (strict freshness), the console
-  disables the gate switch and shows a strict note; when `can_zero_max_age` is
-  false, it sets the max-age minimum to `1`, rejects `0` in client validation,
-  and shows a strict note. Older servers that omit `capabilities` keep the
-  permissive writable behavior.
-- **Request generations.** Overview requests are tracked with a generation
-  counter and an `AbortController`; a newer overview request aborts the older
-  one and an older response is ignored before it can render the overview or
-  flow view. Config loads and writes likewise carry a generation and abort
-  controller, and flow rendering carries its own generation guard, so
-  auto-refresh, post-save refresh, and manual refresh cannot overwrite newer
-  state with a late response.
-- **Scheduling flow view.** With any `-flow-*` source or `-topology-file`
-  configured, `/admin/overview` also returns a read-only `flow` section and the
-  console shows a Scheduling flow card: all topology endpoints (node, switch,
-  rack, domain) and explicit links with class, card declared-versus-measured
-  gap and slice usage (stale computed with the gate max age against the sample
-  timestamp even when the gate is disabled), admission leases prioritized with
-  live/active first and showing source, allocation/claim/Pod identity, exact
-  node/card/device/partition, and scheduled window/hard end, reservation
-  estimates with current (`planned`, `held`, `starting`, `active`,
-  `cancelling`) rows before terminal history, showing
-  claim/Pod bindings and separated requested-lead, live wait, and idle-gap
-  fields, and notification outbox rows newest-first with kinds/states/sent/
-  error. Counts are totals and `truncated` flags mark capped lists.
-  `updated_at_millis` is the newest source file/telemetry timestamp, never the
-  request time, so a stopped controller or stale files remain visibly stale.
-  `flow.source_freshness` lists a bounded fixed set of sources (`telemetry`,
-  `topology`, `leases`, `reservations`, `notifications`) with
-  `{source, state, updated_at_millis}`; `state` is `ok`, `error`, or
-  `disabled`, and the console shows each source freshness separately. Invalid,
-  non-positive, or out-of-range flow timestamps render as `—` instead of
-  `Invalid Date` or an exception. The lease source is an optional read-only
+  `can_zero_max_age`; the values mirror the `PUT /admin/config` validation.
+  When `require_freshness` is true (`extender` CLI), both mutation capabilities
+  are false: the console disables the gate switch, sets the max-age minimum to
+  `1`, rejects `0`, and shows strict notes. Older servers that omit
+  `capabilities` keep permissive writable behavior.
+- **Request generations.** Overview requests use a generation counter and an
+  `AbortController`; a newer overview request aborts the older one and an older
+  response cannot render over newer state. Config loads and writes carry the
+  same generation and abort guard, and flow rendering has its own generation
+  guard, so auto-refresh, post-save refresh, and manual refresh cannot overwrite
+  newer state with a late response.
+- **Flow view.** With any `-flow-*` source or `-topology-file` configured,
+  `/admin/overview` returns a read-only `flow` section and the console shows a
+  Scheduling flow card. It renders topology endpoints and links, cards with
+  declared-versus-measured gap and slice usage, leases prioritized live/active
+  first with source, allocation/claim/Pod identity, node/card/device/partition,
+  and scheduled window/hard end, reservations ordered current before terminal
+  history with claim/Pod bindings and lead/wait/idle-gap fields, and
+  notifications newest-first. Counts are totals; `truncated` flags mark capped
+  lists.
+- **Flow liveness.** `updated_at_millis` is the newest source file or telemetry
+  timestamp, never the request time, so a stopped controller or stale files
+  remain visibly stale. `flow.source_freshness` lists `telemetry`, `topology`,
+  `leases`, `reservations`, and `notifications` as
+  `{source, state, updated_at_millis}` with `state` `ok`, `error`, or
+  `disabled`; the console shows each source separately. Card staleness uses the
+  gate max age against the sample timestamp even when the gate is disabled.
+  Invalid, non-positive, or out-of-range timestamps render as `—` instead of an
+  exception.
+- **Flow sources and limits.** The lease source is an optional read-only
   admission client (`-flow-admission-url`, token from
-  `-flow-admission-token-env`, optional CA); reservation and notification
-  sections read optional local JSON journals (`-flow-reservations-file`,
+  `-flow-admission-token-env`, optional CA); reservations and notifications
+  read optional local JSON journals (`-flow-reservations-file`,
   `-flow-notifications-file`). The card never shows recipient addresses or
-  message bodies and never writes to admission or the journals.
-  `-flow-admission-timeout` defaults to 10s and is wired into the admission
-  HTTP client and `FlowConfig.Timeout`; console flow reads are clamped to at
-  most 10s so the admin server's 15s `WriteTimeout` keeps a 5s response margin
-  (`flow timeout + 5s <= WriteTimeout`). Source files have size caps (topology
-  1 MiB, reservation/outbox 4 MiB). Error text is redacted before truncation:
-  known paths and absolute path tokens become basenames, notification
-  `last_error` values are sanitized the same way, and each text field stays
-  bounded at 300 bytes. Corrupt or unavailable sources show a degraded flow
-  state and error message without blocking the configuration/audit endpoints.
-  The status view auto-refreshes `/admin/overview` every 15 s only while the
-  session is connected, the `Auto-refresh status` box is checked, and the page
-  is visible; hiding the page, disconnecting, closing the tab, or receiving a
-  401 cancels the timer and any in-flight request. Auto-refresh never reloads
-  configuration or the audit log and never changes data. This remains an
-  operator read-only feedback view, not a multi-tenant user portal: a `viewer`
-  identity can read the flow overview for all tenants/cards exposed by the
-  configured sources, with no per-tenant filtering in this release.
+  message bodies and never writes to admission or the journals. Flow reads are
+  time-bounded below the admin server write deadline, source files have size
+  caps, and error text is redacted to basenames and bounded before display.
+  Corrupt or unavailable sources degrade the flow view without blocking config
+  or audit endpoints.
+- **Flow visibility.** This is an operator read-only feedback view, not a
+  multi-tenant user portal: a `viewer` identity can read the flow overview for
+  all tenants and cards exposed by the configured sources, with no per-tenant
+  filtering in this release.
+- **Auto-refresh.** The status view polls `/admin/overview` every 15 s only
+  while connected, `Auto-refresh status` is checked, and the page is visible.
+  Hiding the page, disconnecting, closing the tab, or receiving a `401` cancels
+  the timer and in-flight requests. Auto-refresh never reloads configuration or
+  the audit log and never changes data.
 - **Optional access and form policy fields.** `/admin/overview` may include
   `"access": {"role": "viewer|operator|admin|ingest", "can_write": bool}` and
   `"form_policy": "legacy|strict"`. When `access.can_write` is `false`, the
@@ -325,19 +375,23 @@ curl -s -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
 `PUT` accepts a partial JSON object; unknown fields are rejected by the
 decoder. Optional `If-Match` accepts a revision in ETag form and returns `409`
 with the current ETag when it does not match; omitting it keeps legacy
-unconditional behavior. `X-Audit-Reason` is sanitized and bounded. The audit
-ring holds the last 100 entries and records per-field old/new values for
-changed non-secret settings. Audit entries record the authenticated identity
-name (`admin`/`ingest` for legacy tokens); a client-supplied `X-Operator` header
-is ignored rather than trusted for attribution. `GET /admin/overview` is
-readable by `viewer`, `operator`, and `admin` identities and by the legacy
-admin token; ingest-only credentials are rejected (`403` for a named `ingest`
-identity, `401` on the legacy single-admin-token mux). It returns read-only
-runtime, readiness, telemetry, inventory, optional topology summary,
-`form_policy`, `access`, `capabilities`, `version`, and `started_at` metadata
-without secrets. Admin listener bind/TLS load failures abort extender startup,
-and a runtime admin listener failure stops the process instead of leaving a
-partially available console.
+unconditional behavior. `X-Audit-Reason` is sanitized and bounded.
+
+The audit ring holds the last 100 entries and records per-field old and new
+values for changed non-secret settings. Audit entries record the authenticated
+identity name (`admin` or `ingest` for legacy tokens); a client-supplied
+`X-Operator` header is ignored rather than trusted for attribution.
+
+`GET /admin/overview` is readable by `viewer`, `operator`, and `admin`
+identities and by the legacy admin token. Ingest-only credentials are rejected:
+`403` for a named `ingest` identity and `401` on the legacy single-admin-token
+mux. It returns read-only runtime, readiness, telemetry, inventory, optional
+topology summary, `form_policy`, `access`, `capabilities`, `version`, and
+`started_at` metadata without secrets.
+
+Admin listener bind and TLS load failures abort extender startup. A runtime
+admin listener failure stops the process instead of leaving a partially
+available console.
 
 ## Security
 
@@ -365,24 +419,24 @@ partially available console.
   for the ingest token and passes it to the extender and collector by default.
   The default remains one admin token with access to all admin routes.
 - The console is an operator convenience, not a multi-tenant control plane. It
-  does not enforce roles on its own; server-side route/method checks enforce the
-  optional static roles, and the console reflects `access.can_write` to disable
-  editing affordances while the admin listener remains authoritative. Audit
-  attribution is the authenticated identity name (legacy tokens map to
-  `admin`/`ingest`; `X-Operator` is not trusted), and admin bind/TLS
-  configuration errors fail startup. Runtime configuration is process-local and
-  resets on restart by default; optional `-runtime-config-file`/Helm
-  `admin.runtimeConfigFile` persists it to a strict JSON file loaded at startup
-  with a same-host advisory lock and revision check, atomic
-  temp-write/fsync/rename, strict schema validation, unchanged in-memory state
-  on pre-rename failure, and commit-uncertain semantics retaining the committed
-  state/revision on a post-rename directory-sync failure. There is still no
-  multi-host fencing, multi-replica consistency, or shared durable store
-  (G-105 cross-replica boundary open); admin auth configs reload atomically on
-  content change while keeping previous identities on error, but named
-  identities remain static bearer tokens without rotation, SSO, or durable
-  RBAC. Optional `-admin-client-ca`/Helm `admin.tls.clientCASecret` adds
-  client-certificate verification on the admin TLS listener; it is off by
+  does not enforce roles on its own; server-side route and method checks enforce
+  the optional static roles, and the console reflects `access.can_write` to
+  disable editing affordances while the admin listener remains authoritative.
+  Audit attribution is the authenticated identity name (legacy tokens map to
+  `admin` or `ingest`; `X-Operator` is not trusted), and admin bind/TLS
+  configuration errors fail startup.
+- Runtime configuration is process-local and resets on restart by default.
+  Optional `-runtime-config-file` / Helm `admin.runtimeConfigFile` persists it to
+  a strict JSON file loaded at startup, with a same-host advisory lock and
+  revision check, atomic temp-write/fsync/rename, strict schema validation,
+  unchanged in-memory state on pre-rename failure, and commit-uncertain
+  semantics on a post-rename directory-sync failure.
+- There is still no multi-host fencing, multi-replica consistency, or shared
+  durable store. Admin auth configs reload atomically on content change while
+  keeping previous identities on error, but named identities remain static
+  bearer tokens without rotation, SSO, or durable RBAC.
+- Optional `-admin-client-ca` / Helm `admin.tls.clientCASecret` adds
+  client-certificate verification on the admin TLS listener. It is off by
   default, does not hot-reload certificates, and is not a security
   certification.
 - Console assets and admin responses are served with a self-only
