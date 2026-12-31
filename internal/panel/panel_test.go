@@ -86,8 +86,9 @@ func standardHandlers(token string) map[string]http.HandlerFunc {
 		"/readyz": func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		},
-		"/status": requireBearer(token, jsonHandler(standardStatusJSON)),
-		"/cards":  requireBearer(token, jsonHandler(standardCardsJSON)),
+		"/status":  requireBearer(token, jsonHandler(standardStatusJSON)),
+		"/cards":   requireBearer(token, jsonHandler(standardCardsJSON)),
+		"/catalog": requireBearer(token, jsonHandler(standardCatalogJSON)),
 		"/events": requireBearer(token, func(w http.ResponseWriter, r *http.Request) {
 			limit := 100
 			if raw := r.URL.Query().Get("limit"); raw != "" {
@@ -176,6 +177,35 @@ const standardCardsJSON = `{
   ]
 }`
 
+const standardCatalogJSON = `{
+  "catalog": {
+    "generated_at_millis": 1000000,
+    "entries": [
+      {
+        "cluster": "local", "node": "node-a", "zone": "zone-a", "card_id": "node-a/card-a",
+        "uuid": "GPU-AAAA", "pci_address": "0000:01:00.0", "form": "timeslice", "status": "ok",
+        "declared_present": true, "measured_present": true, "declared_stale": false,
+        "measured_stale": false, "stale": false, "declared_free_mib": 6144,
+        "measured_free_mib": 4096, "measured_used_mib": 4096, "gap_mib": 2048,
+        "available_free_mib": 4096, "declared_free_slices": 3, "measured_used_slices": 2,
+        "measured_slice_known": true, "available_free_slices": 2, "lease_slices": 2,
+        "lease_memory_mib": 4096, "lease_memory_difference_mib": 0, "lease_slice_difference": 0
+      }
+    ],
+    "differences": [
+      {
+        "kind": "measured_exceeds_lease", "cluster": "local", "node": "node-a",
+        "card_id": "node-a/card-b", "resource": "memory_mib", "catalog": 2048
+      }
+    ],
+    "summary": {
+      "total": 1, "ok": 1, "stale": 0, "missing_declared": 0, "missing_measured": 0,
+      "conflicts": 0, "available_free_mib": 4096, "positive_gap_entries": 1,
+      "superseded_declared": 0, "superseded_measured": 0
+    }
+  }
+}`
+
 func standardEvents() []auditEvent {
 	return []auditEvent{
 		{Sequence: 1, AtMillis: 1000, Kind: "admit", Outcome: "ok", Caller: "owner", LeaseID: "lease-1"},
@@ -235,6 +265,7 @@ func TestPagesAssetsAndSecurityHeaders(t *testing.T) {
 		"/overview":   {"Overview", "<h1>Overview</h1>"},
 		"/leases":     {"Leases", "<h1>Leases</h1>"},
 		"/cards":      {"Cards", "<h1>Cards</h1>"},
+		"/catalog":    {"Catalog", "<h1>Catalog reconciliation</h1>"},
 		"/topology":   {"Topology", "<h1>Nodes and zones</h1>"},
 		"/components": {"Components", "<h1>Components</h1>"},
 		"/events":     {"Events / Audit", "<h1>Events / Audit</h1>"},
@@ -267,6 +298,7 @@ func TestPagesAssetsAndSecurityHeaders(t *testing.T) {
 			`href="/overview"`,
 			`href="/leases"`,
 			`href="/cards"`,
+			`href="/catalog"`,
 			`href="/topology"`,
 			`href="/components"`,
 			`href="/events"`,
@@ -378,8 +410,8 @@ func TestUnknownPathsAndReadOnlyMethods(t *testing.T) {
 	}
 
 	paths := []string{
-		"/api/overview", "/api/leases", "/api/leases/lease-a", "/api/cards", "/api/topology", "/api/events",
-		"/api/components", "/overview", "/topology", "/healthz", "/static/app.js", "/static/style.css",
+		"/api/overview", "/api/leases", "/api/leases/lease-a", "/api/cards", "/api/catalog", "/api/topology", "/api/events",
+		"/api/components", "/overview", "/catalog", "/topology", "/healthz", "/static/app.js", "/static/style.css",
 	}
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		for _, path := range paths {

@@ -108,8 +108,9 @@ var (
 // an opening transaction.
 func SupplyAccount(region string) string { return "supply/" + region }
 
-// QuotaSupplyAccount is the opening-quota contra account.
-func QuotaSupplyAccount() string { return "supply/quota" }
+// QuotaSupplyAccount is the opening-quota contra account. It uses its own
+// namespace so a region named "quota" cannot collide with it.
+func QuotaSupplyAccount() string { return "quota_supply" }
 
 // FreeAccount holds unused regional capacity.
 func FreeAccount(region string) string { return "free/" + region }
@@ -148,12 +149,33 @@ func validIdentifier(label, value string) error {
 	return nil
 }
 
+// validSegment validates an identifier that is embedded in account paths.
+// Slashes are rejected because '/' separates region and tenant in account
+// names; colons are allowed and escaped in composite transaction keys.
+func validSegment(label, value string) error {
+	if err := validIdentifier(label, value); err != nil {
+		return err
+	}
+	if strings.Contains(value, "/") {
+		return fmt.Errorf("%w: %s must not contain '/'", ErrInvalidTransaction, label)
+	}
+	return nil
+}
+
+// escapeKeyPart escapes reserved composite-key separators so identifiers that
+// contain colons cannot collide with another region or reservation split.
+func escapeKeyPart(value string) string {
+	value = strings.ReplaceAll(value, "%", "%25")
+	value = strings.ReplaceAll(value, ":", "%3A")
+	return strings.ReplaceAll(value, "/", "%2F")
+}
+
 func validateRegion(region string) error {
-	return validIdentifier("region", region)
+	return validSegment("region", region)
 }
 
 func validateTenant(tenant string) error {
-	return validIdentifier("tenant", tenant)
+	return validSegment("tenant", tenant)
 }
 
 func validateAccount(account string) error {
@@ -178,5 +200,5 @@ func regionScopedKind(kind Kind) bool {
 }
 
 func isSupplyAccount(account string) bool {
-	return strings.HasPrefix(account, "supply/")
+	return account == QuotaSupplyAccount() || strings.HasPrefix(account, "supply/")
 }

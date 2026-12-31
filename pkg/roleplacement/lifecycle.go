@@ -116,6 +116,7 @@ func NewGroup(id string, members []Member, policy FailurePolicy) (*Group, error)
 		return nil, fmt.Errorf("%w: group has no members", ErrInvalidRequest)
 	}
 	seen := make(map[string]struct{}, len(members))
+	seenCards := make(map[string]struct{}, len(members))
 	roles := make(map[int]map[Role]int)
 	statuses := make([]MemberStatus, 0, len(members))
 	for _, member := range members {
@@ -132,6 +133,10 @@ func NewGroup(id string, members []Member, policy FailurePolicy) (*Group, error)
 		if err := validateToken("card id", member.CardID); err != nil {
 			return nil, err
 		}
+		if _, duplicate := seenCards[member.CardID]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate card id %q", ErrInvalidRequest, member.CardID)
+		}
+		seenCards[member.CardID] = struct{}{}
 		if member.PairIndex < 0 {
 			return nil, fmt.Errorf("%w: member %q has negative pair index", ErrInvalidRequest, member.ID)
 		}
@@ -191,6 +196,9 @@ func (g *Group) Activate(requestID string, nowMillis int64) error {
 	if err := validateOperation("activate", "", requestID, nowMillis); err != nil {
 		return err
 	}
+	if requestID == "" {
+		return fmt.Errorf("%w: activate requires a request id", ErrInvalidRequest)
+	}
 	if replayed, err := g.checkReplay("activate", "", requestID, ""); replayed || err != nil {
 		return err
 	}
@@ -215,6 +223,9 @@ func (g *Group) Activate(requestID string, nowMillis int64) error {
 func (g *Group) Fail(memberID, requestID string, nowMillis int64, reason string) error {
 	if err := validateOperation("fail", memberID, requestID, nowMillis); err != nil {
 		return err
+	}
+	if requestID == "" {
+		return fmt.Errorf("%w: fail requires a request id", ErrInvalidRequest)
 	}
 	if reason == "" || len(reason) > 256 {
 		return fmt.Errorf("%w: failure reason is required and bounded", ErrInvalidRequest)
@@ -290,11 +301,14 @@ func (g *Group) ObserveRelease(memberID string, evidence ReleaseEvidence, nowMil
 }
 
 // Compensate releases a failing group after every member has terminal evidence.
-// It is the explicit operator action for HoldForOperator and is also valid for
-// ReleaseAllOnFailure if the automatic transition has not happened yet.
+// It is the explicit operator action for HoldForOperator. A ReleaseAllOnFailure
+// group releases automatically once all evidence is present.
 func (g *Group) Compensate(requestID string, nowMillis int64) error {
 	if err := validateOperation("compensate", "", requestID, nowMillis); err != nil {
 		return err
+	}
+	if requestID == "" {
+		return fmt.Errorf("%w: compensate requires a request id", ErrInvalidRequest)
 	}
 	if replayed, err := g.checkReplay("compensate", "", requestID, ""); replayed || err != nil {
 		return err

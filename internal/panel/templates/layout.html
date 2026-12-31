@@ -25,6 +25,7 @@
   <a href="/overview"{{if eq .Page "overview"}} class="active" aria-current="page"{{end}}>Overview</a>
   <a href="/leases"{{if eq .Page "leases"}} class="active" aria-current="page"{{end}}>Leases</a>
   <a href="/cards"{{if eq .Page "cards"}} class="active" aria-current="page"{{end}}>Cards</a>
+  <a href="/catalog"{{if eq .Page "catalog"}} class="active" aria-current="page"{{end}}>Catalog</a>
   <a href="/topology"{{if eq .Page "topology"}} class="active" aria-current="page"{{end}}>Topology</a>
   <a href="/components"{{if eq .Page "components"}} class="active" aria-current="page"{{end}}>Components</a>
   <a href="/events"{{if eq .Page "events"}} class="active" aria-current="page"{{end}}>Events / Audit</a>
@@ -33,6 +34,7 @@
 {{if eq .Content "overview"}}{{template "overview" .}}
 {{else if eq .Content "leases"}}{{template "leases" .}}
 {{else if eq .Content "cards"}}{{template "cards" .}}
+{{else if eq .Content "catalog"}}{{template "catalog" .}}
 {{else if eq .Content "topology"}}{{template "topology" .}}
 {{else if eq .Content "components"}}{{template "components" .}}
 {{else if eq .Content "events"}}{{template "events" .}}

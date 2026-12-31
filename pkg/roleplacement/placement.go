@@ -143,10 +143,9 @@ func (e *UnschedulableError) Unwrap() error { return ErrUnschedulable }
 
 // PlanGroup finds the first deterministic all-or-none placement for every
 // pair. Cards are tried in ascending ID order; pairs are assigned in input
-// order. Every card is used at most once in the group and capacity consumed by
-// earlier assignments is accounted for; live leases are overlaid with
-// lease.EffectiveCard. Gate and feasibility are hard checks and never depend
-// on a score.
+// order. Every card is used at most once across all members in the group;
+// live leases are overlaid with lease.EffectiveCard. Gate and feasibility are
+// hard checks and never depend on a score.
 func PlanGroup(req Request, gate reconcile.Gate, checker feasibility.Checker) (Plan, error) {
 	if err := validateRequest(req, checker); err != nil {
 		return Plan{}, err
@@ -161,6 +160,7 @@ func PlanGroup(req Request, gate reconcile.Gate, checker feasibility.Checker) (P
 		gate:        gate,
 		checker:     checker,
 		cards:       cards,
+		usedCards:   make([]bool, len(cards)),
 		assignments: make([]MemberAssignment, 0, len(req.Pairs)*2),
 		distances:   make([]int, len(req.Pairs)),
 		links:       make([]topology.LinkClass, len(req.Pairs)),
@@ -229,6 +229,9 @@ func validateRequest(req Request, checker feasibility.Checker) error {
 	if len(req.Cards) == 0 {
 		return fmt.Errorf("%w: no cards", ErrInvalidInventory)
 	}
+	if err := model.ValidateCardIdentities(req.Cards); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidInventory, err)
+	}
 	seen := make(map[string]struct{}, len(req.Cards))
 	for _, card := range req.Cards {
 		if card.ID == "" {
@@ -264,6 +267,7 @@ type groupPlanner struct {
 	gate        reconcile.Gate
 	checker     feasibility.Checker
 	cards       []model.Card
+	usedCards   []bool
 	assignments []MemberAssignment
 	distances   []int
 	links       []topology.LinkClass
@@ -285,14 +289,23 @@ func (p *groupPlanner) placePair(pairIndex int) bool {
 		return false
 	}
 	for _, prefillIndex := range prefillCandidates {
+		if p.usedCards[prefillIndex] {
+			continue
+		}
+		p.usedCards[prefillIndex] = true
 		prefillCard := p.cards[prefillIndex]
 		afterPrefill := append([]model.Card(nil), p.cards...)
 		applyPod(&afterPrefill[prefillIndex], pair.Prefill)
 		decodeCandidates := p.candidatesWithCards(afterPrefill, pair.Decode)
+		if len(decodeCandidates) == 0 && p.failure == nil {
+			p.failure = &UnschedulableError{GroupID: p.request.GroupID, PairIndex: pairIndex, Role: RoleDecode, MemberID: pair.Decode.ID, Reason: "no feasible card"}
+		}
+		availableDecode := false
 		for _, decodeIndex := range decodeCandidates {
-			if decodeIndex == prefillIndex {
+			if decodeIndex == prefillIndex || p.usedCards[decodeIndex] {
 				continue
 			}
+			availableDecode = true
 			decodeCard := afterPrefill[decodeIndex]
 			relation, ok := p.request.Topology.Relation(prefillCard.ID, decodeCard.ID)
 			if !ok {
@@ -322,14 +335,23 @@ func (p *groupPlanner) placePair(pairIndex int) bool {
 			p.links[pairIndex] = relation.Link
 			previousCards := p.cards
 			p.cards = afterDecode
+			p.usedCards[decodeIndex] = true
 			if p.placePair(pairIndex + 1) {
 				return true
 			}
+			p.usedCards[decodeIndex] = false
 			p.cards = previousCards
 			p.assignments = p.assignments[:len(p.assignments)-2]
 			if p.limitHit {
 				return false
 			}
+		}
+		if !availableDecode && p.failure == nil {
+			p.failure = &UnschedulableError{GroupID: p.request.GroupID, PairIndex: pairIndex, Role: RoleDecode, MemberID: pair.Decode.ID, Reason: "no feasible card"}
+		}
+		p.usedCards[prefillIndex] = false
+		if p.limitHit {
+			return false
 		}
 	}
 	return false
@@ -360,6 +382,9 @@ func (p *groupPlanner) candidatesWithCards(cards []model.Card, pod model.Pod) []
 
 func applyPod(card *model.Card, pod model.Pod) {
 	card.UsedSlices += pod.Slices
+	if card.MeasuredSliceKnown {
+		card.MeasuredUsedSlices += pod.Slices
+	}
 	card.DeclaredFreeMiB -= pod.MemoryMiB
 	card.MeasuredFreeMiB -= pod.MemoryMiB
 	card.MeasuredUsedMiB += pod.MemoryMiB

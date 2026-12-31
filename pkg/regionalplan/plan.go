@@ -233,11 +233,14 @@ func (l *LocalAuthority) Apply(plan Plan) (PlanResult, error) {
 	if existingLease, duplicate := l.byReservation[plan.ReservationID]; duplicate {
 		return PlanResult{}, fmt.Errorf("%w: reservation %q already has lease %q", ErrPlanConflict, plan.ReservationID, existingLease)
 	}
-	if l.usedCards+plan.Cards > l.capacityCards || l.usedMem+plan.MemoryMiB > l.capacityMem {
+	leaseID := "lease:" + plan.Region + ":" + plan.ReservationID
+	if err := validToken("lease id", leaseID); err != nil {
+		return PlanResult{}, err
+	}
+	if plan.Cards > l.capacityCards-l.usedCards || plan.MemoryMiB > l.capacityMem-l.usedMem {
 		return PlanResult{}, fmt.Errorf("%w: need %d cards/%d MiB, free %d/%d", ErrInsufficientCapacity,
 			plan.Cards, plan.MemoryMiB, l.capacityCards-l.usedCards, l.capacityMem-l.usedMem)
 	}
-	leaseID := "lease:" + plan.Region + ":" + plan.ReservationID
 	if _, duplicate := l.leases[leaseID]; duplicate {
 		return PlanResult{}, fmt.Errorf("%w: lease %q already exists", ErrPlanConflict, leaseID)
 	}
@@ -296,19 +299,25 @@ func (l *LocalAuthority) Release(leaseID string, evidence ReleaseEvidence) (Loca
 	l.usedCards -= lease.Cards
 	l.usedMem -= lease.MemoryMiB
 	out := *lease
+	leaseEvidence := *lease.Evidence
+	out.Evidence = &leaseEvidence
 	return out, nil
 }
 
 // Report converts active local leases into a ledger reconciliation report at
-// the local epoch.
+// the local epoch in deterministic lease-ID order.
 func (l *LocalAuthority) Report() capacityledger.RegionReport {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	report := capacityledger.RegionReport{Region: l.region, Epoch: l.epoch}
+	active := make([]*LocalLease, 0, len(l.leases))
 	for _, lease := range l.leases {
-		if lease.State != "active" {
-			continue
+		if lease.State == "active" {
+			active = append(active, lease)
 		}
+	}
+	sort.Slice(active, func(i, j int) bool { return active[i].ID < active[j].ID })
+	for _, lease := range active {
 		report.Leases = append(report.Leases, capacityledger.LeaseObservation{
 			ID: lease.ID, Tenant: lease.Tenant, Cards: lease.Cards, MemoryMiB: lease.MemoryMiB, State: "active",
 		})

@@ -87,7 +87,9 @@ func (c Config) declaredMaxAgeMillis() int64 {
 
 // DeclaredSample is one accounting/allocator view for a card. Owner is the
 // declared device authority (for example lease or dra); an empty owner keeps
-// legacy compatibility.
+// legacy compatibility. Static marks a fixed capacity declaration that has no
+// sample clock; its SampledAtMillis must be zero and its freshness does not
+// expire.
 type DeclaredSample struct {
 	Cluster         string
 	Node            string
@@ -104,6 +106,7 @@ type DeclaredSample struct {
 	SampledAtMillis int64
 	Epoch           uint64
 	Sequence        uint64
+	Static          bool
 }
 
 // MeasuredSample is one measured/telemetry view for a card. Owner is the
@@ -268,6 +271,9 @@ func validateDeclared(sample DeclaredSample) error {
 	if sample.SampledAtMillis < 0 {
 		return fmt.Errorf("%w: card %s/%s/%s has a negative sample timestamp", ErrInvalidSample, sample.Cluster, sample.Node, sample.CardID)
 	}
+	if sample.Static && sample.SampledAtMillis != 0 {
+		return fmt.Errorf("%w: card %s/%s/%s static declaration must not carry a sample timestamp", ErrInvalidSample, sample.Cluster, sample.Node, sample.CardID)
+	}
 	return nil
 }
 
@@ -293,8 +299,8 @@ func validateMeasured(sample MeasuredSample) error {
 	}
 	if sample.SliceCount < 0 || sample.FreeSlices < 0 || sample.UsedSlices < 0 ||
 		sample.FreeSlices > sample.SliceCount || sample.UsedSlices > sample.SliceCount ||
-		(!sample.SliceKnown && sample.UsedSlices != 0) ||
-		(sample.SliceKnown && sample.FreeSlices+sample.UsedSlices > sample.SliceCount) {
+		(!sample.SliceKnown && (sample.UsedSlices != 0 || sample.FreeSlices != 0)) ||
+		(sample.SliceKnown && sample.FreeSlices != sample.SliceCount-sample.UsedSlices) {
 		return fmt.Errorf("%w: card %s/%s/%s has invalid measured slices", ErrInvalidSample, sample.Cluster, sample.Node, sample.CardID)
 	}
 	if sample.MemoryMiB <= 0 || sample.FreeMemoryMiB < 0 || sample.UsedMemoryMiB < 0 ||
@@ -328,10 +334,10 @@ func validateLease(lease LeaseSample) error {
 }
 
 func declaredCanonical(sample DeclaredSample) string {
-	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d",
+	return fmt.Sprintf("%q,%q,%q,%q,%q,%q,%q,%q,%d,%d,%d,%d,%d,%d,%d,%t",
 		sample.Cluster, sample.Node, sample.Zone, sample.CardID, sample.UUID, sample.PCIAddress,
 		sample.Owner, sample.Form, sample.SliceCount, sample.MemoryMiB, sample.FreeSlices,
-		sample.FreeMemoryMiB, sample.SampledAtMillis, sample.Epoch, sample.Sequence)
+		sample.FreeMemoryMiB, sample.SampledAtMillis, sample.Epoch, sample.Sequence, sample.Static)
 }
 
 func measuredCanonical(sample MeasuredSample) string {
@@ -339,7 +345,7 @@ func measuredCanonical(sample MeasuredSample) string {
 	if sample.SliceKnown {
 		known = 1
 	}
-	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
+	return fmt.Sprintf("%q,%q,%q,%q,%q,%q,%q,%q,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
 		sample.Cluster, sample.Node, sample.Zone, sample.CardID, sample.UUID, sample.PCIAddress,
 		sample.Owner, sample.Form, sample.SliceCount, sample.MemoryMiB, sample.FreeSlices, sample.UsedSlices,
 		known, sample.FreeMemoryMiB, sample.UsedMemoryMiB, sample.SampledAtMillis, sample.Epoch, sample.Sequence, 0)
@@ -473,8 +479,17 @@ func Reconcile(config Config, declared []DeclaredSample, measured []MeasuredSamp
 
 	differences := make([]Difference, 0)
 	entries := make([]Entry, 0, len(keys))
-	uuidKeys := make(map[string][]identityKey)
-	pciKeys := make(map[string][]identityKey)
+	uuidKeys := make(map[string]map[identityKey]struct{})
+	pciKeys := make(map[string]map[identityKey]struct{})
+	addIdentityKey := func(groups map[string]map[identityKey]struct{}, value string, key identityKey) {
+		if value == "" {
+			return
+		}
+		if groups[value] == nil {
+			groups[value] = make(map[identityKey]struct{})
+		}
+		groups[value][key] = struct{}{}
+	}
 	for _, key := range keys {
 		declaredSample, hasDeclared := declaredByKey[key]
 		measuredSample, hasMeasured := measuredByKey[key]
@@ -490,7 +505,7 @@ func Reconcile(config Config, declared []DeclaredSample, measured []MeasuredSamp
 			entry.Form = declaredSample.Form
 			entry.DeclaredFreeMiB = declaredSample.FreeMemoryMiB
 			entry.DeclaredFreeSlices = declaredSample.FreeSlices
-			entry.DeclaredStale = !fresh(declaredSample.SampledAtMillis, config.NowMillis, config.declaredMaxAgeMillis())
+			entry.DeclaredStale = !declaredSample.Static && !fresh(declaredSample.SampledAtMillis, config.NowMillis, config.declaredMaxAgeMillis())
 		}
 		if hasMeasured {
 			if entry.Zone == "" {
@@ -534,12 +549,19 @@ func Reconcile(config Config, declared []DeclaredSample, measured []MeasuredSamp
 			}
 			entry.GapMiB = declaredSample.FreeMemoryMiB - measuredSample.FreeMemoryMiB
 		}
-		if entry.UUID != "" {
-			uuidKeys[entry.UUID] = append(uuidKeys[entry.UUID], key)
+		// Index identity values from both views so a declared/measured
+		// mismatch cannot hide a duplicate shared with another entry.
+		if hasDeclared {
+			addIdentityKey(uuidKeys, declaredSample.UUID, key)
+			if declaredSample.PCIAddress != "" {
+				addIdentityKey(pciKeys, key.cluster+"\x00"+key.node+"\x00"+declaredSample.PCIAddress, key)
+			}
 		}
-		if entry.PCIAddress != "" {
-			pciKey := key.cluster + "\x00" + key.node + "\x00" + entry.PCIAddress
-			pciKeys[pciKey] = append(pciKeys[pciKey], key)
+		if hasMeasured {
+			addIdentityKey(uuidKeys, measuredSample.UUID, key)
+			if measuredSample.PCIAddress != "" {
+				addIdentityKey(pciKeys, key.cluster+"\x00"+key.node+"\x00"+measuredSample.PCIAddress, key)
+			}
 		}
 		entry.LeaseMemoryMiB = leaseByKey[key]
 		entry.LeaseSlices = leaseSlicesByKey[key]
@@ -560,12 +582,12 @@ func Reconcile(config Config, declared []DeclaredSample, measured []MeasuredSamp
 		key := identityKey{entry.Cluster, entry.Node, entry.CardID}
 		entryByKey[key] = entry
 	}
-	applyDuplicateConflicts := func(groups map[string][]identityKey, kind string) {
+	applyDuplicateConflicts := func(groups map[string]map[identityKey]struct{}, kind string) {
 		for _, keysForID := range groups {
 			if len(keysForID) < 2 {
 				continue
 			}
-			for _, key := range keysForID {
+			for key := range keysForID {
 				entry := entryByKey[key]
 				entry.Conflicts = append(entry.Conflicts, kind)
 				entry.Conflicts = sortedSetSlice(entry.Conflicts)
@@ -615,7 +637,7 @@ func Reconcile(config Config, declared []DeclaredSample, measured []MeasuredSamp
 				entry.AvailableFreeMiB = 0
 			}
 			if measuredSample.SliceKnown && measuredSample.SliceCount > 0 {
-				entry.AvailableFreeSlices = minInt(declaredSample.FreeSlices, measuredSample.SliceCount-measuredSample.UsedSlices)
+				entry.AvailableFreeSlices = minInt(declaredSample.FreeSlices, measuredSample.FreeSlices)
 				if entry.AvailableFreeSlices < 0 {
 					entry.AvailableFreeSlices = 0
 				}
@@ -658,10 +680,18 @@ func Reconcile(config Config, declared []DeclaredSample, measured []MeasuredSamp
 		if _, ok := entryByKey[key]; ok {
 			continue
 		}
-		differences = append(differences, Difference{
-			Kind: DifferenceOrphanLease, Cluster: lease.Cluster, Node: lease.Node, CardID: lease.CardID,
-			LeaseID: lease.ID, Resource: "memory_mib", Lease: lease.MemoryMiB,
-		})
+		if lease.MemoryMiB > 0 {
+			differences = append(differences, Difference{
+				Kind: DifferenceOrphanLease, Cluster: lease.Cluster, Node: lease.Node, CardID: lease.CardID,
+				LeaseID: lease.ID, Resource: "memory_mib", Lease: lease.MemoryMiB,
+			})
+		}
+		if lease.Slices > 0 {
+			differences = append(differences, Difference{
+				Kind: DifferenceOrphanLease, Cluster: lease.Cluster, Node: lease.Node, CardID: lease.CardID,
+				LeaseID: lease.ID, Resource: "slices", Lease: int64(lease.Slices),
+			})
+		}
 	}
 	sort.Slice(differences, func(i, j int) bool {
 		left, right := differences[i], differences[j]

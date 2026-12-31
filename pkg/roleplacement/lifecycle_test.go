@@ -182,3 +182,37 @@ func TestGroupLifecycleRejectsInvalidEvidenceAndOperations(t *testing.T) {
 		t.Fatalf("MemberIDs = %v", ids)
 	}
 }
+
+func TestGroupLifecycleRejectsDuplicateCardsAndMissingRequestIDs(t *testing.T) {
+	duplicateCards := testMembers()
+	duplicateCards[2].CardID = duplicateCards[0].CardID
+	if _, err := NewGroup("group-duplicate-card", duplicateCards, FailurePolicyReleaseAllOnFailure); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("duplicate card group error = %v", err)
+	}
+	group, err := NewGroup("group-request-id", testMembers()[:2], FailurePolicyHoldForOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := group.Activate("", 1000); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("empty activate request id error = %v", err)
+	}
+	if err := group.Activate("activate-1", 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := group.Fail("p1", "", 1100, "lost"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("empty fail request id error = %v", err)
+	}
+	if err := group.Fail("p1", "fail-1", 1100, "lost"); err != nil {
+		t.Fatal(err)
+	}
+	historyLength := len(group.History())
+	if err := group.Fail("p1", "", 1100, "lost"); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("empty repeated fail request id error = %v", err)
+	}
+	if len(group.History()) != historyLength {
+		t.Fatalf("rejected fail appended history: %+v", group.History())
+	}
+	if err := group.Compensate("", 1200); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("empty compensate request id error = %v", err)
+	}
+}

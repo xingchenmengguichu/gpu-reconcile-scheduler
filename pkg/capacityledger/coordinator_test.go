@@ -2,6 +2,7 @@ package capacityledger
 
 import (
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -313,6 +314,158 @@ func assertConservation(t *testing.T, ledger *Ledger, capacities map[string]map[
 				t.Fatalf("%s %s regional total = %d, want %d", region, resource, total, capacity)
 			}
 		}
+	}
+}
+
+func TestCoordinatorReconcileIncludesReservationOnlyTenants(t *testing.T) {
+	coordinator := newTestCoordinator(t)
+	if _, err := coordinator.Reserve("region-a", "tenant-b", "res-1", 2, 3072, 1, 1, 1100); err != nil {
+		t.Fatal(err)
+	}
+	diffs := coordinator.Reconcile(RegionReportFor("region-a", 1))
+	foundCards := false
+	foundMemory := false
+	for _, diff := range diffs {
+		if diff.Kind != "reserved_balance_mismatch" || diff.Tenant != "tenant-b" {
+			continue
+		}
+		switch diff.Resource {
+		case string(ResourceCards):
+			foundCards = diff.Ledger == 2 && diff.Reported == 0
+		case string(ResourceMemoryMiB):
+			foundMemory = diff.Ledger == 3072 && diff.Reported == 0
+		}
+	}
+	if !foundCards || !foundMemory {
+		t.Fatalf("reservation-only tenant differences = %+v, want cards and memory reserved gaps", diffs)
+	}
+}
+
+func TestCoordinatorRejectsAmbiguousIdentifiersAndIsolatesQuotaSupply(t *testing.T) {
+	coordinator := newTestCoordinator(t)
+	for _, testCase := range []struct {
+		name string
+		run  func() error
+	}{
+		{"region slash", func() error { return coordinator.OpenRegion("region/a", 1, 1024, 1000) }},
+		{"tenant slash", func() error { return coordinator.SetQuota("tenant/a", 1, 1024, 1000) }},
+		{"reservation slash", func() error {
+			_, err := coordinator.Reserve("region-a", "tenant-a", "res/1", 1, 1024, 1, 1, 1100)
+			return err
+		}},
+		{"lease slash", func() error {
+			if _, err := coordinator.Reserve("region-a", "tenant-a", "res-ok", 1, 1024, 1, 1, 1100); err != nil {
+				return err
+			}
+			_, err := coordinator.Settle("region-a", "res-ok", "lease/1", 1, 1, 1200)
+			return err
+		}},
+		{"move key slash", func() error {
+			_, err := coordinator.Borrow("loan/1", "tenant-a", "tenant-b", 1, 1024, 1300)
+			return err
+		}},
+	} {
+		if err := testCase.run(); !errors.Is(err, ErrInvalidTransaction) {
+			t.Fatalf("%s error = %v, want ErrInvalidTransaction", testCase.name, err)
+		}
+	}
+
+	isolated := NewCoordinator()
+	if err := isolated.OpenRegion("quota", 1, 1024, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := isolated.SetQuota("tenant-a", 1, 1024, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := isolated.Reserve("quota", "tenant-a", "res-1", 1, 1024, 1, 1, 1100); err != nil {
+		t.Fatal(err)
+	}
+	ledger := isolated.Ledger()
+	if SupplyAccount("quota") == QuotaSupplyAccount() {
+		t.Fatal("region quota supply collides with quota supply account")
+	}
+	if got := ledger.Balance(SupplyAccount("quota"), ResourceCards); got != -1 {
+		t.Fatalf("region quota supply cards = %d, want -1", got)
+	}
+	if got := ledger.Balance(QuotaSupplyAccount(), ResourceCards); got != -1 {
+		t.Fatalf("quota supply cards = %d, want -1", got)
+	}
+	if got := ledger.Balance(ReservedAccount("quota", "tenant-a"), ResourceCards); got != 1 {
+		t.Fatalf("region quota reserved cards = %d, want 1", got)
+	}
+	if err := ledger.Verify(); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+
+	colon := NewCoordinator()
+	if err := colon.OpenRegion("a:b", 1, 1024, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := colon.OpenRegion("a", 1, 1024, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := colon.SetQuota("tenant-a", 2, 2048, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := colon.Reserve("a:b", "tenant-a", "c", 1, 1024, 1, 1, 1100); err != nil {
+		t.Fatalf("reserve region a:b: %v", err)
+	}
+	if _, err := colon.Reserve("a", "tenant-a", "b:c", 1, 1024, 1, 1, 1100); err != nil {
+		t.Fatalf("reserve region a: %v", err)
+	}
+	if got := colon.Ledger().Balance(ReservedAccount("a:b", "tenant-a"), ResourceCards); got != 1 {
+		t.Fatalf("region a:b reserved = %d, want 1", got)
+	}
+	if got := colon.Ledger().Balance(ReservedAccount("a", "tenant-a"), ResourceCards); got != 1 {
+		t.Fatalf("region a reserved = %d, want 1", got)
+	}
+	if err := colon.Ledger().Verify(); err != nil {
+		t.Fatalf("Verify colon names: %v", err)
+	}
+}
+
+func TestCoordinatorReserveReplayAfterTerminalReservationState(t *testing.T) {
+	coordinator := newTestCoordinator(t)
+	if _, err := coordinator.Reserve("region-a", "tenant-a", "res-1", 1, 1024, 1, 1, 1100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.Settle("region-a", "res-1", "lease-1", 1, 1, 1200); err != nil {
+		t.Fatal(err)
+	}
+	beforeRevision := coordinator.Ledger().Revision()
+	beforeAccounts := coordinator.Ledger().Accounts()
+	if replayed, err := coordinator.Reserve("region-a", "tenant-a", "res-1", 1, 1024, 1, 1, 1300); err != nil || !replayed {
+		t.Fatalf("Reserve replay after settle = %v, %v; want replayed", replayed, err)
+	}
+	if coordinator.Ledger().Revision() != beforeRevision || !reflect.DeepEqual(coordinator.Ledger().Accounts(), beforeAccounts) {
+		t.Fatalf("Reserve replay after settle mutated ledger")
+	}
+	if reservation := coordinator.reservationLocked("region-a", "res-1"); reservation == nil || reservation.Status != "settled" {
+		t.Fatalf("reservation after settle replay = %+v", reservation)
+	}
+	if _, err := coordinator.Reserve("region-a", "tenant-a", "res-1", 2, 1024, 1, 1, 1300); !errors.Is(err, ErrInvalidReservationState) {
+		t.Fatalf("Reserve different payload after settle error = %v", err)
+	}
+
+	if _, err := coordinator.Reserve("region-a", "tenant-a", "res-2", 1, 1024, 1, 1, 1400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.Compensate("region-a", "res-2", 1, 1, 1500); err != nil {
+		t.Fatal(err)
+	}
+	beforeRevision = coordinator.Ledger().Revision()
+	beforeAccounts = coordinator.Ledger().Accounts()
+	if replayed, err := coordinator.Reserve("region-a", "tenant-a", "res-2", 1, 1024, 1, 1, 1600); err != nil || !replayed {
+		t.Fatalf("Reserve replay after compensate = %v, %v; want replayed", replayed, err)
+	}
+	if coordinator.Ledger().Revision() != beforeRevision || !reflect.DeepEqual(coordinator.Ledger().Accounts(), beforeAccounts) {
+		t.Fatalf("Reserve replay after compensate mutated ledger")
+	}
+	if reservation := coordinator.reservationLocked("region-a", "res-2"); reservation == nil || reservation.Status != "compensated" {
+		t.Fatalf("reservation after compensate replay = %+v", reservation)
+	}
+	if _, err := coordinator.Settle("region-a", "res-2", "lease-2", 1, 1, 1600); !errors.Is(err, ErrInvalidReservationState) {
+		t.Fatalf("Settle compensated reservation error = %v", err)
 	}
 }
 

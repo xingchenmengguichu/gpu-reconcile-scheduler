@@ -79,7 +79,7 @@ func (c *Coordinator) OpenRegion(region string, cards, memoryMiB, atMillis int64
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	tx := Transaction{
-		ID: "open-region:" + region, IdempotencyKey: "open-region:" + region,
+		ID: "open-region:" + escapeKeyPart(region), IdempotencyKey: "open-region:" + escapeKeyPart(region),
 		Kind: KindOpening, AtMillis: atMillis, Entries: entries,
 	}
 	if _, _, err := c.ledger.Append(tx); err != nil {
@@ -115,7 +115,7 @@ func (c *Coordinator) SetQuota(tenant string, cards, memoryMiB, atMillis int64) 
 		)
 	}
 	tx := Transaction{
-		ID: "open-quota:" + tenant, IdempotencyKey: "open-quota:" + tenant,
+		ID: "open-quota:" + escapeKeyPart(tenant), IdempotencyKey: "open-quota:" + escapeKeyPart(tenant),
 		Kind: KindOpening, AtMillis: atMillis, Entries: entries,
 	}
 	_, _, err := c.ledger.Append(tx)
@@ -133,7 +133,7 @@ func (c *Coordinator) Reserve(region, tenant, reservationID string, cards, memor
 	if err := validateTenant(tenant); err != nil {
 		return false, err
 	}
-	if err := validIdentifier("reservation id", reservationID); err != nil {
+	if err := validSegment("reservation id", reservationID); err != nil {
 		return false, err
 	}
 	if cards < 0 || memoryMiB < 0 || (cards == 0 && memoryMiB == 0) || atMillis < 0 {
@@ -142,17 +142,17 @@ func (c *Coordinator) Reserve(region, tenant, reservationID string, cards, memor
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if existing := c.reservationLocked(region, reservationID); existing != nil {
-		if existing.Status != "reserved" {
-			return false, fmt.Errorf("%w: reservation %q is %q", ErrInvalidReservationState, reservationID, existing.Status)
-		}
 		if existing.Tenant != tenant || existing.Cards != cards || existing.MemoryMiB != memoryMiB {
 			return false, fmt.Errorf("%w: reservation %q payload differs", ErrInvalidReservationState, reservationID)
 		}
+		// An identical retry after settlement or compensation still replays
+		// the stored reserve transaction without changing reservation state.
 	}
 	entries := reservationEntries(region, tenant, cards, memoryMiB, false)
 	tx := Transaction{
-		ID: "reserve:" + region + ":" + reservationID, IdempotencyKey: "reserve:" + region + ":" + reservationID,
-		Kind: KindReserve, Region: region, Epoch: epoch, PlanVersion: planVersion,
+		ID:             "reserve:" + escapeKeyPart(region) + ":" + escapeKeyPart(reservationID),
+		IdempotencyKey: "reserve:" + escapeKeyPart(region) + ":" + escapeKeyPart(reservationID),
+		Kind:           KindReserve, Region: region, Epoch: epoch, PlanVersion: planVersion,
 		ReferenceID: reservationID, AtMillis: atMillis, Entries: entries,
 	}
 	_, replayed, err := c.ledger.Append(tx)
@@ -173,10 +173,10 @@ func (c *Coordinator) Settle(region, reservationID, leaseID string, epoch, planV
 	if err := validateRegion(region); err != nil {
 		return false, err
 	}
-	if err := validIdentifier("reservation id", reservationID); err != nil {
+	if err := validSegment("reservation id", reservationID); err != nil {
 		return false, err
 	}
-	if err := validIdentifier("lease id", leaseID); err != nil {
+	if err := validSegment("lease id", leaseID); err != nil {
 		return false, err
 	}
 	c.mu.Lock()
@@ -196,8 +196,9 @@ func (c *Coordinator) Settle(region, reservationID, leaseID string, epoch, planV
 	}
 	entries := settlementEntries(region, reservation.Tenant, reservation.Cards, reservation.MemoryMiB)
 	tx := Transaction{
-		ID: "settle:" + region + ":" + leaseID, IdempotencyKey: "settle:" + region + ":" + leaseID,
-		Kind: KindSettle, Region: region, Epoch: epoch, PlanVersion: planVersion,
+		ID:             "settle:" + escapeKeyPart(region) + ":" + escapeKeyPart(leaseID),
+		IdempotencyKey: "settle:" + escapeKeyPart(region) + ":" + escapeKeyPart(leaseID),
+		Kind:           KindSettle, Region: region, Epoch: epoch, PlanVersion: planVersion,
 		ReferenceID: leaseID, AtMillis: atMillis, Entries: entries,
 	}
 	_, replayed, err := c.ledger.Append(tx)
@@ -219,7 +220,7 @@ func (c *Coordinator) Compensate(region, reservationID string, epoch, planVersio
 	if err := validateRegion(region); err != nil {
 		return false, err
 	}
-	if err := validIdentifier("reservation id", reservationID); err != nil {
+	if err := validSegment("reservation id", reservationID); err != nil {
 		return false, err
 	}
 	c.mu.Lock()
@@ -236,8 +237,9 @@ func (c *Coordinator) Compensate(region, reservationID string, epoch, planVersio
 	}
 	entries := reservationEntries(region, reservation.Tenant, reservation.Cards, reservation.MemoryMiB, true)
 	tx := Transaction{
-		ID: "compensate:" + region + ":" + reservationID, IdempotencyKey: "compensate:" + region + ":" + reservationID,
-		Kind: KindCompensate, Region: region, Epoch: epoch, PlanVersion: planVersion,
+		ID:             "compensate:" + escapeKeyPart(region) + ":" + escapeKeyPart(reservationID),
+		IdempotencyKey: "compensate:" + escapeKeyPart(region) + ":" + escapeKeyPart(reservationID),
+		Kind:           KindCompensate, Region: region, Epoch: epoch, PlanVersion: planVersion,
 		ReferenceID: reservationID, AtMillis: atMillis, Entries: entries,
 	}
 	_, replayed, err := c.ledger.Append(tx)
@@ -254,7 +256,7 @@ func (c *Coordinator) Release(region, leaseID string, epoch, planVersion uint64,
 	if err := validateRegion(region); err != nil {
 		return false, err
 	}
-	if err := validIdentifier("lease id", leaseID); err != nil {
+	if err := validSegment("lease id", leaseID); err != nil {
 		return false, err
 	}
 	c.mu.Lock()
@@ -271,8 +273,9 @@ func (c *Coordinator) Release(region, leaseID string, epoch, planVersion uint64,
 	}
 	entries := releaseEntries(region, record.Tenant, record.Cards, record.MemoryMiB)
 	tx := Transaction{
-		ID: "release:" + region + ":" + leaseID, IdempotencyKey: "release:" + region + ":" + leaseID,
-		Kind: KindRelease, Region: region, Epoch: epoch, PlanVersion: planVersion,
+		ID:             "release:" + escapeKeyPart(region) + ":" + escapeKeyPart(leaseID),
+		IdempotencyKey: "release:" + escapeKeyPart(region) + ":" + escapeKeyPart(leaseID),
+		Kind:           KindRelease, Region: region, Epoch: epoch, PlanVersion: planVersion,
 		ReferenceID: leaseID, AtMillis: atMillis, Entries: entries,
 	}
 	_, replayed, err := c.ledger.Append(tx)
@@ -303,7 +306,7 @@ func (c *Coordinator) Transfer(key, fromTenant, toTenant string, cards, memoryMi
 }
 
 func (c *Coordinator) postQuotaMove(kind Kind, key, fromTenant, toTenant string, cards, memoryMiB, atMillis int64) (bool, error) {
-	if err := validIdentifier("move key", key); err != nil {
+	if err := validSegment("move key", key); err != nil {
 		return false, err
 	}
 	if err := validateTenant(fromTenant); err != nil {
@@ -332,7 +335,7 @@ func (c *Coordinator) postQuotaMove(kind Kind, key, fromTenant, toTenant string,
 		)
 	}
 	tx := Transaction{
-		ID: string(kind) + ":" + key, IdempotencyKey: string(kind) + ":" + key,
+		ID: string(kind) + ":" + escapeKeyPart(key), IdempotencyKey: string(kind) + ":" + escapeKeyPart(key),
 		Kind: kind, ReferenceID: key, AtMillis: atMillis, Entries: entries,
 	}
 	_, replayed, err := c.ledger.Append(tx)
@@ -399,7 +402,7 @@ func (c *Coordinator) Reconcile(report RegionReport) []Difference {
 	reportedActive := make(map[string]LeaseObservation)
 	reportedPending := make(map[string]LeaseObservation)
 	for _, lease := range report.Leases {
-		if err := validIdentifier("lease id", lease.ID); err != nil {
+		if err := validSegment("lease id", lease.ID); err != nil {
 			differences = append(differences, Difference{Kind: "invalid_lease_id", Region: report.Region, Tenant: lease.Tenant})
 			continue
 		}
@@ -449,7 +452,7 @@ func (c *Coordinator) Reconcile(report RegionReport) []Difference {
 			differences = append(differences, Difference{Kind: "missing_local_lease", Region: report.Region, LeaseID: id, Tenant: expected.Tenant, Ledger: expected.Cards})
 		}
 	}
-	for _, tenant := range tenantsIn(report.Region, reportedActive, reportedPending, c.leases[report.Region]) {
+	for _, tenant := range tenantsIn(reportedActive, reportedPending, c.leases[report.Region], c.reservations[report.Region]) {
 		for _, resource := range []Resource{ResourceCards, ResourceMemoryMiB} {
 			ledgerInUse := c.ledger.Balance(InUseAccount(report.Region, tenant), resource)
 			reportedInUse := sumReported(reportedActive, tenant, resource)
@@ -574,7 +577,7 @@ func (c *Coordinator) setLeaseLocked(record *LeaseRecord) {
 	c.leases[record.Region][record.ID] = record
 }
 
-func tenantsIn(region string, active, pending map[string]LeaseObservation, settled map[string]*LeaseRecord) []string {
+func tenantsIn(active, pending map[string]LeaseObservation, settled map[string]*LeaseRecord, reservations map[string]*Reservation) []string {
 	set := make(map[string]struct{})
 	for _, lease := range active {
 		set[lease.Tenant] = struct{}{}
@@ -584,6 +587,9 @@ func tenantsIn(region string, active, pending map[string]LeaseObservation, settl
 	}
 	for _, record := range settled {
 		set[record.Tenant] = struct{}{}
+	}
+	for _, reservation := range reservations {
+		set[reservation.Tenant] = struct{}{}
 	}
 	tenants := make([]string, 0, len(set))
 	for tenant := range set {

@@ -1150,3 +1150,115 @@ func TestTopologyGroupingAndDegradedStates(t *testing.T) {
 		t.Fatalf("invalid topology upstream status = %d, want 502", invalidRec.Code)
 	}
 }
+
+func TestCatalogProjectionAndDegradedStates(t *testing.T) {
+	admission := newFakeAdmission(t, standardHandlers(testBearer))
+	server := newTestServer(t, admission.server.URL)
+	handler := server.Handler()
+
+	rec := serve(handler, http.MethodGet, "/api/catalog")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/catalog = %d %s", rec.Code, rec.Body.String())
+	}
+	got := decodeBody[catalogResponse](t, rec)
+	if !got.Available || got.State != "" || got.Message != "" || got.GeneratedAtMillis != testNowMS ||
+		len(got.Entries) != 1 || len(got.Differences) != 1 || got.Summary == nil {
+		t.Fatalf("catalog response = %+v", got)
+	}
+	entry := got.Entries[0]
+	if entry.Cluster != "local" || entry.Node != "node-a" || entry.Zone != "zone-a" || entry.CardID != "node-a/card-a" ||
+		entry.Status != "ok" || entry.AvailableFreeMiB != 4096 || entry.AvailableFreeSlices != 2 ||
+		entry.LeaseMemoryMiB != 4096 || entry.LeaseSlices != 2 || entry.GapMiB != 2048 {
+		t.Fatalf("catalog entry = %+v", entry)
+	}
+	difference := got.Differences[0]
+	if difference.Kind != "measured_exceeds_lease" || difference.CardID != "node-a/card-b" ||
+		difference.Resource != "memory_mib" || difference.Catalog != 2048 {
+		t.Fatalf("catalog difference = %+v", difference)
+	}
+	if got.Summary.Total != 1 || got.Summary.OK != 1 || got.Summary.AvailableFreeMiB != 4096 ||
+		got.Summary.PositiveGapEntries != 1 {
+		t.Fatalf("catalog summary = %+v", *got.Summary)
+	}
+	requests := admission.recorded()
+	if len(requests) != 1 || requests[0].path != "/catalog" || requests[0].method != http.MethodGet || requests[0].auth != "Bearer "+testBearer {
+		t.Fatalf("catalog upstream requests = %+v", requests)
+	}
+	if strings.Contains(rec.Body.String(), testBearer) {
+		t.Fatal("catalog response leaked token")
+	}
+	if rec := serve(handler, http.MethodGet, "/api/catalog?node=node-a"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid catalog query status = %d, want 400", rec.Code)
+	}
+
+	emptyHandlers := standardHandlers(testBearer)
+	emptyHandlers["/catalog"] = requireBearer(testBearer, jsonHandler(`{"catalog":{"generated_at_millis":999,"entries":[],"differences":[],"summary":{"total":0}}}`))
+	emptyAdmission := newFakeAdmission(t, emptyHandlers)
+	emptyServer := newTestServer(t, emptyAdmission.server.URL)
+	emptyRec := serve(emptyServer.Handler(), http.MethodGet, "/api/catalog")
+	if emptyRec.Code != http.StatusOK || !strings.Contains(emptyRec.Body.String(), `"entries":[]`) ||
+		!strings.Contains(emptyRec.Body.String(), `"differences":[]`) {
+		t.Fatalf("empty catalog = %d %s", emptyRec.Code, emptyRec.Body.String())
+	}
+	empty := decodeBody[catalogResponse](t, emptyRec)
+	if !empty.Available || empty.GeneratedAtMillis != 999 || empty.Entries == nil || empty.Differences == nil {
+		t.Fatalf("empty catalog decoded = %+v", empty)
+	}
+
+	for _, testCase := range []struct {
+		name       string
+		statusCode int
+		wantStatus int
+		wantCode   string
+		wantState  string
+	}{
+		{"not found", http.StatusNotFound, http.StatusOK, "", "unavailable"},
+		{"forbidden", http.StatusForbidden, http.StatusOK, "", "unavailable"},
+		{"unavailable", http.StatusServiceUnavailable, http.StatusServiceUnavailable, "upstream_unavailable", ""},
+		{"unauthorized", http.StatusUnauthorized, http.StatusBadGateway, "upstream_unauthorized", ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			handlers := standardHandlers(testBearer)
+			handlers["/catalog"] = requireBearer(testBearer, func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "catalog error "+testBearer, testCase.statusCode)
+			})
+			admission := newFakeAdmission(t, handlers)
+			server := newTestServer(t, admission.server.URL)
+			rec := serve(server.Handler(), http.MethodGet, "/api/catalog")
+			if rec.Code != testCase.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, testCase.wantStatus)
+			}
+			if strings.Contains(rec.Body.String(), testBearer) {
+				t.Fatal("catalog response leaked token")
+			}
+			if testCase.wantState != "" {
+				body := decodeBody[catalogResponse](t, rec)
+				if body.Available || body.State != testCase.wantState || !strings.Contains(body.Message, "/catalog") {
+					t.Fatalf("degraded body = %+v", body)
+				}
+				if !strings.Contains(rec.Body.String(), `"entries":null`) {
+					t.Fatalf("degraded entries not null: %s", rec.Body.String())
+				}
+			} else {
+				body := decodeBody[errorResponse](t, rec)
+				if body.Error != testCase.wantCode {
+					t.Fatalf("code = %q, want %q", body.Error, testCase.wantCode)
+				}
+			}
+		})
+	}
+
+	for _, payload := range []string{`{}`, `{"catalog":null}`, `not json`} {
+		handlers := standardHandlers(testBearer)
+		handlers["/catalog"] = requireBearer(testBearer, jsonHandler(payload))
+		admission := newFakeAdmission(t, handlers)
+		server := newTestServer(t, admission.server.URL)
+		rec := serve(server.Handler(), http.MethodGet, "/api/catalog")
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("payload %q status = %d, want 502", payload, rec.Code)
+		}
+		if decoded := decodeBody[errorResponse](t, rec); decoded.Error != "upstream_invalid_response" {
+			t.Fatalf("payload %q error = %q", payload, decoded.Error)
+		}
+	}
+}
