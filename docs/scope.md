@@ -119,6 +119,14 @@ and reconciliation convergence. It is an in-memory library only: no deployed
 controller, network transport, durable storage, HA, or production
 multi-cluster operation.
 
+A deterministic virtual catalog reconciliation core in [pkg/catalog](../pkg/catalog),
+[ADR 0036](adr/0036-virtual-catalog-reconciliation.md), and the
+[catalog reconciliation model](architecture/catalog-reconciliation.md) merges
+declared and measured views by cluster, node, and card; handles epoch/sequence
+order, staleness, identity/ownership/zone conflicts, availability, gap, and
+live-lease differences. It is a pure model and does not change admission,
+telemetry reading, or deployment behavior.
+
 Helm `activeLoop` is the supported installer. It deploys named callers, a
 persistent admission journal, the strict lease-aware extender, the lease-gate
 controller and webhook with TLS, an independent observer with separate reader
@@ -235,23 +243,26 @@ Only these files define current claims and status:
   `docs/adr/0031-multicard-dra-claim-and-lease.md`,
   `docs/adr/0032-multinode-multizone-active-loop.md`,
   `docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md`,
-  `docs/adr/0034-role-group-placement-and-lifecycle.md`, and
-  `docs/adr/0035-regional-plan-delivery-and-convergence.md`: opt-in
-  closed-loop architecture, ordered evidence, recovery, strict-path boundary,
-  deployable active-loop packaging and verification scope, release assurance
-  boundaries, the default-off multi-card DRA exact-claim experiment, the
-  default-off single-cluster multi-node/multi-zone extension, the
-  deterministic capacity/quota ledger core, the deterministic prefill/decode
-  role model, and the deterministic regional plan delivery model.
+  `docs/adr/0034-role-group-placement-and-lifecycle.md`,
+  `docs/adr/0035-regional-plan-delivery-and-convergence.md`, and
+  `docs/adr/0036-virtual-catalog-reconciliation.md`: opt-in closed-loop
+  architecture, ordered evidence, recovery, strict-path boundary, deployable
+  active-loop packaging and verification scope, release assurance boundaries,
+  the default-off multi-card DRA exact-claim experiment, the default-off
+  single-cluster multi-node/multi-zone extension, the deterministic
+  capacity/quota ledger core, the deterministic prefill/decode role model, the
+  deterministic regional plan delivery model, and the deterministic catalog
+  reconciliation core.
 - `docs/architecture/multicard-flow.md`,
   `docs/architecture/multinode-flow.md`,
   `docs/architecture/capacity-ledger.md`,
+  `docs/architecture/catalog-reconciliation.md`,
   `docs/architecture/role-placement.md`,
   `docs/architecture/regional-planning.md`, and
   `docs/operations/local-testing.md`: multi-card and multi-node hop and state
-  flows, the capacity/quota ledger model, role placement/lifecycle, regional
-  plan delivery, and the local test-pack boundary that separates offline,
-  Docker/kind, and owner-gated GPU checks.
+  flows, capacity/quota ledger, catalog reconciliation, role placement and
+  lifecycle, regional plan delivery, and the local test-pack boundary that
+  separates offline, Docker/kind, and owner-gated GPU checks.
 - `paper/main.tex`: thesis argument and results.
 
 Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages
