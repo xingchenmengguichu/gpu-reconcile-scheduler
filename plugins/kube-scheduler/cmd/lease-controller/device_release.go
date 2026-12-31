@@ -3,11 +3,15 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/leaseagent"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
 
@@ -59,6 +63,113 @@ func (s deviceReleaseSnapshot) sampleFor(cardID, node string) (deviceReleaseSamp
 	return sample, nil
 }
 
+const maxDeviceReleaseBaselineBytes = 1 << 20
+
+type deviceReleaseBaselineDocument struct {
+	Cards map[string]deviceReleaseBaselineDocumentEntry `json:"cards"`
+}
+
+type deviceReleaseBaselineDocumentEntry struct {
+	UsedMiB    *int64 `json:"used_mib"`
+	UsedSlices *int   `json:"used_slices"`
+	UUID       string `json:"uuid,omitempty"`
+	PCIAddress string `json:"pci_address,omitempty"`
+}
+
+type deviceReleaseBaselineEntry struct {
+	UsedMiB    int64
+	UsedSlices int
+	UUID       string
+	PCIAddress string
+}
+
+// loadDeviceReleaseBaselineFile parses the strict per-card baseline document.
+// Unknown fields, duplicate keys, duplicate card identities, missing required
+// thresholds, invalid identity values, negative thresholds, and empty files
+// all fail closed.
+func loadDeviceReleaseBaselineFile(path string) (map[string]deviceReleaseBaselineEntry, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("device-release baseline file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxDeviceReleaseBaselineBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("device-release baseline file: %w", err)
+	}
+	if len(data) > maxDeviceReleaseBaselineBytes {
+		return nil, fmt.Errorf("device-release baseline file exceeds %d bytes", maxDeviceReleaseBaselineBytes)
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return nil, errors.New("device-release baseline file is empty")
+	}
+	var document deviceReleaseBaselineDocument
+	if err := strictjson.Decode(data, &document); err != nil {
+		return nil, fmt.Errorf("device-release baseline file: %w", err)
+	}
+	if len(document.Cards) == 0 {
+		return nil, errors.New("device-release baseline file: cards must contain at least one card entry")
+	}
+	cardIDs := make([]string, 0, len(document.Cards))
+	for cardID := range document.Cards {
+		cardIDs = append(cardIDs, cardID)
+	}
+	sort.Strings(cardIDs)
+	entries := make(map[string]deviceReleaseBaselineEntry, len(cardIDs))
+	seenUUID := make(map[string]string, len(cardIDs))
+	seenPCI := make(map[string]string, len(cardIDs))
+	for _, cardID := range cardIDs {
+		if err := validateBaselineCardID(cardID); err != nil {
+			return nil, fmt.Errorf("device-release baseline file: %w", err)
+		}
+		raw := document.Cards[cardID]
+		if raw.UsedMiB == nil {
+			return nil, fmt.Errorf("device-release baseline file: card %q: used_mib is required", cardID)
+		}
+		if raw.UsedSlices == nil {
+			return nil, fmt.Errorf("device-release baseline file: card %q: used_slices is required", cardID)
+		}
+		if *raw.UsedMiB < 0 || *raw.UsedSlices < 0 {
+			return nil, fmt.Errorf("device-release baseline file: card %q: baseline thresholds must be >= 0", cardID)
+		}
+		if err := model.ValidateCardIdentity(model.Card{ID: cardID, UUID: raw.UUID, PCIAddress: raw.PCIAddress}); err != nil {
+			return nil, fmt.Errorf("device-release baseline file: %w", err)
+		}
+		if raw.UUID != "" {
+			if previous, duplicate := seenUUID[raw.UUID]; duplicate {
+				return nil, fmt.Errorf("device-release baseline file: duplicate card uuid %q for %q and %q", raw.UUID, previous, cardID)
+			}
+			seenUUID[raw.UUID] = cardID
+		}
+		if raw.PCIAddress != "" {
+			if previous, duplicate := seenPCI[raw.PCIAddress]; duplicate {
+				return nil, fmt.Errorf("device-release baseline file: duplicate card pci address %q for %q and %q", raw.PCIAddress, previous, cardID)
+			}
+			seenPCI[raw.PCIAddress] = cardID
+		}
+		entries[cardID] = deviceReleaseBaselineEntry{
+			UsedMiB: *raw.UsedMiB, UsedSlices: *raw.UsedSlices,
+			UUID: raw.UUID, PCIAddress: raw.PCIAddress,
+		}
+	}
+	return entries, nil
+}
+
+func validateBaselineCardID(cardID string) error {
+	if cardID == "" {
+		return errors.New("card id is required")
+	}
+	if cardID != strings.TrimSpace(cardID) {
+		return fmt.Errorf("card id %q must not have leading or trailing whitespace", cardID)
+	}
+	for _, r := range cardID {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("card id %q contains control characters", cardID)
+		}
+	}
+	return nil
+}
+
 // deviceReleaseProbe loads one independent device-release snapshot for a
 // reconcile pass. Observers must not infer release from Pod lifecycle state.
 // The shipped telemetry source is card-baseline scoped: it proves only that the
@@ -83,16 +194,39 @@ type deviceReleaseProbe interface {
 // from another declared source are rejected. The baseline is card-wide, so
 // callers must also enforce single-card occupancy and ordered Pod-UID absence;
 // this source cannot prove per-lease release.
+//
+// When BaselineFile is set, each snapshot card must have an explicit entry in
+// that strict JSON file. A card without an entry, or whose configured uuid or
+// pci address does not match the snapshot card identity, is never marked
+// released. This mode never falls back to the global BaselineUsedMiB or
+// BaselineUsedSlices values, including their zero defaults. The global values
+// apply only when BaselineFile is empty, preserving single-card compatibility.
 type telemetrySnapshotDeviceReleaseSource struct {
 	Path               string
 	DeclaredSource     string
 	MaxAgeMillis       int64
+	BaselineFile       string
 	BaselineUsedMiB    int64
 	BaselineUsedSlices int
 	Now                func() int64
 }
 
+// Validate rejects an unreadable or malformed per-card baseline file at
+// startup. A baseline file is optional; without it the global threshold flags
+// keep their existing behavior.
 func (s telemetrySnapshotDeviceReleaseSource) Validate() error {
+	if err := s.validateConfig(); err != nil {
+		return err
+	}
+	if s.BaselineFile != "" {
+		if _, err := loadDeviceReleaseBaselineFile(s.BaselineFile); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s telemetrySnapshotDeviceReleaseSource) validateConfig() error {
 	if strings.TrimSpace(s.Path) == "" {
 		return errors.New("device-release snapshot path is required")
 	}
@@ -117,11 +251,19 @@ func (s telemetrySnapshotDeviceReleaseSource) Validate() error {
 // unknown, or mismatched declared_source returns an error so legacy provenance
 // snapshots are rejected rather than treated as release evidence.
 func (s telemetrySnapshotDeviceReleaseSource) Load(nowMillis int64) (deviceReleaseSnapshot, error) {
-	if err := s.Validate(); err != nil {
+	if err := s.validateConfig(); err != nil {
 		return deviceReleaseSnapshot{}, err
 	}
 	if nowMillis < 0 {
 		return deviceReleaseSnapshot{}, errors.New("device-release: nowMillis must be >= 0")
+	}
+	var baselines map[string]deviceReleaseBaselineEntry
+	if s.BaselineFile != "" {
+		var err error
+		baselines, err = loadDeviceReleaseBaselineFile(s.BaselineFile)
+		if err != nil {
+			return deviceReleaseSnapshot{}, err
+		}
 	}
 	cards, snapshot, err := telemetry.Load(s.Path, nowMillis, s.MaxAgeMillis)
 	if err != nil {
@@ -143,9 +285,26 @@ func (s telemetrySnapshotDeviceReleaseSource) Load(nowMillis int64) (deviceRelea
 		}
 		fresh := !card.Stale && observedAtMillis > 0 &&
 			observedAtMillis <= nowMillis && nowMillis-observedAtMillis <= s.MaxAgeMillis
-		released := fresh &&
-			card.MeasuredUsedMiB <= s.BaselineUsedMiB &&
-			(!card.MeasuredSliceKnown || card.MeasuredUsedSlices <= s.BaselineUsedSlices)
+		baselineUsedMiB := s.BaselineUsedMiB
+		baselineUsedSlices := s.BaselineUsedSlices
+		baselineOK := true
+		if s.BaselineFile != "" {
+			entry, ok := baselines[card.ID]
+			switch {
+			case !ok:
+				baselineOK = false
+			case entry.UUID != "" && card.UUID != entry.UUID:
+				baselineOK = false
+			case entry.PCIAddress != "" && card.PCIAddress != entry.PCIAddress:
+				baselineOK = false
+			default:
+				baselineUsedMiB = entry.UsedMiB
+				baselineUsedSlices = entry.UsedSlices
+			}
+		}
+		released := baselineOK && fresh &&
+			card.MeasuredUsedMiB <= baselineUsedMiB &&
+			(!card.MeasuredSliceKnown || card.MeasuredUsedSlices <= baselineUsedSlices)
 		view.add(deviceReleaseSample{
 			CardID:           card.ID,
 			Node:             card.Node,

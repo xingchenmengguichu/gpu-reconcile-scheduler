@@ -207,6 +207,49 @@ func TestPrepareAdoptsPreallocatedPlacementLease(t *testing.T) {
 	}
 }
 
+func TestPrepareAdoptsActiveMultiCardSelectionLease(t *testing.T) {
+	allocator := testAllocator(t)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	state := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	claim := allocatedClaim("claim-uid-multi", driverResult("gpu-0"))
+	claim.Name = "claim-multi"
+	claim.Annotations = map[string]string{annotationAllocationID: "alloc-multi"}
+	server, err := NewServer(testDriver, testNode, allocator, writer, state, func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return claim, nil
+	}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := newFakeLeaseClient()
+	leases.leases["lease-multi"] = model.Lease{
+		ID: "lease-multi", PodID: "pod-1", PodUID: "pod-uid-1",
+		Placement: model.Placement{Node: testNode, CardID: "gpu-0"},
+		State:     model.LeaseActive, DeviceID: testNode + "/gpu-0", ClaimID: "default/claim-multi",
+		AllocationID: "alloc-multi", ClaimUID: "claim-uid-multi",
+		Source: model.LeaseSourceMultiCardDRA, Slices: 1, MemoryMiB: 8192,
+		StartMillis: 1000, ActivationMillis: 1000, LastActiveMillis: 1000,
+	}
+	server.SetLeaseClient(leases, "")
+	ctx := context.Background()
+	resp, err := server.NodePrepareResources(ctx, &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-multi", Uid: "claim-uid-multi"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := resp.Claims["claim-uid-multi"]
+	if prepared == nil || prepared.Error != "" {
+		t.Fatalf("prepare = %+v, want success", prepared)
+	}
+	entries, err := state.Load()
+	if err != nil || len(entries) != 1 || entries[0].LeaseID != "lease-multi" {
+		t.Fatalf("state entries=%+v err=%v, want adopted lease-multi", entries, err)
+	}
+	if got := leases.leases["lease-multi"]; got.State != model.LeaseActive || got.Source != model.LeaseSourceMultiCardDRA {
+		t.Fatalf("multi-card lease was not adopted: %+v", got)
+	}
+}
+
 func TestPrepareIgnoresTerminalLeaseFromOlderClaimUID(t *testing.T) {
 	allocator := testAllocator(t)
 	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}

@@ -33,6 +33,10 @@ const (
 	// because the extender cannot plan against a live lease overlay and raw card
 	// capacity together.
 	ReasonLeasePreemptUnsupported = "lease_preempt_unsupported"
+	// ReasonLeaseIdentityMismatch rejects a managed multi-card DRA Pod in strict
+	// lease mode when its lease-card-id or lease-node hint is present but
+	// malformed or does not match a live lease bound to the Pod UID.
+	ReasonLeaseIdentityMismatch = "lease_identity_mismatch"
 )
 
 // defaultLeaseAdmissionTimeout bounds one live-lease read so a stalled
@@ -141,6 +145,79 @@ func hasMatchingLiveLease(leases []model.Lease, podUID string) bool {
 		}
 	}
 	return false
+}
+
+// podLeaseIdentity carries the Pod UID and optional lease hints used by strict
+// lease mode. Hints are honored only for Pods enrolled by the multi-card DRA
+// webhook; single-card Pods keep the original Pod-UID-only matching.
+type podLeaseIdentity struct {
+	podUID              string
+	managedMultiCardDRA bool
+	leaseCardID         string
+	leaseCardIDSet      bool
+	leaseNode           string
+	leaseNodeSet        bool
+}
+
+func isManagedMultiCardDRA(pod *ExtenderPod) bool {
+	if pod == nil || pod.Metadata.Annotations == nil {
+		return false
+	}
+	return strings.TrimSpace(pod.Metadata.Annotations[AnnotationMode]) == ModeMultiCardDRA
+}
+
+func podLeaseIdentityFrom(pod *ExtenderPod) podLeaseIdentity {
+	if pod == nil {
+		return podLeaseIdentity{}
+	}
+	identity := podLeaseIdentity{podUID: strings.TrimSpace(pod.Metadata.UID)}
+	if !isManagedMultiCardDRA(pod) {
+		return identity
+	}
+	identity.managedMultiCardDRA = true
+	if raw, ok := pod.Metadata.Annotations[AnnotationLeaseCardID]; ok {
+		identity.leaseCardIDSet = true
+		identity.leaseCardID = strings.TrimSpace(raw)
+	}
+	if raw, ok := pod.Metadata.Annotations[AnnotationLeaseNode]; ok {
+		identity.leaseNodeSet = true
+		identity.leaseNode = strings.TrimSpace(raw)
+	}
+	return identity
+}
+
+// matchingPodLease checks strict lease presence for one node. A missing or
+// empty Pod UID is rejected as lease_missing. For a managed multi-card DRA Pod,
+// a present lease-card-id or lease-node hint must be non-empty and match a
+// live lease on this node; malformed or mismatched hints fail closed.
+func matchingPodLease(leases []model.Lease, identity podLeaseIdentity, node string) (bool, string) {
+	if !hasMatchingLiveLease(leases, identity.podUID) {
+		return false, ReasonLeaseMissing
+	}
+	if !identity.managedMultiCardDRA {
+		return true, ""
+	}
+	if identity.leaseNodeSet && (identity.leaseNode == "" || identity.leaseNode != node) {
+		return false, ReasonLeaseIdentityMismatch
+	}
+	if identity.leaseCardIDSet && identity.leaseCardID == "" {
+		return false, ReasonLeaseIdentityMismatch
+	}
+	if !identity.leaseCardIDSet {
+		return true, ""
+	}
+	for _, live := range leases {
+		if live.PodUID != identity.podUID {
+			continue
+		}
+		if live.State != model.LeasePending && live.State != model.LeaseActive {
+			continue
+		}
+		if live.Placement.CardID == identity.leaseCardID {
+			return true, ""
+		}
+	}
+	return false, ReasonLeaseIdentityMismatch
 }
 
 // strictDeclaredReason enforces declared-channel provenance in strict lease

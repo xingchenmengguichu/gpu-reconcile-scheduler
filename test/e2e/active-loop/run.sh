@@ -736,43 +736,38 @@ if ! docker exec "$node_name" sh -c "mkdir -p '$JOURNAL_HOST_PATH' '$TELEMETRY_H
 fi
 
 JOURNAL_PV_NAME="${NAMESPACE}-journal-pv"
-python3 - "$tmp/journal-pv.yaml" "$JOURNAL_PV_NAME" "$JOURNAL_HOST_PATH" "$NAMESPACE" <<'PY'
-from pathlib import Path
-import json
-import sys
-
-target, pv_name, host_path, namespace = sys.argv[1:5]
-manifest = {
-    "apiVersion": "v1",
-    "kind": "List",
-    "items": [
-        {
-            "apiVersion": "v1",
-            "kind": "PersistentVolume",
-            "metadata": {"name": pv_name},
-            "spec": {
-                "capacity": {"storage": "1Gi"},
-                "accessModes": ["ReadWriteOnce"],
-                "persistentVolumeReclaimPolicy": "Retain",
-                "storageClassName": "",
-                "hostPath": {"path": host_path, "type": "DirectoryOrCreate"},
-            },
-        },
-        {
-            "apiVersion": "v1",
-            "kind": "PersistentVolumeClaim",
-            "metadata": {"name": "active-loop-journal", "namespace": namespace},
-            "spec": {
-                "accessModes": ["ReadWriteOnce"],
-                "resources": {"requests": {"storage": "1Gi"}},
-                "storageClassName": "",
-                "volumeName": pv_name,
-            },
-        },
-    ],
-}
-Path(target).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-PY
+cat >"$tmp/journal-pv.yaml" <<EOF
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: PersistentVolume
+    metadata:
+      name: ${JOURNAL_PV_NAME}
+    spec:
+      capacity:
+        storage: 1Gi
+      accessModes:
+        - ReadWriteOnce
+      persistentVolumeReclaimPolicy: Retain
+      storageClassName: ""
+      hostPath:
+        path: ${JOURNAL_HOST_PATH}
+        type: DirectoryOrCreate
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: active-loop-journal
+      namespace: ${NAMESPACE}
+    spec:
+      accessModes:
+        - ReadWriteOnce
+      resources:
+        requests:
+          storage: 1Gi
+      storageClassName: ""
+      volumeName: ${JOURNAL_PV_NAME}
+EOF
 record_resource_ownership journal_pv_created persistentvolume "$JOURNAL_PV_NAME"
 record_resource_ownership journal_pvc_created persistentvolumeclaim active-loop-journal -n "$NAMESPACE"
 if ! kubectl apply -f "$tmp/journal-pv.yaml"; then
@@ -1088,7 +1083,7 @@ wait_for_telemetry_snapshot() {
   local timeout_seconds="${1:-120}"
   local deadline=$((SECONDS + timeout_seconds)) snapshot
   while [ "$SECONDS" -lt "$deadline" ]; do
-    snapshot="$(docker exec "$node_name" cat "$TELEMETRY_HOST_PATH/snapshot.json" 2>/dev/null || true)"
+    snapshot="$(MSYS_NO_PATHCONV=1 docker exec "$node_name" cat "$TELEMETRY_HOST_PATH/snapshot.json" 2>/dev/null || true)"
     if [ -n "$snapshot" ] && SNAPSHOT_JSON="$snapshot" CARD_ID="$CARD_ID" NODE_NAME="$node_name" python3 - <<'PY' 2>/dev/null
 import json
 import os
@@ -3405,7 +3400,7 @@ if [ "$journal_kind" = "hostPath" ]; then
   if [ -z "$journal_file" ]; then
     journal_file="$journal_backing"
   fi
-  if docker exec "$node_name" test -s "$journal_file" >/dev/null 2>&1; then
+  if MSYS_NO_PATHCONV=1 docker exec "$node_name" test -s "$journal_file" >/dev/null 2>&1; then
     pass_check
   else
     fail_check "hostPath journal file $journal_file is missing or empty"
@@ -3470,7 +3465,7 @@ pass_check
 if ! wait_for_telemetry_snapshot 60; then
   die "telemetry fixture snapshot is not fresh or valid for the collector fixture scenario"
 fi
-snapshot_json="$(docker exec "$node_name" cat "$TELEMETRY_HOST_PATH/snapshot.json")"
+snapshot_json="$(MSYS_NO_PATHCONV=1 docker exec "$node_name" cat "$TELEMETRY_HOST_PATH/snapshot.json")"
 if ! SNAPSHOT_JSON="$snapshot_json" CARD_ID="$CARD_ID" NODE_NAME="$node_name" python3 - <<'PY'
 import json
 import os
@@ -3509,7 +3504,7 @@ if ! curl -fsS "http://127.0.0.1:$extender_port/readyz" >/dev/null 2>&1; then
   die "extender readiness does not accept the fixture telemetry source"
 fi
 pass_check
-release_json="$(docker exec "$node_name" cat "$TELEMETRY_HOST_PATH/release-snapshot.json")"
+release_json="$(MSYS_NO_PATHCONV=1 docker exec "$node_name" cat "$TELEMETRY_HOST_PATH/release-snapshot.json")"
 if ! RELEASE_JSON="$release_json" CARD_ID="$CARD_ID" python3 - <<'PY'
 import json
 import os

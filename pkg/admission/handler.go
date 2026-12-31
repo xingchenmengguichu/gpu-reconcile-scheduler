@@ -536,11 +536,12 @@ func newHandler(cfg Config) (*Handler, error) {
 }
 
 // Mux returns the admission routes. Mutation routes are POST /admit, /reserve,
-// /activate, /unreserve, /heartbeat, /bind, /complete, and /abort; GET /status
-// and /live-leases expose lease and journal state. /healthz, /readyz, and
-// /metrics are unauthenticated probes. Other routes authorize before rate
-// limiting; handler errors are mapped to HTTP statuses and machine-readable
-// codes by writeLeaseError and the explicit activation/ownership paths.
+// /reserve-selection, /activate, /unreserve, /heartbeat, /bind, /complete, and
+// /abort; GET /status, /live-leases, /cards, and /events expose lease, card,
+// and audit state. /healthz, /readyz, and /metrics are unauthenticated probes.
+// Other routes authorize before rate limiting; handler errors are mapped to
+// HTTP statuses and machine-readable codes by writeLeaseError and the explicit
+// activation/ownership paths.
 func (h *Handler) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	// Authentication runs before rate limiting so unauthenticated requests
@@ -548,6 +549,7 @@ func (h *Handler) Mux() *http.ServeMux {
 	// metrics probes stay unauthenticated and exempt.
 	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("admit", h.admit))))))
 	mux.HandleFunc("/reserve", h.instrument("reserve", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("reserve", h.reserve))))))
+	mux.HandleFunc("/reserve-selection", h.instrument("reserve-selection", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("reserve-selection", h.reserveSelection))))))
 	mux.HandleFunc("/complete", h.instrument("complete", h.authorize(h.denyReadOnly(h.rateLimit("complete", h.complete)))))
 	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.denyReadOnly(h.rateLimit("abort", h.abort)))))
 	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("activate", h.activate))))))
@@ -556,6 +558,8 @@ func (h *Handler) Mux() *http.ServeMux {
 	mux.HandleFunc("/bind", h.instrument("bind", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("bind", h.bind))))))
 	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.denyEvidenceObserver(h.rateLimit("status", h.status)))))
 	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.denyEvidenceObserver(h.rateLimit("live-leases", h.liveLeases)))))
+	mux.HandleFunc("/cards", h.instrument("cards", h.authorize(h.denyEvidenceObserver(h.rateLimit("cards", h.cardsView)))))
+	mux.HandleFunc("/events", h.instrument("events", h.authorize(h.denyEvidenceObserver(h.rateLimit("events", h.eventsView)))))
 	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", h.readyz)
@@ -780,12 +784,12 @@ func (h *Handler) denyEvidenceObserver(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // denyReadOnly rejects a read_only credential on every route except the
-// read-only status and live-leases views. Read-only callers cannot create or
-// mutate leases through any lifecycle route.
+// read-only status, live-leases, cards, and events views. Read-only callers
+// cannot select, create, or mutate leases through any lifecycle route.
 func (h *Handler) denyReadOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if identityFrom(r).ReadOnly {
-			writeError(w, http.StatusForbidden, "read_only callers may only call GET /status and GET /live-leases")
+			writeError(w, http.StatusForbidden, "read_only callers may only call GET /status, GET /live-leases, GET /cards, and GET /events")
 			return
 		}
 		next(w, r)
@@ -1494,6 +1498,14 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 
 func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
+	if r.ContentLength > 0 {
+		writeError(w, http.StatusBadRequest, "status does not accept a request body")
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusBadRequest, "status does not accept query parameters")
 		return
 	}
 	snap, err := h.store.Snapshot()

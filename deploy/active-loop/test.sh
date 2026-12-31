@@ -275,8 +275,11 @@ for expected in \
   'kind: ClusterRoleBinding' \
   'apiGroups: ["resource.k8s.io"]' \
   'resourceclaims' \
+  'resourceclaimtemplates' \
   'resourceslices' \
   'deviceclasses' \
+  'resourceclaims/status' \
+  'verbs: ["update", "patch"]' \
   'pods/binding' \
   'tokenreviews' \
   'subjectaccessreviews' \
@@ -285,6 +288,143 @@ for expected in \
 done
 assert_not_contains "$RBAC" '@@' "scheduler RBAC"
 assert_not_contains "$RBAC" '  - secrets' "scheduler RBAC minimal permissions"
+
+# 8b. Multi-card generation: multi-card values without --card, DRA flags,
+# per-card baselines, baseline file support, and validation failures.
+MULTI="$TMP_ROOT/multi"
+MULTI_STDOUT="$TMP_ROOT/multi.stdout"
+MULTI_STDERR="$TMP_ROOT/multi.stderr"
+if run_bootstrap_generate \
+  --namespace gpu-reconcile-system \
+  --release gpu-reconcile-scheduler \
+  --node node-a \
+  --multi-card \
+  --device-class ci-gpu \
+  --dra-driver-name dra.ci.example \
+  --claim-prefix ci-claim \
+  --baseline-card gpu-0 \
+  --baseline-card gpu-1 \
+  --baseline-used-mib 64 \
+  --baseline-used-slices 1 \
+  --scheduler-image "$SCHEDULER_IMAGE" \
+  --output-dir "$MULTI" \
+  --telemetry-host-path /var/lib/gpu-reconcile/telemetry \
+  --journal-pvc active-loop-journal \
+  --extender-digest "$DIGEST" \
+  --lease-controller-digest "$DIGEST" \
+  --lease-gate-controller-digest "$DIGEST" \
+  --collector-digest "$DIGEST" \
+  >"$MULTI_STDOUT" 2>"$MULTI_STDERR"; then
+  pass
+else
+  fail "multi-card generate failed: $(cat "$MULTI_STDERR")"
+fi
+MULTI_VALUES="$MULTI/values-active-loop.yaml"
+for expected in \
+  'multiCard:' \
+  'enabled: true' \
+  'deviceClass: "ci-gpu"' \
+  'driverName: "dra.ci.example"' \
+  'claimPrefix: "ci-claim"' \
+  'card: ""' \
+  'deviceReleaseBaselines:' \
+  '"gpu-0":' \
+  '"gpu-1":' \
+  'used_mib: 64' \
+  'used_slices: 1'; do
+  assert_contains "$MULTI_VALUES" "$expected" "multi-card values"
+done
+assert_contains "$MULTI_STDOUT" 'multi-card: enabled (deviceClass=ci-gpu driverName=dra.ci.example claimPrefix=ci-claim)' "multi-card summary"
+assert_contains "$MULTI/scheduler/scheduler-rbac.yaml" 'resourceclaims/status' "multi-card scheduler RBAC"
+assert_contains "$MULTI/scheduler/scheduler-rbac.yaml" 'verbs: ["update", "patch"]' "multi-card scheduler RBAC"
+
+MULTI_EMPTY="$TMP_ROOT/multi-empty"
+if run_bootstrap_generate \
+  --namespace gpu-reconcile-system \
+  --release gpu-reconcile-scheduler \
+  --node node-a \
+  --multi-card \
+  --scheduler-image "$SCHEDULER_IMAGE" \
+  --output-dir "$MULTI_EMPTY" \
+  --telemetry-host-path /var/lib/gpu-reconcile/telemetry \
+  --skip-scheduler \
+  >/dev/null 2>"$TMP_ROOT/multi-empty.stderr"; then
+  pass
+else
+  fail "multi-card generate without baselines failed: $(cat "$TMP_ROOT/multi-empty.stderr")"
+fi
+assert_contains "$MULTI_EMPTY/values-active-loop.yaml" 'deviceReleaseBaselines: {}' "empty multi-card baselines"
+assert_contains "$MULTI_EMPTY/values-active-loop.yaml" 'deviceClass: "gpu-reconcile"' "default multi-card device class"
+assert_contains "$MULTI_EMPTY/values-active-loop.yaml" 'driverName: "dra.gpu-reconcile.io"' "default multi-card driver"
+assert_contains "$MULTI_EMPTY/values-active-loop.yaml" 'claimPrefix: "gpu-reconcile"' "default multi-card claim prefix"
+assert_not_contains "$MULTI_EMPTY/values-active-loop.yaml" 'card: "node-a/card-0"' "multi-card values omit single card"
+
+BASELINE_FILE="$TMP_ROOT/baselines.json"
+cat >"$BASELINE_FILE" <<'EOF'
+{"cards":{"gpu-0":{"used_mib":16,"used_slices":2,"uuid":"GPU-0","pci_address":"0000:01:00.0"}}}
+EOF
+MULTI_FILE="$TMP_ROOT/multi-file"
+if run_bootstrap_generate \
+  --namespace gpu-reconcile-system \
+  --release gpu-reconcile-scheduler \
+  --node node-a \
+  --multi-card \
+  --baseline-file "$BASELINE_FILE" \
+  --scheduler-image "$SCHEDULER_IMAGE" \
+  --output-dir "$MULTI_FILE" \
+  --telemetry-host-path /var/lib/gpu-reconcile/telemetry \
+  --skip-scheduler \
+  >/dev/null 2>"$TMP_ROOT/multi-file.stderr"; then
+  pass
+else
+  fail "multi-card baseline-file generate failed: $(cat "$TMP_ROOT/multi-file.stderr")"
+fi
+for expected in \
+  '"gpu-0":' \
+  'used_mib: 16' \
+  'used_slices: 2' \
+  'uuid: "GPU-0"' \
+  'pci_address: "0000:01:00.0"'; do
+  assert_contains "$MULTI_FILE/values-active-loop.yaml" "$expected" "baseline-file values"
+done
+
+expect_multi_generate_failure() {
+  local description="$1" expected="$2"
+  shift 2
+  local stderr_file="$TMP_ROOT/multi-failure.stderr"
+  if run_bootstrap_generate "$@" >/dev/null 2>"$stderr_file"; then
+    fail "$description unexpectedly succeeded"
+  else
+    if grep -Fq -- "$expected" "$stderr_file"; then
+      pass
+    else
+      fail "$description error missing '$expected': $(cat "$stderr_file")"
+    fi
+  fi
+}
+expect_multi_generate_failure "multi-card with card" "--card is only valid for single-card mode" \
+  --namespace gpu-reconcile-system --release gpu-reconcile-scheduler --node node-a --card node-a/card-0 --multi-card \
+  --scheduler-image "$SCHEDULER_IMAGE" --output-dir "$TMP_ROOT/fail-multi-card" --skip-scheduler
+expect_multi_generate_failure "multi-card option without multi-card" "--multi-card is required for multi-card options" \
+  --namespace gpu-reconcile-system --release gpu-reconcile-scheduler --node node-a --card node-a/card-0 \
+  --device-class ci-gpu --scheduler-image "$SCHEDULER_IMAGE" --output-dir "$TMP_ROOT/fail-device-class" --skip-scheduler
+expect_multi_generate_failure "invalid multi-card claim prefix" "invalid --claim-prefix" \
+  --namespace gpu-reconcile-system --release gpu-reconcile-scheduler --node node-a --multi-card --claim-prefix Bad_Prefix \
+  --scheduler-image "$SCHEDULER_IMAGE" --output-dir "$TMP_ROOT/fail-claim-prefix" --skip-scheduler
+expect_multi_generate_failure "baseline file and card conflict" "--baseline-file and --baseline-card are mutually exclusive" \
+  --namespace gpu-reconcile-system --release gpu-reconcile-scheduler --node node-a --multi-card \
+  --baseline-file "$BASELINE_FILE" --baseline-card gpu-0 \
+  --scheduler-image "$SCHEDULER_IMAGE" --output-dir "$TMP_ROOT/fail-baseline-conflict" --skip-scheduler
+expect_multi_generate_failure "missing baseline file" "--baseline-file not found" \
+  --namespace gpu-reconcile-system --release gpu-reconcile-scheduler --node node-a --multi-card \
+  --baseline-file "$TMP_ROOT/missing-baselines.json" \
+  --scheduler-image "$SCHEDULER_IMAGE" --output-dir "$TMP_ROOT/fail-baseline-file" --skip-scheduler
+BAD_BASELINE_FILE="$TMP_ROOT/bad-baselines.json"
+printf '{"gpu-0":{"used_mib":"many"}}' >"$BAD_BASELINE_FILE"
+expect_multi_generate_failure "invalid baseline file" "invalid --baseline-file" \
+  --namespace gpu-reconcile-system --release gpu-reconcile-scheduler --node node-a --multi-card \
+  --baseline-file "$BAD_BASELINE_FILE" \
+  --scheduler-image "$SCHEDULER_IMAGE" --output-dir "$TMP_ROOT/fail-baseline-content" --skip-scheduler
 
 # 9. Alternate generation: skip scheduler, use telemetry PVC, custom scheduler
 # name, release name that needs the chart suffix, and digest placeholders.
@@ -367,6 +507,9 @@ fi
 verb="${args[0]:-}"
 kind="${args[1]:-}"
 name="${args[2]:-}"
+if [ "$name" = "-o" ] || [ -z "$name" ]; then
+  name="list"
+fi
 if [ "$verb" != "get" ]; then
   echo "fake kubectl: write verb $verb" >&2
   exit 99
@@ -499,6 +642,7 @@ fi
 assert_contains "$POS_OUT" 'manual check required' "hostPath manual check"
 assert_contains "$POS_OUT" 'UID/GID 65532' "hostPath manual check"
 assert_contains "$POS_OUT" 'all read-only checks passed' "positive preflight summary"
+assert_not_contains "$POS_OUT" 'multi-card checks passed' "single-card preflight multi-card boundary"
 if grep -Eqv '^(get |-n [^ ]+ get )' "$KUBECTL_LOG"; then
   fail "positive preflight issued non-read kubectl calls"
 else
@@ -680,6 +824,222 @@ cp -R "$FAKE_MAIN" "$FAKE"
 rm -f "$FAKE/pvc-gpu-reconcile-system-active-loop-journal.json"
 expect_preflight_fail "journal PVC missing" "journal PersistentVolumeClaim active-loop-journal not found" "$FAKE" \
   --release gpu-reconcile-scheduler --output-dir "$OUT" --journal-pvc active-loop-journal
+
+# 12. Multi-card preflight checks with fake DRA objects.
+make_fake_multicard() {
+  local fake="$1" source="$2" out="$3"
+  cp -R "$source" "$fake"
+  FAKE_DIR="$fake" OUT_DIR="$out" "$PYTHON" - <<'PY'
+import json
+import os
+import pathlib
+
+fake = pathlib.Path(os.environ["FAKE_DIR"])
+out = pathlib.Path(os.environ["OUT_DIR"])
+
+
+def write(kind, scope, name, payload):
+    (fake / f"{kind}-{scope}-{name}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def encoded(name):
+    import base64
+    return base64.b64encode((out / name).read_bytes()).decode()
+
+
+write(
+    "secret",
+    "gpu-reconcile-system",
+    "gpu-reconcile-scheduler-credentials",
+    {
+        "metadata": {
+            "name": "gpu-reconcile-scheduler-credentials",
+            "namespace": "gpu-reconcile-system",
+        },
+        "data": {
+            "callers.json": encoded("callers.json"),
+            "owner-token": encoded("owner-token"),
+            "observer-token": encoded("observer-token"),
+            "reader-token": encoded("reader-token"),
+        },
+    },
+)
+write(
+    "secret",
+    "gpu-reconcile-system",
+    "gpu-reconcile-scheduler-webhook-tls",
+    {
+        "metadata": {
+            "name": "gpu-reconcile-scheduler-webhook-tls",
+            "namespace": "gpu-reconcile-system",
+        },
+        "data": {
+            "tls.crt": encoded("webhook.crt"),
+            "tls.key": encoded("webhook.key"),
+        },
+    },
+)
+
+
+for crd in (
+    "resourceclaims.resource.k8s.io",
+    "resourceslices.resource.k8s.io",
+    "deviceclasses.resource.k8s.io",
+):
+    write("crd", "cluster", crd, {"metadata": {"name": crd}, "kind": "CustomResourceDefinition"})
+write("deviceclass", "cluster", "ci-gpu", {"metadata": {"name": "ci-gpu"}, "kind": "DeviceClass"})
+write(
+    "resourceslices",
+    "cluster",
+    "list",
+    {
+        "items": [
+            {
+                "metadata": {"name": "slice-0"},
+                "spec": {
+                    "driver": "dra.ci.example",
+                    "nodeName": "node-a",
+                    "devices": [{"name": "gpu-0"}, {"name": "gpu-1"}],
+                },
+            }
+        ]
+    },
+)
+PY
+}
+
+FAKE_MULTI="$TMP_ROOT/fake-multi"
+make_fake_multicard "$FAKE_MULTI" "$FAKE_MAIN" "$MULTI"
+MULTI_POS_OUT="$TMP_ROOT/preflight-multi.stdout"
+MULTI_POS_ERR="$TMP_ROOT/preflight-multi.stderr"
+: >"$KUBECTL_LOG"
+if run_preflight "$FAKE_MULTI" --release gpu-reconcile-scheduler --output-dir "$MULTI" >"$MULTI_POS_OUT" 2>"$MULTI_POS_ERR"; then
+  pass
+else
+  fail "multi-card preflight failed: $(cat "$MULTI_POS_ERR")"
+fi
+for expected in \
+  'observer baselines cover 2 card(s): gpu-0, gpu-1' \
+  'DRA CRDs are present' \
+  'DeviceClass ci-gpu exists' \
+  'DRA driver dra.ci.example publishes 1 ResourceSlice(s) with 2 device(s) for node node-a' \
+  'manual check required' \
+  'does not validate real NVIDIA DRA' \
+  'generated scheduler RBAC includes resourceclaims/status update/patch' \
+  'multi-card checks passed' \
+  'all read-only checks passed'; do
+  assert_contains "$MULTI_POS_OUT" "$expected" "multi-card preflight"
+done
+if grep -Eqv '^(get |-n [^ ]+ get )' "$KUBECTL_LOG"; then
+  fail "multi-card preflight issued non-read kubectl calls: $(cat "$KUBECTL_LOG")"
+else
+  pass
+fi
+
+FAKE="$TMP_ROOT/fake-multi-no-crd"
+make_fake_multicard "$FAKE" "$FAKE_MAIN" "$MULTI"
+rm -f "$FAKE/crd-cluster-resourceclaims.resource.k8s.io.json"
+expect_preflight_fail "multi-card missing CRD" "multi-card DRA requires CRD resourceclaims.resource.k8s.io" "$FAKE" \
+  --release gpu-reconcile-scheduler --output-dir "$MULTI"
+
+FAKE="$TMP_ROOT/fake-multi-no-deviceclass"
+make_fake_multicard "$FAKE" "$FAKE_MAIN" "$MULTI"
+rm -f "$FAKE/deviceclass-cluster-ci-gpu.json"
+expect_preflight_fail "multi-card missing DeviceClass" "DeviceClass ci-gpu not found" "$FAKE" \
+  --release gpu-reconcile-scheduler --output-dir "$MULTI"
+
+FAKE="$TMP_ROOT/fake-multi-no-driver"
+make_fake_multicard "$FAKE" "$FAKE_MAIN" "$MULTI"
+"$PYTHON" - "$FAKE/resourceslices-cluster-list.json" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+payload = json.loads(path.read_text(encoding="utf-8"))
+payload["items"][0]["spec"]["driver"] = "other.driver.example"
+path.write_text(json.dumps(payload), encoding="utf-8")
+PY
+expect_preflight_fail "multi-card missing driver" "no ResourceSlice advertises DRA driver dra.ci.example" "$FAKE" \
+  --release gpu-reconcile-scheduler --output-dir "$MULTI"
+
+FAKE="$TMP_ROOT/fake-multi-wrong-node"
+make_fake_multicard "$FAKE" "$FAKE_MAIN" "$MULTI"
+"$PYTHON" - "$FAKE/resourceslices-cluster-list.json" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+payload = json.loads(path.read_text(encoding="utf-8"))
+payload["items"][0]["spec"]["nodeName"] = "node-b"
+path.write_text(json.dumps(payload), encoding="utf-8")
+PY
+expect_preflight_fail "multi-card driver on wrong node" "no ResourceSlice for node node-a advertises DRA driver dra.ci.example" "$FAKE" \
+  --release gpu-reconcile-scheduler --output-dir "$MULTI"
+
+FAKE_EMPTY="$TMP_ROOT/fake-multi-empty-baselines"
+make_fake_multicard "$FAKE_EMPTY" "$FAKE_MAIN" "$MULTI_EMPTY"
+expect_preflight_fail "multi-card empty baselines" "activeLoop.observer.deviceReleaseBaselines is empty" "$FAKE_EMPTY" \
+  --release gpu-reconcile-scheduler --output-dir "$MULTI_EMPTY"
+
+BAD_BASELINES_OUT="$TMP_ROOT/out-multi-bad-baselines"
+cp -R "$MULTI" "$BAD_BASELINES_OUT"
+FAKE_BAD_BASELINES="$TMP_ROOT/fake-multi-bad-baselines"
+make_fake_multicard "$FAKE_BAD_BASELINES" "$FAKE_MAIN" "$BAD_BASELINES_OUT"
+"$PYTHON" - "$BAD_BASELINES_OUT/values-active-loop.yaml" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+lines = path.read_text(encoding="utf-8").splitlines()
+for index, line in enumerate(lines):
+    if line.strip().startswith("used_mib:"):
+        indent = line[: len(line) - len(line.lstrip())]
+        lines[index] = f"{indent}used_mib: many"
+        break
+path.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+PY
+expect_preflight_fail "multi-card invalid baseline value" "activeLoop.observer.deviceReleaseBaselines.gpu-0.used_mib must be a non-negative integer" "$FAKE_BAD_BASELINES" \
+  --release gpu-reconcile-scheduler --output-dir "$BAD_BASELINES_OUT"
+
+NO_SCHED_OUT="$TMP_ROOT/out-multi-no-scheduler"
+cp -R "$MULTI" "$NO_SCHED_OUT"
+rm -rf "$NO_SCHED_OUT/scheduler"
+FAKE_NO_SCHED="$TMP_ROOT/fake-multi-no-scheduler"
+make_fake_multicard "$FAKE_NO_SCHED" "$FAKE_MAIN" "$NO_SCHED_OUT"
+NO_SCHED_STDOUT="$TMP_ROOT/preflight-multi-existing-scheduler.stdout"
+if run_preflight "$FAKE_NO_SCHED" --release gpu-reconcile-scheduler --output-dir "$NO_SCHED_OUT" --skip-scheduler-check >"$NO_SCHED_STDOUT" 2>"$TMP_ROOT/preflight-multi-existing-scheduler.stderr"; then
+  pass
+else
+  fail "multi-card preflight with existing scheduler failed: $(cat "$TMP_ROOT/preflight-multi-existing-scheduler.stderr")"
+fi
+assert_contains "$NO_SCHED_STDOUT" 'existing scheduler profile/RBAC' "multi-card existing scheduler manual check"
+assert_contains "$NO_SCHED_STDOUT" 'preflight cannot verify an external scheduler configuration' "multi-card existing scheduler boundary"
+
+BAD_RBAC_OUT="$TMP_ROOT/out-multi-bad-rbac"
+cp -R "$MULTI" "$BAD_RBAC_OUT"
+"$PYTHON" - "$BAD_RBAC_OUT/scheduler/scheduler-rbac.yaml" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+old = """  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims/status"]
+    verbs: ["update", "patch"]
+"""
+assert old in text
+path.write_bytes(text.replace(old, "").encode("utf-8"))
+PY
+FAKE="$TMP_ROOT/fake-multi-bad-rbac"
+make_fake_multicard "$FAKE" "$FAKE_MAIN" "$MULTI"
+expect_preflight_fail "multi-card scheduler RBAC missing status permissions" "lacks resourceclaims/status update/patch" "$FAKE" \
+  --release gpu-reconcile-scheduler --output-dir "$BAD_RBAC_OUT"
+
+BAD_PROFILE_OUT="$TMP_ROOT/out-multi-bad-profile"
+cp -R "$MULTI" "$BAD_PROFILE_OUT"
+"$PYTHON" - "$BAD_PROFILE_OUT/scheduler/scheduler-config.yaml" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+assert "schedulerName: gpu-reconcile-scheduler" in text
+path.write_bytes(text.replace("schedulerName: gpu-reconcile-scheduler", "schedulerName: other-scheduler").encode("utf-8"))
+PY
+FAKE="$TMP_ROOT/fake-multi-bad-profile"
+make_fake_multicard "$FAKE" "$FAKE_MAIN" "$MULTI"
+expect_preflight_fail "multi-card scheduler profile mismatch" "does not define schedulerName: gpu-reconcile-scheduler" "$FAKE" \
+  --release gpu-reconcile-scheduler --output-dir "$BAD_PROFILE_OUT"
 
 echo "test: deploy/active-loop passed=$passed failed=$failed"
 if [ "$failed" -ne 0 ]; then

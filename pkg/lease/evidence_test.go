@@ -37,7 +37,24 @@ func TestTerminalEvidenceValidation(t *testing.T) {
 		RequiresTerminalEvidence(model.Lease{State: model.LeaseReleased}) ||
 		RequiresTerminalEvidence(model.Lease{State: model.LeaseExpired}) ||
 		RequiresTerminalEvidence(model.Lease{State: model.LeaseFailed}) {
-		t.Fatal("only active leases require terminal evidence")
+		t.Fatal("bare pending and terminal leases must not require terminal evidence")
+	}
+	unboundSelection := model.Lease{
+		State: model.LeasePending, Source: model.LeaseSourceMultiCardDRA,
+		DeviceID: "node-a/gpu-0", ClaimID: "ns/claim", AllocationID: "allocation",
+	}
+	if RequiresTerminalEvidence(unboundSelection) {
+		t.Fatal("unbound multi-card selection reservation must be abortable without evidence")
+	}
+	boundSelection := unboundSelection
+	boundSelection.ClaimUID = "claim-uid"
+	if !RequiresTerminalEvidence(boundSelection) {
+		t.Fatal("bound multi-card pending lease must require terminal evidence")
+	}
+	boundSelection.ClaimUID = ""
+	boundSelection.PodUID = "pod-uid"
+	if !RequiresTerminalEvidence(boundSelection) {
+		t.Fatal("multi-card pending lease bound to a Pod must require terminal evidence")
 	}
 }
 

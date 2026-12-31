@@ -31,8 +31,10 @@ docs/operations/branch-protection.md
 docs/operations/ci.md
 docs/operations/collector.md
 docs/operations/control-panel.md
+docs/operations/local-testing.md
 docs/operations/metrics.md
 docs/operations/observability.md
+docs/operations/panel.md
 docs/operations/runbook.md
 docs/security/scan-limitations.md
 deploy/active-loop/README.md

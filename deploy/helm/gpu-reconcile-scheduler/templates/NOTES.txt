@@ -33,6 +33,22 @@ activeLoop.leaseGateController.webhook.objectSelector to an explicit selector
 for enrolled GPU Pods when other Pods share the selected namespaces.
 {{- end }}
 
+{{- if .Values.activeLoop.multiCard.enabled }}
+
+Multi-card DRA mode is enabled for node {{ .Values.activeLoop.node }} with
+DeviceClass {{ .Values.activeLoop.multiCard.deviceClass }} and DRA driver
+{{ .Values.activeLoop.multiCard.driverName }}. The chart does not install a DRA
+driver; install the external driver and DeviceClass first. Real NVIDIA DRA is
+owner-gated and external; the synthetic kind driver is a test fixture only.
+This mode is experimental, single-node, one card per Pod, and one live lease per
+card; it makes no N-card, multi-node, HA, real GPU, or claim-grade claim.
+{{- end }}
+{{- if .Values.activeLoop.panel.enabled }}
+
+Optional read-only panel: port-forward with
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ $fullname }}-panel {{ .Values.activeLoop.panel.port | default 8080 }}:{{ .Values.activeLoop.panel.port | default 8080 }}
+{{- end }}
+
 Single-node, single-writer, no leader election, and no HA: rollouts use
 Recreate and each Deployment has a maxUnavailable=0 PodDisruptionBudget.
 Check readiness:

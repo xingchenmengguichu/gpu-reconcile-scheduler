@@ -582,6 +582,40 @@ func DefaultClaimName(requestID string) string {
 	return "gpu-" + hex.EncodeToString(sum[:6])
 }
 
+// DefaultClaimNamePrefix is the default prefix for deterministic multi-card
+// ResourceClaim names.
+const DefaultClaimNamePrefix = "gpu-reconcile"
+
+// DeterministicClaimName derives the multi-card ResourceClaim name for a Pod
+// namespace and name using DefaultClaimNamePrefix.
+func DeterministicClaimName(namespace, podName string) string {
+	return DeterministicClaimNameWithPrefix(DefaultClaimNamePrefix, namespace, podName)
+}
+
+// DeterministicClaimNameWithPrefix derives the multi-card ResourceClaim name
+// for a Pod namespace and name. The result is a DNS-1123 label (prefix plus a
+// truncated SHA-256), so it is stable across Pod recreations and independent of
+// fields that are unavailable at admission time. An empty prefix uses the
+// default.
+func DeterministicClaimNameWithPrefix(prefix, namespace, podName string) string {
+	if namespace == "" || podName == "" {
+		return ""
+	}
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		prefix = DefaultClaimNamePrefix
+	}
+	sum := sha256.Sum256([]byte("gpu-reconcile-multicard-claim\x00" + namespace + "\x00" + podName))
+	return prefix + "-" + hex.EncodeToString(sum[:12])
+}
+
+// ResourceClaimMatches reports whether an existing ResourceClaim matches the
+// expected exact-selector claim template, including the allocation, lease,
+// and requested-resource annotations.
+func ResourceClaimMatches(existing, want *resourceapi.ResourceClaim) bool {
+	return claimsMatch(existing, want)
+}
+
 func placementRequestID(prefix, requestID, claimID string, target Target) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{
 		prefix, requestID, claimID, target.Node, target.PoolID, target.CardID,

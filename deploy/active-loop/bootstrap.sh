@@ -20,6 +20,8 @@ usage() {
 Usage:
   bootstrap.sh generate --namespace NS --release REL --node NODE --card CARD \
     --scheduler-image IMAGE --output-dir DIR [options]
+  bootstrap.sh generate --namespace NS --release REL --node NODE --multi-card \
+    --scheduler-image IMAGE --output-dir DIR [options]
   bootstrap.sh preflight [options]
   bootstrap.sh --help
 
@@ -27,7 +29,22 @@ generate options:
   --namespace NS                  release and watched namespace (required)
   --release REL                   Helm release name (required)
   --node NODE                     single node name (required)
-  --card CARD                     single card ID, for example NODE/card-0 (required)
+  --card CARD                     single card ID, for example NODE/card-0 (required
+                                  in single-card mode; rejected with --multi-card)
+  --multi-card                    enable the experimental multi-card DRA values
+                                  (activeLoop.multiCard.enabled=true); requires --node
+  --device-class CLASS            multi-card DeviceClass (default: gpu-reconcile; requires --multi-card)
+  --dra-driver-name DRIVER        multi-card external DRA driver name (default:
+                                  dra.gpu-reconcile.io; requires --multi-card)
+  --claim-prefix PREFIX           multi-card ResourceClaim name prefix (default:
+                                  gpu-reconcile; requires --multi-card)
+  --baseline-card CARD            per-card observer release baseline; repeatable
+                                  (used_mib/used_slices default to 0; requires --multi-card)
+  --baseline-used-mib N           used_mib for --baseline-card entries (default: 0)
+  --baseline-used-slices N        used_slices for --baseline-card entries (default: 0)
+  --baseline-file FILE            JSON object mapping card IDs to baseline fields
+                                  {"<card>":{"used_mib":0,"used_slices":0,"uuid":"...","pci_address":"..."}}
+                                  (requires --multi-card; mutually exclusive with --baseline-card)
   --scheduler-name NAME           scheduler profile name (default: gpu-reconcile-scheduler)
   --scheduler-image IMAGE         digest-pinned kube-scheduler image (required unless --skip-scheduler)
   --output-dir DIR                empty or new directory for generated files (required)
@@ -94,6 +111,24 @@ validate_card() {
   case "$1" in
     *..*) die "card must not contain '..': $1" ;;
   esac
+}
+
+validate_device_class() {
+  [[ "$1" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || die "invalid --device-class: $1"
+}
+
+validate_driver_name() {
+  [[ "$1" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || die "invalid --dra-driver-name: $1"
+}
+
+validate_claim_prefix() {
+  [[ "$1" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || die "invalid --claim-prefix: $1"
+  [ "${#1}" -le 40 ] || die "--claim-prefix must be at most 40 characters: $1"
+}
+
+validate_nonnegative_integer() {
+  local label="$1" value="$2"
+  [[ "$value" =~ ^[0-9]+$ ]] || die "$label must be a non-negative integer: $value"
 }
 
 validate_scheduler_name() {
@@ -201,6 +236,10 @@ generate() {
   local extender_digest="" lease_controller_digest=""
   local lease_gate_controller_digest="" collector_digest=""
   local scheduler_enabled=1 scheduler_requested=0 scheduler_skipped=0
+  local multi_card=0 device_class="gpu-reconcile" driver_name="dra.gpu-reconcile.io"
+  local claim_prefix="gpu-reconcile" device_class_set=0 driver_name_set=0 claim_prefix_set=0
+  local baseline_used_mib=0 baseline_used_slices=0 baseline_used_mib_set=0 baseline_used_slices_set=0
+  local baseline_file="" baseline_cards=()
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -220,6 +259,35 @@ generate() {
         [ "$#" -ge 2 ] || die "missing value for --card"
         card="$2"; shift 2 ;;
       --card=*) card="${1#*=}"; shift ;;
+      --multi-card) multi_card=1; shift ;;
+      --device-class)
+        [ "$#" -ge 2 ] || die "missing value for --device-class"
+        device_class="$2"; device_class_set=1; shift 2 ;;
+      --device-class=*) device_class="${1#*=}"; device_class_set=1; shift ;;
+      --dra-driver-name)
+        [ "$#" -ge 2 ] || die "missing value for --dra-driver-name"
+        driver_name="$2"; driver_name_set=1; shift 2 ;;
+      --dra-driver-name=*) driver_name="${1#*=}"; driver_name_set=1; shift ;;
+      --claim-prefix)
+        [ "$#" -ge 2 ] || die "missing value for --claim-prefix"
+        claim_prefix="$2"; claim_prefix_set=1; shift 2 ;;
+      --claim-prefix=*) claim_prefix="${1#*=}"; claim_prefix_set=1; shift ;;
+      --baseline-card)
+        [ "$#" -ge 2 ] || die "missing value for --baseline-card"
+        baseline_cards+=("$2"); shift 2 ;;
+      --baseline-card=*) baseline_cards+=("${1#*=}"); shift ;;
+      --baseline-used-mib)
+        [ "$#" -ge 2 ] || die "missing value for --baseline-used-mib"
+        baseline_used_mib="$2"; baseline_used_mib_set=1; shift 2 ;;
+      --baseline-used-mib=*) baseline_used_mib="${1#*=}"; baseline_used_mib_set=1; shift ;;
+      --baseline-used-slices)
+        [ "$#" -ge 2 ] || die "missing value for --baseline-used-slices"
+        baseline_used_slices="$2"; baseline_used_slices_set=1; shift 2 ;;
+      --baseline-used-slices=*) baseline_used_slices="${1#*=}"; baseline_used_slices_set=1; shift ;;
+      --baseline-file)
+        [ "$#" -ge 2 ] || die "missing value for --baseline-file"
+        baseline_file="$2"; shift 2 ;;
+      --baseline-file=*) baseline_file="${1#*=}"; shift ;;
       --scheduler-name)
         [ "$#" -ge 2 ] || die "missing value for --scheduler-name"
         scheduler_name="$2"; shift 2 ;;
@@ -278,12 +346,33 @@ generate() {
   [ -n "$namespace" ] || die "--namespace is required"
   [ -n "$release" ] || die "--release is required"
   [ -n "$node" ] || die "--node is required"
-  [ -n "$card" ] || die "--card is required"
   [ -n "$output_dir" ] || die "--output-dir is required; choose a new directory outside the repository"
   validate_namespace "$namespace"
   validate_release "$release"
   validate_node "$node"
-  validate_card "$card"
+  if [ "$multi_card" = 1 ]; then
+    [ -z "$card" ] || die "--card is only valid for single-card mode; omit it with --multi-card"
+    validate_device_class "$device_class"
+    validate_driver_name "$driver_name"
+    validate_claim_prefix "$claim_prefix"
+    validate_nonnegative_integer "--baseline-used-mib" "$baseline_used_mib"
+    validate_nonnegative_integer "--baseline-used-slices" "$baseline_used_slices"
+    if [ -n "$baseline_file" ] && [ "${#baseline_cards[@]}" -gt 0 ]; then
+      die "--baseline-file and --baseline-card are mutually exclusive"
+    fi
+    local seen_card
+    for seen_card in "${baseline_cards[@]}"; do
+      validate_card "$seen_card"
+    done
+  else
+    [ -n "$card" ] || die "--card is required unless --multi-card is set"
+    validate_card "$card"
+    if [ "$device_class_set" = 1 ] || [ "$driver_name_set" = 1 ] || [ "$claim_prefix_set" = 1 ] ||
+       [ "$baseline_used_mib_set" = 1 ] || [ "$baseline_used_slices_set" = 1 ] ||
+       [ -n "$baseline_file" ] || [ "${#baseline_cards[@]}" -gt 0 ]; then
+      die "--multi-card is required for multi-card options"
+    fi
+  fi
   validate_scheduler_name "$scheduler_name"
   validate_repository "$image_repository"
   validate_selector_label "$object_selector"
@@ -516,6 +605,83 @@ PY
   local selector_key="${object_selector%%=*}"
   local selector_value="${object_selector#*=}"
 
+  local multi_card_block="" observer_baselines_block=""
+  if [ "$multi_card" = 1 ]; then
+    multi_card_block=$'\n'"  multiCard:"$'\n'"    enabled: true"$'\n'"    deviceClass: \"${device_class}\""$'\n'"    driverName: \"${driver_name}\""$'\n'"    claimPrefix: \"${claim_prefix}\""
+    if [ -n "$baseline_file" ]; then
+      [ -f "$baseline_file" ] || die "--baseline-file not found: $baseline_file"
+      if ! observer_baselines_block="$(BASELINE_FILE="$baseline_file" "$PYTHON" - <<'PY'
+import json
+import os
+import pathlib
+
+data = json.loads(pathlib.Path(os.environ["BASELINE_FILE"]).read_text(encoding="utf-8"))
+if isinstance(data, dict) and set(data) == {"cards"} and isinstance(data["cards"], dict):
+    data = data["cards"]
+if not isinstance(data, dict) or not data:
+    raise SystemExit("--baseline-file must be a non-empty JSON object mapping card IDs to baseline fields")
+lines = ["", "    deviceReleaseBaselines:"]
+for card in sorted(data):
+    if not isinstance(card, str) or not card.strip() or card != card.strip():
+        raise SystemExit("--baseline-file card IDs must be non-empty strings without surrounding whitespace")
+    entry = data[card]
+    if not isinstance(entry, dict):
+        raise SystemExit(f"--baseline-file card {card!r} must map to an object")
+    unknown = set(entry) - {"used_mib", "used_slices", "uuid", "pci_address"}
+    if unknown:
+        raise SystemExit(f"--baseline-file card {card!r} has unsupported fields: {', '.join(sorted(unknown))}")
+    normalized = {}
+    for field in ("used_mib", "used_slices"):
+        value = entry.get(field, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise SystemExit(f"--baseline-file {card}.{field} must be a non-negative integer")
+        normalized[field] = value
+    for field in ("uuid", "pci_address"):
+        if field in entry:
+            value = entry[field]
+            if not isinstance(value, str):
+                raise SystemExit(f"--baseline-file {card}.{field} must be a string")
+            value = value.strip()
+            if value:
+                normalized[field] = value
+    lines.append(f"      {json.dumps(card)}:")
+    for field in ("used_mib", "used_slices", "uuid", "pci_address"):
+        if field in normalized:
+            value = normalized[field]
+            if isinstance(value, str):
+                lines.append(f"        {field}: {json.dumps(value)}")
+            else:
+                lines.append(f"        {field}: {value}")
+print("\n".join(lines))
+PY
+)"; then
+        die "invalid --baseline-file: $baseline_file"
+      fi
+    elif [ "${#baseline_cards[@]}" -gt 0 ]; then
+      if ! observer_baselines_block="$(BASELINE_CARDS="$(printf '%s\n' "${baseline_cards[@]}")" BASELINE_USED_MIB="$baseline_used_mib" BASELINE_USED_SLICES="$baseline_used_slices" "$PYTHON" - <<'PY'
+import json
+import os
+
+cards = sorted({line for line in os.environ["BASELINE_CARDS"].splitlines() if line})
+if not cards:
+    raise SystemExit("--baseline-card requires at least one card")
+used_mib = int(os.environ["BASELINE_USED_MIB"])
+used_slices = int(os.environ["BASELINE_USED_SLICES"])
+lines = ["", "    deviceReleaseBaselines:"]
+for card in cards:
+    lines.append(f"      {json.dumps(card)}:")
+    lines.append(f"        used_mib: {used_mib}")
+    lines.append(f"        used_slices: {used_slices}")
+print("\n".join(lines))
+PY
+)"; then
+        die "invalid --baseline-card entries"
+      fi
+    else
+      observer_baselines_block=$'\n'"    deviceReleaseBaselines: {}"
+    fi
+  fi
+
   cat >"$output_dir/values-active-loop.yaml" <<EOF
 # Generated by deploy/active-loop/bootstrap.sh for release ${release} in
 # namespace ${namespace}. Secrets are referenced by name and no bearer token or
@@ -549,7 +715,7 @@ activeLoop:
   enabled: true
   namespace: "${namespace}"
   node: "${node}"
-  card: "${card}"
+  card: "${card}"${multi_card_block}
   schedulerName: "${scheduler_name}"
   credentials:
     existingSecret: "${credentials_secret}"
@@ -625,7 +791,7 @@ activeLoop:
     deviceReleaseBaselineUsedSlices: 0
     interval: 5s
     resync: 30s
-    missingGrace: 5s
+    missingGrace: 5s${observer_baselines_block}
   collector:
     source: nvidia-smi
     interval: 5s
@@ -670,6 +836,10 @@ PY
   echo "  webhook TLS secret: $webhook_tls_secret (from webhook-tls-secret.yaml)"
   echo "  webhook DNS: $webhook_host_short, $webhook_host_full"
   echo "  values: $output_dir/values-active-loop.yaml"
+  if [ "$multi_card" = 1 ]; then
+    echo "  multi-card: enabled (deviceClass=$device_class driverName=$driver_name claimPrefix=$claim_prefix)"
+    echo "  observer baselines: per-card map rendered when --baseline-card or --baseline-file is supplied"
+  fi
   if [ "$scheduler_enabled" = 1 ]; then
     echo "  scheduler manifests: $output_dir/scheduler (deployment active-loop-scheduler)"
   else

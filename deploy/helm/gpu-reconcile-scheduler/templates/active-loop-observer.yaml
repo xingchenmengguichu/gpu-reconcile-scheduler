@@ -26,11 +26,28 @@
 {{- $observerMissingGrace := trim (toString ($observer.missingGrace | default "")) }}
 {{- $baselineUsedMiB := int64 ($observer.deviceReleaseBaselineUsedMiB | default 0) }}
 {{- $baselineUsedSlices := int64 ($observer.deviceReleaseBaselineUsedSlices | default 0) }}
+{{- $baselinesRaw := $observer.deviceReleaseBaselines | default dict }}
+{{- $baselineDocument := "" }}
+{{- if $baselinesRaw }}
+{{- $baselineDocument = include "gpu-reconcile-scheduler.activeLoop.observerBaselines" (dict "value" $baselinesRaw) }}
+{{- end }}
 {{- $metricsPort := int ($leaseController.metricsPort | default 9093) }}
 {{- $observerName := printf "%s-observer" $activeName }}
 {{- $credentialsSecret := trim (toString ($credentials.existingSecret | default "")) }}
 {{- $observerTokenKey := trim (toString ($credentials.observerTokenKey | default "observer-token")) }}
 {{- $readerTokenKey := trim (toString ($credentials.readerTokenKey | default "reader-token")) }}
+{{- if $baselineDocument }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $observerName }}-baselines
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observer
+data:
+  baselines.json: {{ $baselineDocument | quote }}
+---
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -125,6 +142,9 @@ spec:
             - -evidence-max-age={{ $evidenceMaxAge }}
             - -device-release-baseline-used-mib={{ $baselineUsedMiB }}
             - -device-release-baseline-used-slices={{ $baselineUsedSlices }}
+            {{- if $baselineDocument }}
+            - -device-release-baseline-file=/etc/gpu-reconcile/baselines.json
+            {{- end }}
             - -interval={{ $observerInterval }}
             - -resync={{ $observerResync }}
             - -missing-grace={{ $observerMissingGrace }}
@@ -168,6 +188,12 @@ spec:
             - name: telemetry
               mountPath: {{ $telemetryMountPath }}
               readOnly: true
+            {{- if $baselineDocument }}
+            - name: observer-baselines
+              mountPath: /etc/gpu-reconcile/baselines.json
+              subPath: baselines.json
+              readOnly: true
+            {{- end }}
             {{- with $leaseController.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -181,6 +207,14 @@ spec:
             path: {{ $telemetryHostPath }}
             type: DirectoryOrCreate
           {{- end }}
+        {{- if $baselineDocument }}
+        - name: observer-baselines
+          configMap:
+            name: {{ $observerName }}-baselines
+            items:
+              - key: baselines.json
+                path: baselines.json
+        {{- end }}
         {{- with $leaseController.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

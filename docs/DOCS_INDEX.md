@@ -47,6 +47,7 @@
 - [`docs/adr/0028-closed-loop-evidence-and-recovery.md`](adr/0028-closed-loop-evidence-and-recovery.md)
 - [`docs/adr/0029-deployable-active-loop.md`](adr/0029-deployable-active-loop.md)
 - [`docs/adr/0030-release-assurance-and-active-loop-hardening.md`](adr/0030-release-assurance-and-active-loop-hardening.md)
+- [`docs/adr/0031-multicard-dra-claim-and-lease.md`](adr/0031-multicard-dra-claim-and-lease.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -68,6 +69,7 @@
 - [`docs/architecture/lease-state-machine.md`](architecture/lease-state-machine.md)
 - [`docs/architecture/math-model.md`](architecture/math-model.md)
 - [`docs/architecture/math-model-frozen.md`](architecture/math-model-frozen.md)
+- [`docs/architecture/multicard-flow.md`](architecture/multicard-flow.md)
 - [`docs/architecture/negative-results.md`](architecture/negative-results.md)
 - [`docs/architecture/open-boundaries.md`](architecture/open-boundaries.md)
 - [`docs/architecture/overview.md`](architecture/overview.md)
@@ -118,9 +120,11 @@
 - [`docs/operations/completion-roadmap.md`](operations/completion-roadmap.md)
 - [`docs/operations/control-panel.md`](operations/control-panel.md)
 - [`docs/operations/gap-register.md`](operations/gap-register.md)
+- [`docs/operations/local-testing.md`](operations/local-testing.md)
 - [`docs/operations/maintenance.md`](operations/maintenance.md)
 - [`docs/operations/metrics.md`](operations/metrics.md)
 - [`docs/operations/observability.md`](operations/observability.md)
+- [`docs/operations/panel.md`](operations/panel.md)
 - [`docs/operations/publication-checklist.md`](operations/publication-checklist.md)
 - [`docs/operations/read-only-cluster-validation.md`](operations/read-only-cluster-validation.md)
 - [`docs/operations/README.md`](operations/README.md)
@@ -198,6 +202,7 @@
 - [`evidence/k3s-gpu-smoke.md`](../evidence/k3s-gpu-smoke.md)
 - [`evidence/lease-identity.md`](../evidence/lease-identity.md)
 - [`evidence/ledger-wiring.md`](../evidence/ledger-wiring.md)
+- [`evidence/multicard-dra-spike.md`](../evidence/multicard-dra-spike.md)
 - [`evidence/observability-live.md`](../evidence/observability-live.md)
 - [`evidence/README.md`](../evidence/README.md)
 - [`evidence/provider-profile-cdi.md`](../evidence/provider-profile-cdi.md)
@@ -222,6 +227,7 @@
 - `experiments/active-faults/README.md`
 - `experiments/active-load/README.md`
 - `experiments/active-loop/README.md`
+- `experiments/active-multicard/README.md`
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`
 - `experiments/binding-freshness/README.md`

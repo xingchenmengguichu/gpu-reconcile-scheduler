@@ -38,6 +38,51 @@ for shared PersistentVolumeClaim storage. Omit a digest flag to generate a
 `REPLACE_ME_*` placeholder; replace it in `values-active-loop.yaml` before
 `helm upgrade --install`.
 
+### Multi-card DRA generation
+
+The default single-card flow is unchanged. For the experimental multi-card DRA
+mode, replace `--card` with `--multi-card`:
+
+```bash
+bash deploy/active-loop/bootstrap.sh generate \
+  --namespace gpu-reconcile-system \
+  --release gpu-reconcile-scheduler \
+  --node node-a \
+  --multi-card \
+  --device-class gpu-reconcile \
+  --dra-driver-name dra.gpu-reconcile.io \
+  --claim-prefix gpu-reconcile \
+  --baseline-card gpu-0 \
+  --baseline-card gpu-1 \
+  --baseline-used-mib 0 \
+  --baseline-used-slices 0 \
+  --scheduler-image registry.k8s.io/kube-scheduler:v1.35.8@sha256:<kube-scheduler-digest> \
+  --output-dir ./active-loop-install \
+  --telemetry-host-path /var/lib/gpu-reconcile/telemetry \
+  --extender-digest sha256:<extender-digest> \
+  --lease-controller-digest sha256:<observer-digest> \
+  --lease-gate-controller-digest sha256:<gate-controller-digest> \
+  --collector-digest sha256:<collector-digest>
+```
+
+`--multi-card` writes `activeLoop.multiCard.enabled=true` with the device
+class, DRA driver name, and claim prefix, leaves `activeLoop.card` empty, and
+requires `--node`. `--baseline-card CARD` is repeatable and writes per-card
+`used_mib`/`used_slices` baselines; use `--baseline-file FILE` for a JSON map
+that also carries `uuid` or `pci_address` per card:
+
+```json
+{"gpu-0": {"used_mib": 0, "used_slices": 0, "uuid": "GPU-...", "pci_address": "0000:01:00.0"}}
+```
+
+With no baseline flags the generated `activeLoop.observer.deviceReleaseBaselines`
+map is empty and the observer keeps the global
+`deviceReleaseBaselineUsedMiB`/`deviceReleaseBaselineUsedSlices` values.
+`--baseline-file` and `--baseline-card` are mutually exclusive. A
+generated multi-card deployment needs an external DRA driver, a DeviceClass,
+the Kubernetes 1.35 DRA CRDs, and the generated scheduler RBAC; the chart and
+these scripts never install or bundle an NVIDIA DRA driver.
+
 The scheduler image is always supplied by the caller and must be digest-pinned
 (`repository:tag@sha256:<64 lowercase hex>`). The repository never carries a
 default scheduler image or a hardcoded kind configuration.
@@ -117,6 +162,24 @@ existing scheduler. Telemetry and journal PVCs are checked for `Bound`; a
 `hostPath` prints an explicit manual check because `kubectl` cannot inspect node
 filesystem permissions.
 
+When the values enable `activeLoop.multiCard.enabled=true` (or `--multi-card`
+is passed), the read-only preflight also checks:
+
+- the observer baselines map is non-empty and carries valid card entries;
+- the `resourceclaims.resource.k8s.io`, `resourceslices.resource.k8s.io`, and
+  `deviceclasses.resource.k8s.io` CRDs exist;
+- the configured `DeviceClass` exists and at least one `ResourceSlice` for the
+  node advertises the configured DRA driver;
+- the generated scheduler RBAC includes `resourceclaims/status`
+  `update`/`patch` and the generated profile uses the configured
+  `schedulerName`; when reusing an existing scheduler, preflight prints a
+  manual check instead of claiming it verified that scheduler.
+
+These multi-card checks only use `kubectl get`. They verify discovery, not real
+NVIDIA DRA, real GPU hardware, or claim-grade behavior, and they print an
+explicit reminder for the node's multi-card requirement. The single-card
+preflight path is unchanged.
+
 Run `bootstrap.sh preflight --help` for all flags.
 
 ## Tests
@@ -127,6 +190,6 @@ bash deploy/active-loop/test.sh
 
 The test generates into temporary directories, checks file modes when the
 filesystem exposes POSIX modes, validates caller roles, Secret keys, certificate
-SANs and CA chains, values fields, scheduler manifests, and stdout hygiene. It
-uses a fake `kubectl` to check positive and negative preflight paths without
-Docker, kind, or a real cluster.
+SANs and CA chains, values fields, scheduler manifests, multi-card generation
+and preflight checks, and stdout hygiene. It uses a fake `kubectl` to check
+positive and negative preflight paths without Docker, kind, or a real cluster.

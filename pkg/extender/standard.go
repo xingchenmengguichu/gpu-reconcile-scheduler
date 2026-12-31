@@ -52,13 +52,23 @@ const maxRequestedSlices int64 = 1 << 20
 // schedulers that cannot express slice or memory requests as extended
 // resources.
 const (
-	AnnotationSlices     = "gpu-reconcile/slices"
-	AnnotationMemoryMiB  = "gpu-reconcile/memory-mib"
-	AnnotationSensitive  = "gpu-reconcile/sensitive"
-	AnnotationCard       = "gpu-reconcile/card"
-	AnnotationTenant     = "gpu-reconcile/tenant"
-	resourceGPU          = "nvidia.com/gpu"
-	resourceGPUMemoryMiB = "nvidia.com/gpumem"
+	AnnotationSlices    = "gpu-reconcile/slices"
+	AnnotationMemoryMiB = "gpu-reconcile/memory-mib"
+	AnnotationSensitive = "gpu-reconcile/sensitive"
+	AnnotationCard      = "gpu-reconcile/card"
+	AnnotationTenant    = "gpu-reconcile/tenant"
+	// AnnotationMode marks a Pod enrolled by the opt-in multi-card DRA webhook.
+	// Pods carrying ModeMultiCardDRA go through the measured gate, feasibility,
+	// and strict-lease path even though they also declare resource claims.
+	AnnotationMode   = "gpu-reconcile/mode"
+	ModeMultiCardDRA = "multicard-dra"
+	// AnnotationLeaseCardID and AnnotationLeaseNode are optional lease hints
+	// written by the gate controller on enrolled multi-card DRA Pods. When
+	// present, strict lease mode requires them to match the live lease.
+	AnnotationLeaseCardID = "gpu-reconcile/lease-card-id"
+	AnnotationLeaseNode   = "gpu-reconcile/lease-node"
+	resourceGPU           = "nvidia.com/gpu"
+	resourceGPUMemoryMiB  = "nvidia.com/gpumem"
 )
 
 // ExtenderArgs matches k8s.io/kube-scheduler/extender/v1.ExtenderArgs.
@@ -287,6 +297,7 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	leasesByNode := groupLiveLeasesByNode(leases)
+	leaseIdentity := podLeaseIdentityFrom(args.Pod)
 	effectiveCards := effectiveLeaseCatalog(cards, leases, pod.PodUID)
 	for _, name := range names {
 		nodeCards := effectiveCards[name]
@@ -294,9 +305,11 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 			failed[name] = "no_cards"
 			continue
 		}
-		if h.requireLease && !hasMatchingLiveLease(leasesByNode[name], pod.PodUID) {
-			failed[name] = ReasonLeaseMissing
-			continue
+		if h.requireLease {
+			if matched, reason := matchingPodLease(leasesByNode[name], leaseIdentity, name); !matched {
+				failed[name] = reason
+				continue
+			}
 		}
 		reason := ""
 		ok := false
@@ -413,12 +426,15 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	leasesByNode := groupLiveLeasesByNode(leases)
+	leaseIdentity := podLeaseIdentityFrom(args.Pod)
 	effectiveCards := effectiveLeaseCatalog(cards, leases, pod.PodUID)
 	if !h.policyEnabled() {
 		scorer := scoring.Scorer{Weights: state.Weights}
 		for _, name := range names {
-			if h.requireLease && !hasMatchingLiveLease(leasesByNode[name], pod.PodUID) {
-				continue
+			if h.requireLease {
+				if matched, _ := matchingPodLease(leasesByNode[name], leaseIdentity, name); !matched {
+					continue
+				}
 			}
 			best := -1.0
 			for _, card := range effectiveCards[name] {
@@ -443,8 +459,10 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 	} else {
 		inventory := standardCatalogCardList(effectiveCards)
 		for _, name := range names {
-			if h.requireLease && !hasMatchingLiveLease(leasesByNode[name], pod.PodUID) {
-				continue
+			if h.requireLease {
+				if matched, _ := matchingPodLease(leasesByNode[name], leaseIdentity, name); !matched {
+					continue
+				}
 			}
 			candidateIDs := make([]string, 0, len(effectiveCards[name]))
 			for _, card := range effectiveCards[name] {
@@ -1059,14 +1077,19 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	// A DRA pod can request a GPU through a ResourceClaim instead of
 	// nvidia.com/gpu. The standard extender cannot resolve a claim to a card,
 	// so it must reject the request rather than treat the pod as CPU-only and
-	// admit it on every node.
-	if len(pod.Spec.ResourceClaims) > 0 {
-		return model.Pod{}, fmt.Errorf("%w: pod %q uses spec.resourceClaims; the standard extender does not resolve DRA claims", errUnmanagedPod, id)
-	}
-	for _, containers := range [][]ExtenderContainer{pod.Spec.Containers, pod.Spec.InitContainers} {
-		for _, container := range containers {
-			if len(container.Resources.Claims) > 0 {
-				return model.Pod{}, fmt.Errorf("%w: pod %q uses resources.claims; the standard extender does not resolve DRA claims", errUnmanagedPod, id)
+	// admit it on every node. An enrolled multi-card DRA Pod keeps its original
+	// gpu-reconcile request annotations and is handled by the measured gate,
+	// feasibility, and strict-lease path instead of passing through.
+	managedMultiCardDRA := isManagedMultiCardDRA(pod)
+	if !managedMultiCardDRA {
+		if len(pod.Spec.ResourceClaims) > 0 {
+			return model.Pod{}, fmt.Errorf("%w: pod %q uses spec.resourceClaims; the standard extender does not resolve DRA claims", errUnmanagedPod, id)
+		}
+		for _, containers := range [][]ExtenderContainer{pod.Spec.Containers, pod.Spec.InitContainers} {
+			for _, container := range containers {
+				if len(container.Resources.Claims) > 0 {
+					return model.Pod{}, fmt.Errorf("%w: pod %q uses resources.claims; the standard extender does not resolve DRA claims", errUnmanagedPod, id)
+				}
 			}
 		}
 	}
@@ -1101,6 +1124,9 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	}
 	if slices > maxRequestedSlices {
 		return model.Pod{}, fmt.Errorf("extender: pod %q requests more than %d slices", id, maxRequestedSlices)
+	}
+	if managedMultiCardDRA && slices == 0 && memory == 0 {
+		return model.Pod{}, fmt.Errorf("extender: managed multi-card DRA pod %q has no GPU slices or memory request", id)
 	}
 	slices32 := int(slices)
 	sensitive := false

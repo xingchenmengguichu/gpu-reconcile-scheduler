@@ -36,6 +36,15 @@ type webhookConfig struct {
 	ExemptionLabelValue string
 	ExemptNamespaces    map[string]struct{}
 	Registry            *metrics.Registry
+	// MultiCard enables the opt-in multi-card DRA enrollment shape: the
+	// scheduler gate, configured scheduler name, deterministic ResourceClaim
+	// reference, container claim mapping, and removal of competing
+	// extended-resource GPU requests. Default false keeps the single-card
+	// gate-only or scheduler-enrollment behavior unchanged.
+	MultiCard bool
+	// MultiCardClaimPrefix is the deterministic ResourceClaim name prefix for
+	// multi-card enrollment. Empty uses claim.DefaultClaimNamePrefix.
+	MultiCardClaimPrefix string
 }
 
 func (c webhookConfig) schedulerEnrollment() bool {
@@ -194,7 +203,13 @@ func mutatePodAdmissionWithConfig(request *admissionv1.AdmissionRequest, config 
 		return denyAdmission(err.Error())
 	}
 	if conversion.slices == 0 && conversion.memoryMiB == 0 {
+		if config.MultiCard && hasGPUExtendedResource(&pod) {
+			return denyAdmission("multi-card DRA enrollment requires a positive GPU request")
+		}
 		return allowAdmission()
+	}
+	if config.MultiCard && !config.schedulerEnrollment() {
+		return denyAdmission("multi-card DRA enrollment requires a configured scheduler name")
 	}
 	if !config.schedulerEnrollment() {
 		if hasSchedulingGate(&pod) {
@@ -220,6 +235,16 @@ func mutatePodAdmissionWithConfig(request *admissionv1.AdmissionRequest, config 
 		// Explicit opt-out without enforcement: keep the Pod on its requested
 		// scheduler and do not enroll it into the closed loop.
 		return allowAdmission()
+	}
+	if config.MultiCard {
+		patch, err := multiCardEnrollmentPatch(&pod, configured, config.MultiCardClaimPrefix, conversion)
+		if err != nil {
+			return denyAdmission("build multi-card enrollment patch: " + err.Error())
+		}
+		if len(patch) == 0 {
+			return allowAdmission()
+		}
+		return patchAdmission(patch)
 	}
 	patch, err := enrollmentPatch(&pod, configured)
 	if err != nil {

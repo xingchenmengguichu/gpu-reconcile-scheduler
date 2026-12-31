@@ -14,6 +14,7 @@ func TestMkDocsStagesLinkedSingleNodeDocs(t *testing.T) {
 	}
 	for _, path := range []string{
 		"experiments/active-loop/README.md",
+		"experiments/active-multicard/README.md",
 		"experiments/single-node/README.md",
 		"experiments/single-node/RESULTS.md",
 		"experiments/single-node/platform-limited/README.md",
@@ -26,6 +27,7 @@ func TestMkDocsStagesLinkedSingleNodeDocs(t *testing.T) {
 	script := readFixtureFile(t, "hack/build-docs.sh")
 	for _, snippet := range []string{
 		"experiments/active-loop/README.md",
+		"experiments/active-multicard/README.md",
 		"experiments/single-node/README.md",
 		"experiments/single-node/RESULTS.md",
 		"experiments/single-node/platform-limited/README.md",

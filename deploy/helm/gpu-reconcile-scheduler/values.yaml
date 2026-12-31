@@ -620,9 +620,23 @@ leaseGateController:
 # boundary observable.
 activeLoop:
   enabled: false
-  # Required single-node and single-card identity.
+  # Required single-node identity. card is required only in single-card mode.
   node: ""
   card: ""
+  # Experimental multi-card DRA claim-and-lease mode. Default off; the default
+  # single-card render is unchanged. Requires Kubernetes 1.35 DRA CRDs, a
+  # DeviceClass, and an external DRA driver that publishes ResourceSlices; the
+  # chart does not install or bundle a DRA driver (the real NVIDIA driver is an
+  # external, owner-gated prerequisite). When enabled, activeLoop.card must be
+  # empty and activeLoop.node is required. The gate controller receives
+  # -claim-driver, -claim-device-class, -claim-attribute-domain, and
+  # -claim-prefix; admission retains max-live-leases-per-card=1.
+  multiCard:
+    enabled: false
+    deviceClass: gpu-reconcile
+    driverName: dra.gpu-reconcile.io
+    attributeDomain: gpu-reconcile.io
+    claimPrefix: gpu-reconcile
   # Watched/enrolled namespace; empty uses the release namespace. The default
   # webhook namespaceSelector selects this namespace, plus any exemptNamespaces
   # as matchExpressions when exemptions are configured. The observer/lease-gate
@@ -762,9 +776,31 @@ activeLoop:
     deviceReleaseMaxAge: 30s
     deviceReleaseBaselineUsedMiB: 0
     deviceReleaseBaselineUsedSlices: 0
+    # Optional per-card release baselines rendered into a ConfigMap and passed
+    # to the observer as -device-release-baseline-file=/etc/gpu-reconcile/baselines.json.
+    # The JSON shape is {"cards":{"<card-id>":{"used_mib":0,"used_slices":0,
+    # "uuid":"...","pci_address":"..."}}}. Allowed entry fields are used_mib and
+    # used_slices (non-negative integers) and uuid and pci_address (strings).
+    # An empty map mounts no baseline file and keeps the global
+    # deviceReleaseBaselineUsedMiB/Slices flags above.
+    deviceReleaseBaselines: {}
     interval: 5s
     resync: 30s
     missingGrace: 5s
+  # Optional read-only panel Deployment and ClusterIP Service. Disabled by
+  # default; no Ingress is rendered. Uses the existing root image with the
+  # `panel` subcommand and GETs admission and component readiness endpoints
+  # with the read_only reader token from the credentials Secret. The token is
+  # never rendered. port is the panel listener and Service port (1-65535).
+  # components maps component name to an http(s) URL for panel readiness; an
+  # empty map probes the admission, extender, lease-gate-controller, and
+  # observer readyz Services.
+  panel:
+    enabled: false
+    port: 8080
+    readerTokenKey: reader-token
+    timeout: 5s
+    components: {}
   collector:
     # nvidia-smi or dcgm.
     source: nvidia-smi
