@@ -45,3 +45,4 @@ test/e2e/active-loop/README.md
 docs/architecture/multinode-flow.md
 docs/architecture/capacity-ledger.md
 docs/architecture/role-placement.md
+docs/architecture/regional-planning.md

@@ -79,6 +79,7 @@ nav:
       - "Queue and quota boundary": docs/architecture/quota-boundary.md
       - "Repository layout": docs/architecture/repository-layout.md
       - "Prefill/decode role placement and lifecycle": docs/architecture/role-placement.md
+      - "Regional plan delivery and convergence": docs/architecture/regional-planning.md
       - "Requirements and design traceability": docs/architecture/requirements-traceability.md
       - "Requirements traceability archive (historical)": docs/architecture/requirements-traceability-archive.md
       - "Thesis alignment: task book, proposal, and the active repository": docs/architecture/thesis-alignment-2026-12.md
@@ -170,6 +171,7 @@ nav:
           - "0032: Multi-node and multi-zone active loop within one cluster": docs/adr/0032-multinode-multizone-active-loop.md
           - "0033: Capacity and quota ledger with regional fencing and reconciliation": docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md
           - "0034: Prefill/decode role-group placement and lifecycle model": docs/adr/0034-role-group-placement-and-lifecycle.md
+          - "0035: Regional plan delivery, fencing, and convergence model": docs/adr/0035-regional-plan-delivery-and-convergence.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
