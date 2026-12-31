@@ -50,6 +50,7 @@
 - [`docs/adr/0031-multicard-dra-claim-and-lease.md`](adr/0031-multicard-dra-claim-and-lease.md)
 - [`docs/adr/0032-multinode-multizone-active-loop.md`](adr/0032-multinode-multizone-active-loop.md)
 - [`docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md`](adr/0033-capacity-quota-ledger-and-regional-reconciliation.md)
+- [`docs/adr/0034-role-group-placement-and-lifecycle.md`](adr/0034-role-group-placement-and-lifecycle.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -84,6 +85,7 @@
 - [`docs/architecture/repository-layout.md`](architecture/repository-layout.md)
 - [`docs/architecture/requirements-traceability.md`](architecture/requirements-traceability.md)
 - [`docs/architecture/requirements-traceability-archive.md`](architecture/requirements-traceability-archive.md)
+- [`docs/architecture/role-placement.md`](architecture/role-placement.md)
 - [`docs/architecture/thesis-alignment-2026-12.md`](architecture/thesis-alignment-2026-12.md)
 - [`docs/architecture/thesis-completeness-and-interrogation-2026-12.md`](architecture/thesis-completeness-and-interrogation-2026-12.md)
 

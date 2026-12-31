@@ -35,6 +35,7 @@
 ./pkg/metrics
 ./pkg/model
 ./pkg/reconcile
+./pkg/roleplacement
 ./pkg/scenarios
 ./pkg/scoring
 ./pkg/strictjson
