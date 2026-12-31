@@ -30,6 +30,7 @@ notes, and the rules for adding a package are in
 | `partitionlayout` | Pure planner-only GPU slice layout/repartition model with explicit in-use protection |
 | `plugin` | Scheduler-agnostic plugin lifecycle |
 | `ledger` | Cumulative and weighted fairness accounting |
+| `capacityledger` | Deterministic append-only capacity/quota double-entry ledger and regional reconciliation model |
 | `audit` | Read-only capacity invariant checks |
 | `telemetry` | Snapshot parsing, bounded HTTP/DCGM fetch, declared-view projection, and publishing |
 | `trust` | Opt-in cross-channel telemetry consistency checks |

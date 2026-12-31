@@ -89,7 +89,15 @@ multi-node hardware, NVIDIA DRA, or claim-grade behavior.
 
 The default-off read-only panel is an operator view over admission read
 endpoints and does not change this contract or add a device enforcement claim.
-N cards per Pod, multiple clusters or regions, HA, MIG, and real device
+
+A deterministic capacity/quota ledger library in
+[pkg/capacityledger](../pkg/capacityledger) and
+[ADR 0033](adr/0033-capacity-quota-ledger-and-regional-reconciliation.md)
+models append-only double-entry accounting, regional epoch and plan fencing,
+quota borrowing and transfers, settlement, compensation, and reconciliation
+differences. It is a tested core library with no controller, storage backend,
+network transport, or deployed global planner. N cards per Pod, production
+multi-cluster operation, regional deployment, HA, MIG, and real device
 enforcement remain outside scope; phase 2 assumptions are recorded in ADR 0031
 without implementation.
 
@@ -178,7 +186,7 @@ not deleted until a separate cleanup decision.
 | Production control plane | operator console, MCP server, runtime configuration UI, audit backup | Not needed to validate the thesis claim on one node |
 | Device integrations | DRA fixture driver, partition planner, provider profile, device ownership maps, MIG | DRA and MIG device paths other than the default-off ADR 0031 synthetic multi-card experiment do not test the active single-node claim; real NVIDIA DRA/MIG remains owner-gated |
 | Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | The legacy adapter and reservation paths remain outside the default single-node claim; the `lease-gate-controller` and observer role implement the opt-in ADR 0027/0028/0029 closed loop and are covered by the required module checks |
-| High availability and multi-cluster | HA etcd, leader election, failover, cross-cluster or regional placement, shared global ledger | The deployable loop remains single-writer and non-HA; ADR 0032 stays within one cluster with one admission authority and no multi-cluster claim |
+| High availability and multi-cluster | HA etcd, leader election, failover, cross-cluster or regional placement, deployed global ledger | The deployable loop remains single-writer and non-HA; ADR 0032 stays within one cluster with one admission authority and no multi-cluster claim; the ADR 0033 ledger is a deterministic core library only |
 | Kustomize closed-loop deployment | `deploy/kustomize` overlays | Legacy admission-only sample, not a closed-loop installation claim; Helm `activeLoop` is the supported installer |
 | Supply-chain certification | security certifications, external audit attestations beyond recorded build provenance | No certification is claimed; release provenance, SBOMs, signatures, and registry verification remain engineering evidence, not certification |
 
@@ -206,16 +214,20 @@ Only these files define current claims and status:
   `docs/adr/0028-closed-loop-evidence-and-recovery.md`,
   `docs/adr/0029-deployable-active-loop.md`,
   `docs/adr/0030-release-assurance-and-active-loop-hardening.md`,
-  `docs/adr/0031-multicard-dra-claim-and-lease.md`, and
-  `docs/adr/0032-multinode-multizone-active-loop.md`: opt-in closed-loop
-  architecture, ordered evidence, recovery, strict-path boundary, deployable
-  active-loop packaging and verification scope, release assurance boundaries,
-  the default-off multi-card DRA exact-claim experiment, and the default-off
-  single-cluster multi-node/multi-zone extension.
-- `docs/architecture/multicard-flow.md`, `docs/architecture/multinode-flow.md`,
-  and `docs/operations/local-testing.md`: multi-card and multi-node hop and
-  state flows, and the local test-pack boundary that separates offline,
-  Docker/kind, and owner-gated GPU checks.
+  `docs/adr/0031-multicard-dra-claim-and-lease.md`,
+  `docs/adr/0032-multinode-multizone-active-loop.md`, and
+  `docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md`:
+  opt-in closed-loop architecture, ordered evidence, recovery, strict-path
+  boundary, deployable active-loop packaging and verification scope, release
+  assurance boundaries, the default-off multi-card DRA exact-claim experiment,
+  the default-off single-cluster multi-node/multi-zone extension, and the
+  deterministic capacity/quota ledger core.
+- `docs/architecture/multicard-flow.md`,
+  `docs/architecture/multinode-flow.md`,
+  `docs/architecture/capacity-ledger.md`, and
+  `docs/operations/local-testing.md`: multi-card and multi-node hop and state
+  flows, the capacity/quota ledger model, and the local test-pack boundary that
+  separates offline, Docker/kind, and owner-gated GPU checks.
 - `paper/main.tex`: thesis argument and results.
 
 Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages
