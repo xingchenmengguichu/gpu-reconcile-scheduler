@@ -32,7 +32,9 @@ bash experiments/single-node/env/test_preflight.sh
   frozen digests. The active-multicard test is a deterministic model only; it
   is not a DRA or real multi-card result. `pkg/capacityledger` tests are a
   deterministic capacity/quota ledger model only; they do not prove a deployed
-  regional or multi-cluster planner.
+  regional or multi-cluster planner. `pkg/roleplacement` tests are a
+  deterministic placement/lifecycle model only; they do not prove an inference
+  runtime, KV router, or PD performance result.
 - `make demo` runs the small deterministic simulator scenarios and the
   hardware-anchor arithmetic replay.
 - `test/e2e/local/run.sh` builds the CLI, starts loopback extender and

@@ -101,6 +101,14 @@ multi-cluster operation, regional deployment, HA, MIG, and real device
 enforcement remain outside scope; phase 2 assumptions are recorded in ADR 0031
 without implementation.
 
+A deterministic prefill/decode role placement and lifecycle model lives in
+[pkg/roleplacement](../pkg/roleplacement), [ADR 0034](adr/0034-role-group-placement-and-lifecycle.md),
+and the [role placement flow](architecture/role-placement.md). It covers paired
+all-or-none placement with KV topology/link constraints, group failure states,
+member release evidence, and release/compensate policies. It does not run an
+inference engine, route KV traffic, implement request scheduling, create
+leases, or claim inference performance.
+
 Helm `activeLoop` is the supported installer. It deploys named callers, a
 persistent admission journal, the strict lease-aware extender, the lease-gate
 controller and webhook with TLS, an independent observer with separate reader
@@ -215,19 +223,22 @@ Only these files define current claims and status:
   `docs/adr/0029-deployable-active-loop.md`,
   `docs/adr/0030-release-assurance-and-active-loop-hardening.md`,
   `docs/adr/0031-multicard-dra-claim-and-lease.md`,
-  `docs/adr/0032-multinode-multizone-active-loop.md`, and
-  `docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md`:
-  opt-in closed-loop architecture, ordered evidence, recovery, strict-path
-  boundary, deployable active-loop packaging and verification scope, release
-  assurance boundaries, the default-off multi-card DRA exact-claim experiment,
-  the default-off single-cluster multi-node/multi-zone extension, and the
-  deterministic capacity/quota ledger core.
+  `docs/adr/0032-multinode-multizone-active-loop.md`,
+  `docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md`, and
+  `docs/adr/0034-role-group-placement-and-lifecycle.md`: opt-in closed-loop
+  architecture, ordered evidence, recovery, strict-path boundary, deployable
+  active-loop packaging and verification scope, release assurance boundaries,
+  the default-off multi-card DRA exact-claim experiment, the default-off
+  single-cluster multi-node/multi-zone extension, the deterministic
+  capacity/quota ledger core, and the deterministic prefill/decode role model.
 - `docs/architecture/multicard-flow.md`,
   `docs/architecture/multinode-flow.md`,
-  `docs/architecture/capacity-ledger.md`, and
+  `docs/architecture/capacity-ledger.md`,
+  `docs/architecture/role-placement.md`, and
   `docs/operations/local-testing.md`: multi-card and multi-node hop and state
-  flows, the capacity/quota ledger model, and the local test-pack boundary that
-  separates offline, Docker/kind, and owner-gated GPU checks.
+  flows, the capacity/quota ledger model, the role placement/lifecycle model,
+  and the local test-pack boundary that separates offline, Docker/kind, and
+  owner-gated GPU checks.
 - `paper/main.tex`: thesis argument and results.
 
 Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages
