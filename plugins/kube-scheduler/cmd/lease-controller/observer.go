@@ -52,6 +52,12 @@ func observerPodIdentity(pod leaseagent.PodObservation) string {
 	return ""
 }
 
+// observerCardKey scopes card occupancy to the canonical node/card identity so
+// a card ID reused on another node cannot collide in observer state.
+func observerCardKey(node, cardID string) string {
+	return strings.TrimSpace(node) + "\x00" + strings.TrimSpace(cardID)
+}
+
 func observerPodNamespace(podID string) string {
 	namespace, _, ok := strings.Cut(strings.TrimSpace(podID), "/")
 	if !ok {
@@ -161,7 +167,8 @@ func (s observerPassReleaseSource) ObserveDeviceRelease(record model.Lease) (lea
 	if record.PodUID == "" || s.blockedLeaseIDs[record.ID] != "" {
 		return leaseagent.DeviceReleaseObservation{}, nil
 	}
-	if s.liveCardCounts[record.Placement.CardID] > 1 {
+	cardKey := observerCardKey(record.Placement.Node, record.Placement.CardID)
+	if s.liveCardCounts[cardKey] > 1 {
 		return leaseagent.DeviceReleaseObservation{}, nil
 	}
 	goneAt, ok := s.podGoneAt[record.ID]
@@ -176,7 +183,7 @@ func (s observerPassReleaseSource) ObserveDeviceRelease(record model.Lease) (lea
 	if err != nil || !sample.Released {
 		return leaseagent.DeviceReleaseObservation{}, nil
 	}
-	if clearedAt := s.cardClearedAt[record.Placement.CardID]; clearedAt > 0 && sample.ObservedAtMillis < clearedAt {
+	if clearedAt := s.cardClearedAt[cardKey]; clearedAt > 0 && sample.ObservedAtMillis < clearedAt {
 		return leaseagent.DeviceReleaseObservation{}, nil
 	}
 	if sample.ObservedAtMillis < goneAt || sample.ObservedAtMillis > s.nowMillis {
@@ -305,27 +312,27 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 		if strings.TrimSpace(item.Placement.CardID) == "" {
 			continue
 		}
-		liveCardCounts[item.Placement.CardID]++
+		liveCardCounts[observerCardKey(item.Placement.Node, item.Placement.CardID)]++
 	}
-	for cardID, count := range liveCardCounts {
-		if count > 1 {
-			r.cardConflicts[cardID] = true
-			delete(r.cardClearedAt, cardID)
+	for cardKey, liveCount := range liveCardCounts {
+		if liveCount > 1 {
+			r.cardConflicts[cardKey] = true
+			delete(r.cardClearedAt, cardKey)
 			continue
 		}
-		if r.cardConflicts[cardID] {
-			r.cardConflicts[cardID] = false
-			r.cardClearedAt[cardID] = nowMillis
+		if r.cardConflicts[cardKey] {
+			r.cardConflicts[cardKey] = false
+			r.cardClearedAt[cardKey] = nowMillis
 		}
 	}
-	for cardID := range r.cardConflicts {
-		if liveCardCounts[cardID] == 0 {
-			delete(r.cardConflicts, cardID)
+	for cardKey := range r.cardConflicts {
+		if liveCardCounts[cardKey] == 0 {
+			delete(r.cardConflicts, cardKey)
 		}
 	}
-	for cardID := range r.cardClearedAt {
-		if liveCardCounts[cardID] == 0 {
-			delete(r.cardClearedAt, cardID)
+	for cardKey := range r.cardClearedAt {
+		if liveCardCounts[cardKey] == 0 {
+			delete(r.cardClearedAt, cardKey)
 		}
 	}
 	blockedLeaseIDs := make(map[string]string)
@@ -465,7 +472,7 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 				}
 			}
 		}
-		if blockedReason == "" && liveCardCounts[liveLease.Placement.CardID] > 1 {
+		if blockedReason == "" && liveCardCounts[observerCardKey(liveLease.Placement.Node, liveLease.Placement.CardID)] > 1 {
 			r.recordBlocked("observe", observerReasonCompetingLiveLease)
 			blockedLeaseIDs[leaseID] = observerReasonCompetingLiveLease
 		}

@@ -25,9 +25,11 @@ type Caller struct {
 	// cannot self-attest that their own Pod disappeared and the device was
 	// released.
 	EvidenceObserver bool `json:"evidence_observer,omitempty"`
-	// ReadOnly restricts this caller to GET /status and GET /live-leases. It
-	// cannot create, bind, activate, heartbeat, complete, abort, or unreserve
-	// leases, and it does not satisfy the active creator requirement.
+	// ReadOnly restricts this caller to GET /status, GET /live-leases,
+	// GET /cards, and GET /events. It cannot create, select, bind, activate,
+	// heartbeat, complete, abort, or unreserve leases, and it does not satisfy
+	// the active creator requirement. Name-only tenant allow-lists still cannot
+	// read full-inventory views (/live-leases, /cards, /events).
 	ReadOnly bool `json:"read_only,omitempty"`
 }
 

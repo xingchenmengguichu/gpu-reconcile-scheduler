@@ -303,6 +303,72 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end -}}
 
+{{- define "gpu-reconcile-scheduler.activeLoop.observerBaselines" -}}
+{{- $raw := .value -}}
+{{- if not (kindIs "map" $raw) -}}
+{{- fail "activeLoop.observer.deviceReleaseBaselines must be a map of card ID to baseline fields" -}}
+{{- end -}}
+{{- $cards := dict -}}
+{{- range $cardID := (keys $raw | sortAlpha) -}}
+{{- $card := trim (toString $cardID) -}}
+{{- if eq $card "" -}}
+{{- fail "activeLoop.observer.deviceReleaseBaselines card IDs must not be empty" -}}
+{{- end -}}
+{{- if ne $card (toString $cardID) -}}
+{{- fail (printf "activeLoop.observer.deviceReleaseBaselines card ID %q must not have surrounding whitespace" (toString $cardID)) -}}
+{{- end -}}
+{{- $entry := index $raw $cardID -}}
+{{- if not (kindIs "map" $entry) -}}
+{{- fail (printf "activeLoop.observer.deviceReleaseBaselines.%s must be a map" $card) -}}
+{{- end -}}
+{{- $normalized := dict -}}
+{{- range $field := (keys $entry | sortAlpha) -}}
+{{- $value := index $entry $field -}}
+{{- if eq $field "used_mib" -}}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" (printf "activeLoop.observer.deviceReleaseBaselines.%s.used_mib" $card) "value" $value) -}}
+{{- $number := int64 $value -}}
+{{- if lt $number 0 -}}
+{{- fail (printf "activeLoop.observer.deviceReleaseBaselines.%s.used_mib must be >= 0" $card) -}}
+{{- end -}}
+{{- $_ := set $normalized "used_mib" $number -}}
+{{- else if eq $field "used_slices" -}}
+{{- include "gpu-reconcile-scheduler.activeLoop.requireInteger" (dict "name" (printf "activeLoop.observer.deviceReleaseBaselines.%s.used_slices" $card) "value" $value) -}}
+{{- $number := int64 $value -}}
+{{- if lt $number 0 -}}
+{{- fail (printf "activeLoop.observer.deviceReleaseBaselines.%s.used_slices must be >= 0" $card) -}}
+{{- end -}}
+{{- $_ := set $normalized "used_slices" $number -}}
+{{- else if eq $field "uuid" -}}
+{{- if not (kindIs "string" $value) -}}
+{{- fail (printf "activeLoop.observer.deviceReleaseBaselines.%s.uuid must be a string" $card) -}}
+{{- end -}}
+{{- $text := trim $value -}}
+{{- if ne $text "" -}}
+{{- $_ := set $normalized "uuid" $text -}}
+{{- end -}}
+{{- else if eq $field "pci_address" -}}
+{{- if not (kindIs "string" $value) -}}
+{{- fail (printf "activeLoop.observer.deviceReleaseBaselines.%s.pci_address must be a string" $card) -}}
+{{- end -}}
+{{- $text := trim $value -}}
+{{- if ne $text "" -}}
+{{- $_ := set $normalized "pci_address" $text -}}
+{{- end -}}
+{{- else -}}
+{{- fail (printf "activeLoop.observer.deviceReleaseBaselines.%s has unsupported field %q" $card $field) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (hasKey $normalized "used_mib") -}}
+{{- $_ := set $normalized "used_mib" (int64 0) -}}
+{{- end -}}
+{{- if not (hasKey $normalized "used_slices") -}}
+{{- $_ := set $normalized "used_slices" (int64 0) -}}
+{{- end -}}
+{{- $_ := set $cards $card $normalized -}}
+{{- end -}}
+{{- toJson (dict "cards" $cards) -}}
+{{- end -}}
+
 {{- define "gpu-reconcile-scheduler.activeLoop.collectorScript" -}}
 #!/bin/sh
 # Writes the shared atomic telemetry snapshot read by admission, extender,

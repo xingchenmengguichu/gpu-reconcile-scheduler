@@ -1,0 +1,818 @@
+(function () {
+  'use strict';
+
+  var page = document.body.getAttribute('data-page');
+  var state = {
+    generation: 0,
+    controller: null,
+    detailController: null,
+    autoTimer: null,
+    eventsOffset: 0,
+    eventsLimit: 50
+  };
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function create(tag, className, value) {
+    var node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (value !== undefined && value !== null) {
+      node.textContent = String(value);
+    }
+    return node;
+  }
+
+  function clearNode(node) {
+    if (!node) {
+      return;
+    }
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function textValue(value) {
+    if (value === null || value === undefined || value === '') {
+      return '—';
+    }
+    return String(value);
+  }
+
+  function formatNumber(value) {
+    if (value === null || value === undefined || value === '') {
+      return '—';
+    }
+    var number = Number(value);
+    if (!Number.isFinite(number)) {
+      return '—';
+    }
+    return number.toLocaleString('en-US');
+  }
+
+  function formatTimestamp(millis) {
+    if (millis === null || millis === undefined) {
+      return '—';
+    }
+    var number = Number(millis);
+    if (!Number.isFinite(number) || number <= 0) {
+      return '—';
+    }
+    var date = new Date(number);
+    if (Number.isNaN(date.getTime())) {
+      return '—';
+    }
+    return date.toISOString();
+  }
+
+  function formatAge(millis) {
+    if (millis === null || millis === undefined) {
+      return '—';
+    }
+    var number = Number(millis);
+    if (!Number.isFinite(number)) {
+      return '—';
+    }
+    return (number / 1000).toFixed(1) + ' s';
+  }
+
+  function badge(value, kind) {
+    return create('span', 'badge badge-' + kind, value);
+  }
+
+  function stateBadge(value) {
+    var stateName = textValue(value);
+    var kind = 'muted';
+    if (stateName === 'active' || stateName === 'released') {
+      kind = 'ok';
+    } else if (stateName === 'pending') {
+      kind = 'warning';
+    } else if (stateName === 'failed' || stateName === 'expired') {
+      kind = 'error';
+    }
+    return badge(stateName, kind);
+  }
+
+  function setStatus(node, kind, message) {
+    if (!node) {
+      return;
+    }
+    clearNode(node);
+    if (!message) {
+      return;
+    }
+    var notice = create('div', 'notice notice-' + kind, message);
+    if (kind === 'error') {
+      notice.setAttribute('role', 'alert');
+    }
+    node.appendChild(notice);
+  }
+
+  function setLoading(node, message) {
+    setStatus(node, 'loading', message);
+  }
+
+  function setUpdated(node) {
+    if (node) {
+      node.textContent = new Date().toISOString();
+    }
+  }
+
+  function fetchJSON(url, signal) {
+    var options = {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store'
+    };
+    if (signal) {
+      options.signal = signal;
+    }
+    return fetch(url, options).then(function (response) {
+      return response.text().then(function (body) {
+        var data = null;
+        if (body) {
+          try {
+            data = JSON.parse(body);
+          } catch (error) {
+            data = null;
+          }
+        }
+        if (!response.ok) {
+          var message = 'Request failed with HTTP ' + response.status;
+          if (data && (data.message || data.error)) {
+            message = data.message || data.error;
+          }
+          var failure = new Error(message);
+          failure.status = response.status;
+          throw failure;
+        }
+        if (data === null) {
+          throw new Error('Response was not valid JSON');
+        }
+        return data;
+      });
+    });
+  }
+
+  function beginRequest() {
+    state.generation += 1;
+    if (state.controller) {
+      state.controller.abort();
+    }
+    state.controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    return {
+      generation: state.generation,
+      signal: state.controller ? state.controller.signal : undefined
+    };
+  }
+
+  function isCurrent(request) {
+    return request.generation === state.generation;
+  }
+
+  function handleRequestError(request, statusNode, error) {
+    if (!isCurrent(request)) {
+      return;
+    }
+    if (error && error.name === 'AbortError') {
+      return;
+    }
+    var message = error && error.message ? error.message : 'request failed';
+    setStatus(statusNode, 'error', 'Could not load data: ' + message);
+  }
+
+  function buildTable(columns, rows) {
+    var wrap = create('div', 'table-wrap');
+    var table = create('table', 'data-table');
+    var thead = document.createElement('thead');
+    var headRow = document.createElement('tr');
+    columns.forEach(function (label) {
+      var th = document.createElement('th');
+      th.scope = 'col';
+      th.textContent = label;
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+    var tbody = document.createElement('tbody');
+    rows.forEach(function (cells) {
+      var row = document.createElement('tr');
+      cells.forEach(function (cell) {
+        var td = document.createElement('td');
+        if (cell && cell.nodeType) {
+          td.appendChild(cell);
+        } else if (cell === null || cell === undefined || cell === '') {
+          td.textContent = '—';
+        } else {
+          td.textContent = String(cell);
+        }
+        row.appendChild(td);
+      });
+      tbody.appendChild(row);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    return wrap;
+  }
+
+  function addKpi(grid, label, value) {
+    var box = create('div', 'kpi');
+    box.appendChild(create('p', 'kpi-label', label));
+    var valueNode = create('p', 'kpi-value');
+    if (value && value.nodeType) {
+      valueNode.appendChild(value);
+    } else {
+      valueNode.textContent = textValue(value);
+    }
+    box.appendChild(valueNode);
+    grid.appendChild(box);
+  }
+
+  function appendSection(container, title, description) {
+    var section = create('section', 'panel-section');
+    section.appendChild(create('h2', null, title));
+    if (description) {
+      section.appendChild(create('p', 'section-description', description));
+    }
+    container.appendChild(section);
+    return section;
+  }
+
+  function appendDefinition(dl, label, value) {
+    dl.appendChild(create('dt', null, label));
+    var dd = document.createElement('dd');
+    if (value && value.nodeType) {
+      dd.appendChild(value);
+    } else {
+      dd.textContent = textValue(value);
+    }
+    dl.appendChild(dd);
+  }
+
+  function setupControls(refresh) {
+    var button = byId('refresh-button');
+    if (button) {
+      button.addEventListener('click', function () {
+        refresh();
+      });
+    }
+    var auto = byId('auto-refresh');
+    function stopTimer() {
+      if (state.autoTimer) {
+        window.clearInterval(state.autoTimer);
+        state.autoTimer = null;
+      }
+    }
+    function startTimer() {
+      stopTimer();
+      state.autoTimer = window.setInterval(function () {
+        if (!document.hidden) {
+          refresh();
+        }
+      }, 15000);
+    }
+    if (auto) {
+      auto.addEventListener('change', function () {
+        if (auto.checked) {
+          startTimer();
+          if (!document.hidden) {
+            refresh();
+          }
+        } else {
+          stopTimer();
+        }
+      });
+    }
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && auto && auto.checked) {
+        refresh();
+      }
+    });
+    window.addEventListener('pagehide', stopTimer);
+  }
+
+  function loadOverview() {
+    var statusNode = byId('page-status');
+    var container = byId('overview-content');
+    var request = beginRequest();
+    setLoading(statusNode, 'Loading overview…');
+    fetchJSON('/api/overview', request.signal).then(function (data) {
+      if (!isCurrent(request)) {
+        return;
+      }
+      setUpdated(byId('last-updated'));
+      renderOverview(data, statusNode, container);
+    }).catch(function (error) {
+      handleRequestError(request, statusNode, error);
+    });
+  }
+
+  function renderOverview(data, statusNode, container) {
+    clearNode(container);
+    var reasons = data.degraded_reasons || [];
+    if (data.degraded) {
+      setStatus(statusNode, 'warning', 'Degraded: ' + (reasons.length ? reasons.join('; ') : 'one or more signals are degraded.'));
+    } else {
+      setStatus(statusNode, 'ok', 'Admission and card telemetry report no degraded signals.');
+    }
+    var admission = data.admission || {};
+    var counts = data.lease_counts || {};
+    var cards = data.cards || {};
+    var kpis = create('div', 'kpi-grid');
+    addKpi(kpis, 'Admission', admission.ready ? badge('Ready', 'ok') : badge('Not ready', 'error'));
+    addKpi(kpis, 'Live leases', formatNumber(counts.live));
+    addKpi(kpis, 'Terminal leases', formatNumber(counts.terminal));
+    if (cards.available && cards.summary) {
+      var summary = cards.summary;
+      var cardValue = summary.stale > 0
+        ? badge(formatNumber(summary.stale) + ' stale', 'warning')
+        : badge(formatNumber(summary.total) + ' fresh', 'ok');
+      addKpi(kpis, 'Card telemetry', cardValue);
+    } else {
+      addKpi(kpis, 'Card telemetry', badge('Unavailable', 'muted'));
+    }
+    container.appendChild(kpis);
+
+    var admissionSection = appendSection(container, 'Admission readiness', 'Probe and lease-store summary from the admission service.');
+    var admissionList = create('dl', 'detail-grid');
+    appendDefinition(admissionList, 'Ready', admission.ready ? badge('Ready', 'ok') : badge('Not ready', 'error'));
+    appendDefinition(admissionList, 'HTTP status code', admission.status_code ? admission.status_code : '—');
+    appendDefinition(admissionList, 'Detail', admission.detail || '—');
+    appendDefinition(admissionList, 'Epoch', admission.epoch === undefined ? '—' : formatNumber(admission.epoch));
+    appendDefinition(admissionList, 'Revision', admission.revision === undefined ? '—' : formatNumber(admission.revision));
+    appendDefinition(admissionList, 'Holder', admission.holder || '—');
+    appendDefinition(admissionList, 'Audit sequence', admission.audit_sequence === undefined ? '—' : formatNumber(admission.audit_sequence));
+    admissionSection.appendChild(admissionList);
+
+    var leaseSection = appendSection(container, 'Lease counts', 'Counts use all leases returned by admission GET /status.');
+    var leaseTable = buildTable(
+      ['Pending', 'Active', 'Live', 'Released', 'Expired', 'Failed', 'Terminal', 'Total'],
+      [[
+        formatNumber(counts.pending), formatNumber(counts.active), formatNumber(counts.live),
+        formatNumber(counts.released), formatNumber(counts.expired), formatNumber(counts.failed),
+        formatNumber(counts.terminal), formatNumber(counts.total)
+      ]]
+    );
+    leaseSection.appendChild(leaseTable);
+
+    var cardSection = appendSection(container, 'Card capacity summary', 'Gap is declared free memory minus measured free memory. A positive gap means the declared view overstates free capacity.');
+    if (cards.available && cards.summary) {
+      var cardSummary = cards.summary;
+      var cardList = create('dl', 'detail-grid');
+      appendDefinition(cardList, 'Cards', formatNumber(cardSummary.total));
+      appendDefinition(cardList, 'Stale cards', cardSummary.stale > 0 ? badge(formatNumber(cardSummary.stale), 'warning') : formatNumber(cardSummary.stale));
+      appendDefinition(cardList, 'Cards with positive gap', formatNumber(cardSummary.gap_positive));
+      appendDefinition(cardList, 'Total gap (MiB)', formatNumber(cardSummary.gap_total_mib));
+      appendDefinition(cardList, 'Live leases on cards', formatNumber(cardSummary.live_leases));
+      cardSection.appendChild(cardList);
+    } else {
+      cardSection.appendChild(create('p', 'notice notice-' + (cards.state === 'unavailable' ? 'unavailable' : 'error'), cards.message || 'Card data is not available.'));
+    }
+
+    if (reasons.length > 0) {
+      var reasonsSection = appendSection(container, 'Degraded signals');
+      var list = create('ul', 'signal-list');
+      reasons.forEach(function (reason) {
+        list.appendChild(create('li', null, reason));
+      });
+      reasonsSection.appendChild(list);
+    }
+  }
+
+  function readLeaseFilters() {
+    return {
+      state: byId('lease-state-filter') ? byId('lease-state-filter').value : '',
+      card: byId('lease-card-filter') ? byId('lease-card-filter').value.trim() : '',
+      node: byId('lease-node-filter') ? byId('lease-node-filter').value.trim() : ''
+    };
+  }
+
+  function leaseQuery(filters) {
+    var params = new URLSearchParams();
+    if (filters.state) {
+      params.set('state', filters.state);
+    }
+    if (filters.card) {
+      params.set('card', filters.card);
+    }
+    if (filters.node) {
+      params.set('node', filters.node);
+    }
+    var encoded = params.toString();
+    return encoded ? '?' + encoded : '';
+  }
+
+  function loadLeases() {
+    var statusNode = byId('page-status');
+    var tableNode = byId('leases-table');
+    var summaryNode = byId('leases-summary');
+    var filters = readLeaseFilters();
+    var request = beginRequest();
+    setLoading(statusNode, 'Loading leases…');
+    fetchJSON('/api/leases' + leaseQuery(filters), request.signal).then(function (data) {
+      if (!isCurrent(request)) {
+        return;
+      }
+      setUpdated(byId('last-updated'));
+      clearNode(tableNode);
+      var counts = data.counts || {};
+      summaryNode.textContent = 'Showing ' + formatNumber(data.matched) + ' of ' + formatNumber(data.total) +
+        ' leases · live: ' + formatNumber(counts.live) + ' · terminal: ' + formatNumber(counts.terminal);
+      if (!data.leases || data.leases.length === 0) {
+        if (data.total === 0) {
+          setStatus(statusNode, 'empty', 'No leases recorded.');
+        } else {
+          setStatus(statusNode, 'empty', 'No leases match the current filters.');
+        }
+        return;
+      }
+      setStatus(statusNode, 'ok', '');
+      var rows = data.leases.map(function (lease) {
+        var detailButton = create('button', 'button button-small button-secondary', 'Details');
+        detailButton.type = 'button';
+        detailButton.addEventListener('click', function () {
+          showLeaseDetail(lease.id);
+        });
+        return [
+          detailButton,
+          textValue(lease.id),
+          stateBadge(lease.state),
+          textValue(lease.pod_id),
+          textValue(lease.node),
+          textValue(lease.card_id),
+          formatNumber(lease.slices),
+          formatNumber(lease.memory_mib),
+          formatTimestamp(lease.start_millis),
+          formatTimestamp(lease.last_active_millis),
+          textValue(lease.request_id)
+        ];
+      });
+      tableNode.appendChild(buildTable(
+        ['', 'ID', 'State', 'Pod', 'Node', 'Card', 'Slices', 'Memory (MiB)', 'Start (UTC)', 'Last active (UTC)', 'Request ID'],
+        rows
+      ));
+    }).catch(function (error) {
+      handleRequestError(request, statusNode, error);
+    });
+  }
+
+  function showLeaseDetail(id) {
+    var panel = byId('lease-detail');
+    var content = byId('lease-detail-content');
+    if (!panel || !content) {
+      return;
+    }
+    panel.hidden = false;
+    clearNode(content);
+    content.appendChild(create('p', 'notice notice-loading', 'Loading lease details…'));
+    if (state.detailController) {
+      state.detailController.abort();
+    }
+    state.detailController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var controller = state.detailController;
+    fetchJSON('/api/leases/' + encodeURIComponent(id), controller ? controller.signal : undefined).then(function (data) {
+      if (controller && state.detailController !== controller) {
+        return;
+      }
+      renderLeaseDetail(data.lease);
+    }).catch(function (error) {
+      if (controller && state.detailController !== controller) {
+        return;
+      }
+      if (error && error.name === 'AbortError') {
+        return;
+      }
+      clearNode(content);
+      content.appendChild(create('p', 'notice notice-error', 'Could not load lease details: ' + (error && error.message ? error.message : 'request failed')));
+    });
+  }
+
+  function renderLeaseDetail(lease) {
+    var content = byId('lease-detail-content');
+    clearNode(content);
+    content.appendChild(create('p', 'detail-id', 'Lease ' + textValue(lease.id)));
+    var details = create('dl', 'detail-grid');
+    appendDefinition(details, 'ID', lease.id);
+    appendDefinition(details, 'State', stateBadge(lease.state));
+    appendDefinition(details, 'Pod ID', lease.pod_id);
+    appendDefinition(details, 'Pod UID', lease.pod_uid || '—');
+    appendDefinition(details, 'Pod bound (UTC)', formatTimestamp(lease.pod_bound_millis));
+    appendDefinition(details, 'Node', lease.node);
+    appendDefinition(details, 'Card', lease.card_id);
+    appendDefinition(details, 'Device', lease.device_id || '—');
+    appendDefinition(details, 'Partition', lease.partition_id || '—');
+    appendDefinition(details, 'Claim ID', lease.claim_id || '—');
+    appendDefinition(details, 'Claim UID', lease.claim_uid || '—');
+    appendDefinition(details, 'Allocation ID', lease.allocation_id || '—');
+    appendDefinition(details, 'Source', lease.source || '—');
+    appendDefinition(details, 'Slices', formatNumber(lease.slices));
+    appendDefinition(details, 'Memory (MiB)', formatNumber(lease.memory_mib));
+    appendDefinition(details, 'Tenant', lease.tenant || '—');
+    appendDefinition(details, 'Sensitive', lease.sensitive ? 'yes' : 'no');
+    appendDefinition(details, 'Request ID', lease.request_id || '—');
+    appendDefinition(details, 'Caller', lease.caller || '—');
+    appendDefinition(details, 'Start (UTC)', formatTimestamp(lease.start_millis));
+    appendDefinition(details, 'Activation (UTC)', formatTimestamp(lease.activation_millis));
+    appendDefinition(details, 'Last active (UTC)', formatTimestamp(lease.last_active_millis));
+    appendDefinition(details, 'End (UTC)', formatTimestamp(lease.end_millis));
+    appendDefinition(details, 'Scheduled start (UTC)', formatTimestamp(lease.scheduled_start_millis));
+    appendDefinition(details, 'Scheduled end (UTC)', formatTimestamp(lease.scheduled_end_millis));
+    appendDefinition(details, 'Hard end (UTC)', formatTimestamp(lease.hard_end_millis));
+    appendDefinition(details, 'Duration (ms)', formatNumber(lease.duration_millis));
+    content.appendChild(details);
+
+    content.appendChild(create('h3', null, 'Transition history'));
+    content.appendChild(create('p', 'section-description', 'Ordered by sequence, oldest first.'));
+    var history = (lease.transition_history || []).slice().sort(function (left, right) {
+      return (Number(left.sequence) || 0) - (Number(right.sequence) || 0);
+    });
+    if (history.length === 0) {
+      content.appendChild(create('p', 'notice notice-empty', 'No transition history recorded for this lease.'));
+      return;
+    }
+    var rows = history.map(function (entry) {
+      return [
+        formatNumber(entry.sequence),
+        formatTimestamp(entry.at_millis),
+        textValue(entry.from_state),
+        textValue(entry.to_state),
+        textValue(entry.operation),
+        textValue(entry.request_id)
+      ];
+    });
+    content.appendChild(buildTable(
+      ['Sequence', 'At (UTC)', 'From', 'To', 'Operation', 'Request ID'],
+      rows
+    ));
+  }
+
+  function loadCards() {
+    var statusNode = byId('page-status');
+    var tableNode = byId('cards-table');
+    var summaryNode = byId('cards-summary');
+    var request = beginRequest();
+    setLoading(statusNode, 'Loading cards…');
+    fetchJSON('/api/cards', request.signal).then(function (data) {
+      if (!isCurrent(request)) {
+        return;
+      }
+      setUpdated(byId('last-updated'));
+      clearNode(tableNode);
+      if (!data.available) {
+        summaryNode.textContent = '';
+        setStatus(statusNode, 'unavailable', data.message || 'The cards view is not available.');
+        return;
+      }
+      var cards = data.cards || [];
+      var summary = data.summary || {};
+      summaryNode.textContent = formatNumber(summary.total) + ' cards · ' + formatNumber(summary.stale) + ' stale · ' +
+        formatNumber(summary.gap_positive) + ' with positive gap · ' + formatNumber(summary.live_leases) + ' live leases';
+      if (cards.length === 0) {
+        setStatus(statusNode, 'empty', 'Admission reported no cards.');
+        return;
+      }
+      setStatus(statusNode, 'ok', '');
+      var rows = cards.map(function (card) {
+        var gapCell = card.gap_mib > 0
+          ? badge('+' + formatNumber(card.gap_mib), 'warning')
+          : formatNumber(card.gap_mib);
+        return [
+          textValue(card.id),
+          textValue(card.node),
+          card.uuid || '—',
+          card.pci_address || '—',
+          textValue(card.form),
+          formatNumber(card.used_slices) + ' / ' + formatNumber(card.slice_count),
+          formatNumber(card.memory_mib),
+          formatNumber(card.declared_free_mib),
+          formatNumber(card.measured_free_mib),
+          gapCell,
+          formatNumber(card.measured_used_mib),
+          formatAge(card.freshness_age_millis),
+          card.stale ? badge('yes', 'warning') : badge('no', 'ok'),
+          formatNumber(card.live_leases),
+          card.declared_source || '—',
+          formatTimestamp(card.declared_sampled_at_millis)
+        ];
+      });
+      tableNode.appendChild(buildTable(
+        [
+          'Card ID', 'Node', 'UUID', 'PCI address', 'Form', 'Slices (used / total)', 'Memory (MiB)',
+          'Declared free (MiB)', 'Measured free (MiB)', 'Gap (MiB)', 'Measured used (MiB)',
+          'Freshness age (s)', 'Stale', 'Live leases', 'Declared source', 'Declared sampled (UTC)'
+        ],
+        rows
+      ));
+    }).catch(function (error) {
+      handleRequestError(request, statusNode, error);
+    });
+  }
+
+  function loadComponents() {
+    var statusNode = byId('page-status');
+    var tableNode = byId('components-table');
+    var summaryNode = byId('components-summary');
+    var request = beginRequest();
+    setLoading(statusNode, 'Loading components…');
+    fetchJSON('/api/components', request.signal).then(function (data) {
+      if (!isCurrent(request)) {
+        return;
+      }
+      setUpdated(byId('last-updated'));
+      clearNode(tableNode);
+      var components = data.components || [];
+      var total = Number(data.total) || components.length;
+      var ready = Number(data.ready) || 0;
+      if (total === 0) {
+        summaryNode.textContent = '';
+        setStatus(statusNode, 'empty', 'No components are configured. Start the panel with -component name=url.');
+        return;
+      }
+      summaryNode.textContent = ready + ' of ' + total + ' components ready';
+      if (ready === total) {
+        setStatus(statusNode, 'ok', 'All configured components are ready.');
+      } else {
+        setStatus(statusNode, 'warning', (total - ready) + ' component(s) are not ready.');
+      }
+      var rows = components.map(function (component) {
+        return [
+          textValue(component.name),
+          component.ready ? badge('ready', 'ok') : badge('not ready', 'error'),
+          component.status_code ? formatNumber(component.status_code) : '—',
+          formatNumber(component.latency_millis),
+          component.error || '—'
+        ];
+      });
+      tableNode.appendChild(buildTable(['Component', 'Ready', 'HTTP status', 'Latency (ms)', 'Error'], rows));
+    }).catch(function (error) {
+      handleRequestError(request, statusNode, error);
+    });
+  }
+
+  function loadEvents() {
+    var statusNode = byId('page-status');
+    var tableNode = byId('events-table');
+    var infoNode = byId('events-page-info');
+    var prevButton = byId('events-prev');
+    var nextButton = byId('events-next');
+    var request = beginRequest();
+    setLoading(statusNode, 'Loading audit events…');
+    var query = '?limit=' + encodeURIComponent(String(state.eventsLimit)) + '&offset=' + encodeURIComponent(String(state.eventsOffset));
+    fetchJSON('/api/events' + query, request.signal).then(function (data) {
+      if (!isCurrent(request)) {
+        return;
+      }
+      setUpdated(byId('last-updated'));
+      clearNode(tableNode);
+      if (!data.available) {
+        infoNode.textContent = '';
+        if (prevButton) {
+          prevButton.disabled = true;
+        }
+        if (nextButton) {
+          nextButton.disabled = true;
+        }
+        setStatus(statusNode, 'unavailable', data.message || 'Audit events are not available.');
+        return;
+      }
+      state.eventsOffset = Number(data.offset) || 0;
+      state.eventsLimit = Number(data.limit) || state.eventsLimit;
+      var events = data.events || [];
+      if (prevButton) {
+        prevButton.disabled = state.eventsOffset <= 0;
+      }
+      if (nextButton) {
+        nextButton.disabled = !data.has_more;
+      }
+      if (events.length === 0) {
+        infoNode.textContent = 'No events shown';
+        setStatus(statusNode, 'empty', state.eventsOffset === 0 ? 'No audit events recorded yet.' : 'No events on this page.');
+        return;
+      }
+      infoNode.textContent = 'Showing ' + formatNumber(state.eventsOffset + 1) + '–' +
+        formatNumber(state.eventsOffset + events.length) + ' (newest first)';
+      setStatus(statusNode, 'ok', '');
+      var rows = events.map(function (event) {
+        return [
+          formatNumber(event.sequence),
+          formatTimestamp(event.at_millis),
+          textValue(event.kind),
+          textValue(event.outcome),
+          textValue(event.caller),
+          textValue(event.method),
+          textValue(event.request_id),
+          textValue(event.lease_id),
+          textValue(event.pod_id),
+          textValue(event.card_id),
+          textValue(event.node),
+          textValue(event.state),
+          textValue(event.reason),
+          textValue(event.detail)
+        ];
+      });
+      tableNode.appendChild(buildTable(
+        [
+          'Sequence', 'Time (UTC)', 'Kind', 'Outcome', 'Caller', 'Method', 'Request ID',
+          'Lease ID', 'Pod', 'Card', 'Node', 'State', 'Reason', 'Detail'
+        ],
+        rows
+      ));
+    }).catch(function (error) {
+      handleRequestError(request, statusNode, error);
+    });
+  }
+
+  function initLeases() {
+    var form = byId('lease-filters');
+    if (form) {
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        loadLeases();
+      });
+    }
+    var clearButton = byId('clear-filters');
+    if (clearButton) {
+      clearButton.addEventListener('click', function () {
+        if (byId('lease-state-filter')) {
+          byId('lease-state-filter').value = '';
+        }
+        if (byId('lease-card-filter')) {
+          byId('lease-card-filter').value = '';
+        }
+        if (byId('lease-node-filter')) {
+          byId('lease-node-filter').value = '';
+        }
+        loadLeases();
+      });
+    }
+    var closeButton = byId('close-detail');
+    if (closeButton) {
+      closeButton.addEventListener('click', function () {
+        if (state.detailController) {
+          state.detailController.abort();
+        }
+        var panel = byId('lease-detail');
+        if (panel) {
+          panel.hidden = true;
+        }
+      });
+    }
+    setupControls(loadLeases);
+    loadLeases();
+  }
+
+  function initEvents() {
+    var limitSelect = byId('events-limit');
+    if (limitSelect) {
+      state.eventsLimit = parseInt(limitSelect.value, 10) || 50;
+      limitSelect.addEventListener('change', function () {
+        state.eventsLimit = parseInt(limitSelect.value, 10) || 50;
+        state.eventsOffset = 0;
+        loadEvents();
+      });
+    }
+    var prevButton = byId('events-prev');
+    if (prevButton) {
+      prevButton.addEventListener('click', function () {
+        state.eventsOffset = Math.max(0, state.eventsOffset - state.eventsLimit);
+        loadEvents();
+      });
+    }
+    var nextButton = byId('events-next');
+    if (nextButton) {
+      nextButton.addEventListener('click', function () {
+        state.eventsOffset = state.eventsOffset + state.eventsLimit;
+        loadEvents();
+      });
+    }
+    setupControls(loadEvents);
+    loadEvents();
+  }
+
+  function init() {
+    if (page === 'overview') {
+      setupControls(loadOverview);
+      loadOverview();
+    } else if (page === 'leases') {
+      initLeases();
+    } else if (page === 'cards') {
+      setupControls(loadCards);
+      loadCards();
+    } else if (page === 'components') {
+      setupControls(loadComponents);
+      loadComponents();
+    } else if (page === 'events') {
+      initEvents();
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

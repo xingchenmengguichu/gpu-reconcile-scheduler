@@ -93,7 +93,7 @@ func (s *Server) refreshProtectorExcluding(ctx context.Context, claimID, claimUI
 	}
 	filtered := leases[:0]
 	for _, lease := range leases {
-		if claimID != "" && lease.ClaimID == claimID && (lease.Source == "placement" || lease.Source == "reservation") &&
+		if claimID != "" && lease.ClaimID == claimID && isPreallocatedLeaseSource(lease.Source) &&
 			((claimUID != "" && lease.ClaimUID == claimUID) || (allocationID != "" && lease.AllocationID == allocationID)) {
 			continue
 		}
@@ -117,6 +117,13 @@ func (s *Server) refreshProtectorExcluding(ctx context.Context, claimID, claimUI
 	})
 }
 
+// isPreallocatedLeaseSource reports whether source identifies a lease created
+// ahead of Pod scheduling for one exact claim: placement/reservation controllers
+// or the multi-card DRA selection path.
+func isPreallocatedLeaseSource(source string) bool {
+	return source == "placement" || source == "reservation" || source == model.LeaseSourceMultiCardDRA
+}
+
 // matchPreallocatedLease finds the pending/active lease created by the
 // placement/claim controller for one ResourceClaim before scheduling. It fails
 // closed if the claim's lease is terminal, ambiguous, or names a different
@@ -128,7 +135,7 @@ func matchPreallocatedLease(leases []model.Lease, claimID, claimUID, allocationI
 	}
 	var matched []model.Lease
 	for _, lease := range leases {
-		if lease.ClaimID != claimID || (lease.Source != "placement" && lease.Source != "reservation") {
+		if lease.ClaimID != claimID || !isPreallocatedLeaseSource(lease.Source) {
 			continue
 		}
 		identityMatches := (claimUID != "" && lease.ClaimUID == claimUID) ||

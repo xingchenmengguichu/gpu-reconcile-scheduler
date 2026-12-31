@@ -52,3 +52,13 @@ type LeaseStore interface {
 type LiveLeaseStore interface {
 	LiveLeases() ([]model.Lease, error)
 }
+
+// SelectionStore is the optional atomic select-and-reserve capability used by
+// POST /reserve-selection. Implementations must run the selection callback and
+// pending-lease creation in one writer critical section, resolve RequestID and
+// AllocationID replays before the callback, and persist the pending lease with
+// the same revision, fencing, and durability rules as explicit creates. Stores
+// without this capability reject selection requests with 503.
+type SelectionStore interface {
+	ReserveSelectionWithOptions(pod model.Pod, nowMillis int64, opts lease.SelectionOptions) (model.Lease, bool, error)
+}

@@ -71,6 +71,19 @@ deployable. Active engineering scope includes active-loop image build
 Helm `activeLoop` packaging and deployment, and packaged build/Helm/kind
 functional verification.
 
+An opt-in, default-off single-node multi-card experiment is defined in
+[ADR 0031](adr/0031-multicard-dra-claim-and-lease.md) and the
+[multi-card flow](architecture/multicard-flow.md). It covers one node with
+multiple physical cards, one card per Pod, one live lease per card
+(`max-live-leases-per-card=1`), exact DRA ResourceClaim binding, and arbitrary
+Pod webhook/gate enrollment. The synthetic deterministic model experiment and
+synthetic kind DRA spike are active engineering checks only; they do not
+validate real multi-card hardware, NVIDIA DRA, or claim-grade behavior. The
+default-off read-only panel is an operator view over admission read endpoints
+and does not change this contract or add a device enforcement claim. N cards
+per Pod, multi-node, HA, MIG, and real device enforcement remain outside
+scope; phase 2 assumptions are recorded in ADR 0031 without implementation.
+
 Helm `activeLoop` is the supported installer. It deploys named callers, a
 persistent admission journal, the strict lease-aware extender, the lease-gate
 controller and webhook with TLS, an independent observer with separate reader
@@ -94,8 +107,9 @@ it. Release environment approval gates asset attachment and registry pushes.
 Structural OpenSSF Scorecard limits (repository age, missing external reviewers,
 absent external contributors) are recorded as limits rather than gamed.
 Kustomize remains a legacy admission-only sample and is not a closed-loop
-installation claim. Supply-chain certification remains outside scope; DRA, MIG,
-multi-node, and HA remain frozen.
+installation claim. Supply-chain certification remains outside scope; DRA/MIG
+device integrations remain frozen except the default-off ADR 0031 synthetic
+multi-card experiment, and multi-node and HA remain frozen.
 
 The prepared native closed-loop harness targets the same contracts with a
 declared `static-capacity` source (allocator state requires explicit allocator
@@ -151,7 +165,7 @@ not deleted until a separate cleanup decision.
 | Policy experiments | fairness ledger, CUSUM and trust gates, topology scoring | Orthogonal policy questions; the ledger has a negative wiring result |
 | Batch scheduling | gang placement, preemption planning, reservations and holds, notifications | A second product built above the active contract |
 | Production control plane | operator console, MCP server, runtime configuration UI, audit backup | Not needed to validate the thesis claim on one node |
-| Device integrations | DRA fixture driver, partition planner, provider profile, device ownership maps, MIG | DRA and MIG device paths do not test the active single-node claim |
+| Device integrations | DRA fixture driver, partition planner, provider profile, device ownership maps, MIG | DRA and MIG device paths other than the default-off ADR 0031 synthetic multi-card experiment do not test the active single-node claim; real NVIDIA DRA/MIG remains owner-gated |
 | Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | The legacy adapter and reservation paths remain outside the default single-node claim; the `lease-gate-controller` and observer role implement the opt-in ADR 0027/0028/0029 closed loop and are covered by the required module checks |
 | Multi-node and high availability | multi-node scheduling, HA etcd, leader election, failover | ADR 0029 keeps the deployable loop single-node, single-writer, and non-HA; no multi-node or HA claim |
 | Kustomize closed-loop deployment | `deploy/kustomize` overlays | Legacy admission-only sample, not a closed-loop installation claim; Helm `activeLoop` is the supported installer |
@@ -166,8 +180,10 @@ Only these files define current claims and status:
 - `docs/architecture/formal-contract.md`: contract, assumptions, and limits.
 - `experiments/README.md`, `experiments/active-loop/README.md`,
   `experiments/active-load/README.md`, `experiments/active-faults/README.md`,
-  and `test/e2e/active-loop/README.md`: experiment inventory, loopback load
-  boundary, failure-matrix boundary, and functional-wiring boundaries.
+  `experiments/active-multicard/README.md`, and
+  `test/e2e/active-loop/README.md`: experiment inventory, loopback load
+  boundary, failure-matrix boundary, multi-card model boundary, and
+  functional-wiring boundaries.
 - `experiments/single-node/README.md` and `RESULTS.md`: preregistered
   single-node protocol, including the native closed-loop deployment phase, and
   the first collect run.
@@ -177,11 +193,16 @@ Only these files define current claims and status:
   validation boundaries.
 - `docs/adr/0027-active-single-node-closed-loop.md`,
   `docs/adr/0028-closed-loop-evidence-and-recovery.md`,
-  `docs/adr/0029-deployable-active-loop.md`, and
-  `docs/adr/0030-release-assurance-and-active-loop-hardening.md`: opt-in
-  closed-loop architecture, ordered evidence, recovery, strict-path boundary,
-  deployable active-loop packaging and verification scope, and release
-  assurance boundaries.
+  `docs/adr/0029-deployable-active-loop.md`,
+  `docs/adr/0030-release-assurance-and-active-loop-hardening.md`, and
+  `docs/adr/0031-multicard-dra-claim-and-lease.md`: opt-in closed-loop
+  architecture, ordered evidence, recovery, strict-path boundary, deployable
+  active-loop packaging and verification scope, release assurance boundaries,
+  and the default-off multi-card DRA exact-claim experiment.
+- `docs/architecture/multicard-flow.md` and
+  `docs/operations/local-testing.md`: multi-card hop and state flow, and the
+  local test-pack boundary that separates offline, Docker/kind, and
+  owner-gated GPU checks.
 - `paper/main.tex`: thesis argument and results.
 
 Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages
@@ -199,6 +220,7 @@ boundary; the experiment READMEs and paper point here.
 | Deterministic synthetic active loop | `experiments/active-loop/active-loop.csv`; `experiments/active-loop/summary.txt` | `go test ./experiments/active-loop`; `go run ./experiments/active-loop` | `active-loop.csv=b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803`; `summary.txt=7838a45344a09cac20014d396a3d9a63de161aa4fb3e8f0dbcacd3f44cedac75` | required CI | synthetic-functional | Production admission, lease, and journal accounting with a fake clock, synthetic scheduler driver, and synthetic observer/device-release source; freshness, fresh activation, and named callers are matched across arms, and the summary records the remaining evidence-policy difference | Functional wiring and accounting only. Not claim-grade out-of-memory evidence; no wall-clock, scheduler, kubelet, driver, or GPU claim |
 | Kind functional wiring | `test/e2e/active-loop/run.sh`; `.github/workflows/active-loop-e2e.yml`; required `ci` job `kind active-loop chart` | `bash test/e2e/active-loop/run.sh` | not pinned (runtime scenario manifest retains commit and image digests) | required CI workflow | functional-wiring | Packaged Helm `activeLoop` chart with admission persistent journal, strict extender, lease-gate controller webhook, observer, collector, and shared telemetry fixture on one kind node with synthetic telemetry and device-release snapshots | Functional wiring only. No GPU, no real device release, not claim-grade out-of-memory evidence, and not paper input |
 | Deterministic active failure matrix | `experiments/active-faults/active-faults.csv`; `experiments/active-faults/summary.txt` | `go test ./experiments/active-faults` | `active-faults.csv=65b21c8f2e07be8cae7c748072c8cc7c616b1d0a0b23acd47a9d5aaf19dde77a`; `summary.txt=d784f89f38785d9d8995e3a81d7ea891d4d91ffe9511ad496bda785b72a775ed` | required CI | deterministic-fault | Production active lease and admission fail-closed behavior for read-only journal directory, truncated or corrupt journal tail, busy writer lock, clock rollback, backup/restore, compaction, and restart recovery | Local deterministic fault injection only. No GPU, real crash, power loss, filesystem failure, scheduler, kubelet, or claim-grade claim |
+| Multi-card synthetic model and DRA spike | `experiments/active-multicard/active-multicard.csv`; `experiments/active-multicard/summary.txt`; `evidence/multicard-dra-spike.md` | `go test ./experiments/active-multicard`; `bash test/e2e/multicard-spike/run.sh` | `active-multicard.csv=0cbfa665eb7ab8d79a9a015cfe690ec2ecc9f4a02871e612e7ab61f76e73e281`; `summary.txt=6947d902465fb25d668190c0d9b812a0771858bff3528a5d566c2607570a5058` | required CI for the model test; owner-gated for cluster DRA | synthetic-functional model (`claim_grade=false`) | Deterministic single-node two-card selection, capacity, one-live-lease conflict, card risk, failure rollback, and cross-card isolation over production placement, gate, feasibility, and overlay packages, plus the synthetic kind DRA exact-selector spike | Deterministic model and synthetic devices only. No real GPU, NVIDIA DRA, admission service, gate controller, lease activation, N cards per Pod, multi-node, HA, or claim-grade result; the spike records `claim_grade=false` |
 | Active loopback load and soak | runtime-generated CSV/summary under the output directory (not pinned) | `make load-active`; `make load-active-soak`; `go test ./experiments/active-load` | not pinned (timing and host metadata vary) | required CI smoke and nightly soak | timing-loopback | Concurrent production active admission HTTP traffic over a real file journal with compaction, restart, lease ID bounds, and descriptive latency, throughput, journal, memory, and descriptor metrics | Timing and loopback only. Host-dependent, no absolute latency threshold, no GPU, scheduler, kubelet, driver, or claim-grade claim |
 | Active-loop packaging and deployment | `deploy/helm/gpu-reconcile-scheduler/values.yaml`; `hack/build-images.sh`; `hack/verify-chart.sh`; `.github/workflows/active-loop-e2e.yml` | `bash hack/build-images.sh --list`; `bash hack/verify-chart.sh`; `bash test/e2e/active-loop/run.sh` | not pinned (image digests and the packaged kind manifest are retained with commit and image digests) | required CI | active-engineering | Active-loop image build (`extender`, `lease-controller`, `lease-gate-controller`, `collector`), Helm `activeLoop` packaging, and packaged deployment verification are active engineering scope per ADR 0029; GitHub release packaging, signing, and publication are active owner-gated engineering work per ADR 0030, with a five-image release matrix (the four active-loop images plus frozen compatibility `dra-driver`) | Packaging and render/CI checks only; the kind run uses synthetic telemetry and device release, is not claim-grade evidence; registry publishing is a separate owner-gated workflow and supply-chain certification remains outside scope |
 | WSL2 platform-limited | `experiments/single-node/platform-limited/wsl2-20261229/SHA256SUMS`; `experiments/single-node/platform-limited/wsl2-20261229/manifest.json` | `python3 experiments/single-node/harness.py lease --output-dir <platform-limited path>`; `bash hack/verify-active-evidence.sh` | `SHA256SUMS=e15577e82323d143552a4ff4ab8550ba3016e2a361f057f5fb9b2580ad0a48c2`; `manifest.json=ff582a27118bc1e859f0686d603b93edc5aa51a216733396e39a21395307eeb5` | owner-gated archive pin | platform-limited (`claim_grade=false`) | Lease reserve, bind-before-activate, evidence-gated release, and capacity accounting on WSL2; k3s smoke stage status in the frozen archive | `evidence_scope=platform-limited-wsl2`. Not active evidence, not in `results/` or `manifest_pins`, and no active paper numbers. The 2026-12-29 archive did not keep raw preflight or k3s smoke logs, so those stages are not independently auditable; future WSL/native runs archive sanitized transcripts |
@@ -228,13 +250,13 @@ because its raw preflight and k3s smoke logs were never kept. See
 `experiments/single-node/RESULTS.md` for the evidence erratum and negative-result
 metrics.
 
-The active-loop and active-faults artifacts sit beside their runners and are
-hash-pinned by their package tests and required guards rather than
-`artifactmeta/v1` sidecars. Any deterministic state-machine checks added under
-`experiments/` remain deterministic contract evidence; they do not upgrade
-synthetic or deterministic results into native Linux claim-grade evidence. The
-native Linux claim-grade collect, cluster, and closed-loop phases remain
-owner-gated and unrun.
+The active-loop, active-faults, and active-multicard artifacts sit beside
+their runners and are hash-pinned by their package tests and required guards
+rather than `artifactmeta/v1` sidecars. Any deterministic state-machine checks
+added under `experiments/` remain deterministic contract evidence; they do not
+upgrade synthetic or deterministic results into native Linux claim-grade
+evidence. The native Linux claim-grade collect, cluster, and closed-loop
+phases remain owner-gated and unrun.
 
 The single-node harness also provides a lease-only command for platform-limited
 WSL2 functional checks. It runs only the 10 paired lease trials, writes no gate

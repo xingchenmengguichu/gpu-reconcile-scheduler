@@ -38,6 +38,7 @@ not_in_nav: |
   skills/**/*.md
   skills/*.md
   experiments/active-loop/README.md
+  experiments/active-multicard/README.md
   experiments/single-node/README.md
   experiments/single-node/RESULTS.md
   experiments/single-node/platform-limited/README.md
@@ -66,6 +67,7 @@ nav:
       - "Lease state machine": docs/architecture/lease-state-machine.md
       - "Mathematical model of the active core": docs/architecture/math-model.md
       - "Frozen historical mathematical models": docs/architecture/math-model-frozen.md
+      - "Multi-card DRA claim and lease flow": docs/architecture/multicard-flow.md
       - "Active negative results ledger": docs/architecture/negative-results.md
       - "Open validation boundaries": docs/architecture/open-boundaries.md
       - "Architecture overview": docs/architecture/overview.md
@@ -97,6 +99,8 @@ nav:
       - "Completion roadmap and gates": docs/operations/completion-roadmap.md
       - "Operator console": docs/operations/control-panel.md
       - "Gap register": docs/operations/gap-register.md
+      - "Local testing packs": docs/operations/local-testing.md
+      - "Read-only admission panel": docs/operations/panel.md
       - "Maintenance": docs/operations/maintenance.md
       - "Metrics": docs/operations/metrics.md
       - "Observability stack": docs/operations/observability.md
@@ -159,6 +163,7 @@ nav:
           - "0028: Closed-loop evidence ordering, observer recovery, and strict scheduler paths": docs/adr/0028-closed-loop-evidence-and-recovery.md
           - "0029: Deployable active single-node closed loop": docs/adr/0029-deployable-active-loop.md
           - "0030: Release assurance and active-loop hardening": docs/adr/0030-release-assurance-and-active-loop-hardening.md
+          - "0031: Multi-card DRA exact claim binding and per-card leases": docs/adr/0031-multicard-dra-claim-and-lease.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -212,6 +217,7 @@ nav:
       - "k3s single-node real-GPU smoke": evidence/k3s-gpu-smoke.md
       - "Lease identity, restore, and strict evidence": evidence/lease-identity.md
       - "Weighted service-ledger admission ordering": evidence/ledger-wiring.md
+      - "Multi-card DRA exact-binding spike": evidence/multicard-dra-spike.md
       - "Live observability stack smoke": evidence/observability-live.md
       - "Provider profile and CDI fixture chain": evidence/provider-profile-cdi.md
       - "Real single-card gap anchor": evidence/real-gap-anchor.md

@@ -23,10 +23,13 @@ All Deployments are single-replica with a `Recreate` strategy and a
 single-writer boundaries are explicit. Every component image must be
 digest-pinned, either with
 `image.digest`/`<component>.image.digest` or with a `repository@sha256:<64 hex>`
-reference. Rendering fails when the digest, node/card identity, credentials,
-persistent journal storage, webhook TLS, or telemetry volume is missing.
-The frozen `dra-driver` compatibility image is not part of the active-loop
-profile. The chart does not install kube-scheduler; see the
+reference. Rendering fails when the digest, node identity, single-card card
+identity, credentials, persistent journal storage, webhook TLS, or telemetry
+volume is missing. `activeLoop.card` is required only in the default
+single-card mode; set `activeLoop.multiCard.enabled=true` for the experimental
+multi-card DRA path and leave `activeLoop.card` empty. The frozen `dra-driver`
+compatibility image is not part of the active-loop profile or the multi-card
+path. The chart does not install kube-scheduler or a DRA driver; see the
 [installation guide](../../../docs/getting-started/install.md) for scheduler
 placement.
 
@@ -37,6 +40,96 @@ multi-segment zero values such as `0m0s`. Boolean fields such as
 `activeLoop.leaseGateController.webhook.enforceSchedulerName` must be booleans,
 and integer fields must be whole integers; string overrides through
 `--set-string` or fractional numbers fail render.
+
+### Multi-card DRA mode (experimental)
+
+`activeLoop.multiCard.enabled` defaults to false and the default single-card
+render is unchanged. Enable it only for one node with multiple cards, one card
+per Pod, one live lease per card (`max-live-leases-per-card=1` remains
+required), and exact DRA ResourceClaim binding. The mode is experimental and
+default off.
+
+Prerequisites outside the chart:
+
+- Kubernetes 1.35 DRA (`resource.k8s.io/v1`) CRDs: `ResourceClaim`,
+  `ResourceSlice`, and `DeviceClass`.
+- An external DRA driver and DeviceClass. Real NVIDIA DRA is an external,
+  owner-gated deployment; the chart does not install or bundle an NVIDIA DRA
+  driver. The synthetic kind driver is a test fixture only.
+- A kube-scheduler profile that serves `activeLoop.schedulerName` with the
+  standard DynamicResources plugin and the DRA RBAC in
+  [deploy/scheduler/active-loop](../../scheduler/active-loop/README.md).
+
+Values:
+
+```yaml
+activeLoop:
+  enabled: true
+  node: node-a
+  card: ""
+  multiCard:
+    enabled: true
+    deviceClass: gpu-reconcile
+    driverName: dra.gpu-reconcile.io
+    attributeDomain: gpu-reconcile.io
+    claimPrefix: gpu-reconcile
+  observer:
+    deviceReleaseBaselines:
+      gpu-0:
+        used_mib: 0
+        used_slices: 0
+        uuid: "GPU-..."
+        pci_address: "0000:01:00.0"
+```
+
+In this mode:
+
+- Admission, extender, observer, and collector read the shared multi-card
+  snapshot; admission enforces one live lease per card and exposes the
+  selection/reservation and read-only card/event interfaces.
+- The lease-gate controller receives `-node`, `-multi-card`,
+  `-claim-driver=<driverName>`, `-claim-device-class=<deviceClass>`,
+  `-claim-attribute-domain=<attributeDomain>`, `-claim-prefix=<claimPrefix>`,
+  and the webhook flags; it does not receive
+  `-card`. Its namespaced Role also gains create/update/patch/delete on
+  `resourceclaims` so it can create the deterministic exact claim and clean it
+  up with UID preconditions.
+- The observer receives
+  `-device-release-baseline-file=/etc/gpu-reconcile/baselines.json` when
+  `activeLoop.observer.deviceReleaseBaselines` is non-empty. The chart renders
+  the map into the `<fullname>-observer-baselines` ConfigMap and mounts it
+  read-only at that path. An empty map mounts no baseline file and keeps the
+  global `deviceReleaseBaselineUsedMiB`/`deviceReleaseBaselineUsedSlices`
+  flags. Allowed baseline fields are `used_mib` and `used_slices`
+  (non-negative integers) and `uuid` and `pci_address` (strings).
+- Scheduler RBAC includes `resourceclaims/status` update/patch for Kubernetes
+  1.35 DRA allocation. The chart adds no Secret permissions.
+
+This mode does not claim N cards per Pod, multiple nodes, high availability,
+leader election, real GPU or NVIDIA DRA validation, or claim-grade evidence.
+The signature remains single-node, single-writer, and experimental.
+
+### Read-only panel
+
+`activeLoop.panel.enabled=true` renders an optional read-only panel Deployment,
+Service, and ServiceAccount using the existing root image with the `panel`
+subcommand. It is disabled by default and exposes a ClusterIP Service only;
+no Ingress is rendered. The panel container runs non-root with a read-only root
+filesystem and `RuntimeDefault` seccomp, and reads the admission token from
+the credentials Secret (`activeLoop.panel.readerTokenKey`, default
+`reader-token`) into `ADMISSION_TOKEN`; no token is rendered in the chart.
+
+Defaults are `activeLoop.panel.port=8080`, `activeLoop.panel.timeout=5s`, and
+component readiness probes for admission, extender, lease-gate controller, and
+observer. Override `activeLoop.panel.components` with a map of component name
+to `http://` or `https://` URL to change the probes. The panel only issues GET
+requests and sends its bearer token to the admission URL.
+
+Port-forward the panel after install:
+
+```bash
+kubectl -n gpu-reconcile-system port-forward service/gpu-reconcile-scheduler-panel 8080:8080
+```
 
 ### Metrics and readiness
 

@@ -42,11 +42,17 @@ Options:
   --telemetry-host-path PATH     shared telemetry hostPath (default from values)
   --telemetry-pvc CLAIM          shared telemetry PersistentVolumeClaim (default from values)
   --journal-pvc CLAIM            existing journal PersistentVolumeClaim (default from values)
+  --multi-card                   check multi-card DRA prerequisites (default: values activeLoop.multiCard.enabled)
+  --device-class CLASS           multi-card DeviceClass override (default from values or gpu-reconcile)
+  --dra-driver-name DRIVER       multi-card DRA driver override (default from values or dra.gpu-reconcile.io)
   --help                         show this help
 
 The command is read-only: it never applies, creates, patches, or deletes
 resources. A hostPath is checked manually because kubectl cannot inspect node
-filesystem permissions.
+filesystem permissions. Multi-card checks verify discovery of DRA CRDs, the
+DeviceClass, ResourceSlices, observer baselines, and generated scheduler RBAC;
+they do not validate real NVIDIA DRA, real GPU hardware, or claim-grade
+behavior.
 EOF
 }
 
@@ -97,6 +103,9 @@ skip_scheduler_check=0
 cli_telemetry_host_path=""
 cli_telemetry_pvc=""
 cli_journal_pvc=""
+multi_card_override=0
+cli_device_class=""
+cli_driver_name=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -153,6 +162,15 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || die "missing value for --journal-pvc"
       cli_journal_pvc="$2"; shift 2 ;;
     --journal-pvc=*) cli_journal_pvc="${1#*=}"; shift ;;
+    --multi-card) multi_card_override=1; shift ;;
+    --device-class)
+      [ "$#" -ge 2 ] || die "missing value for --device-class"
+      cli_device_class="$2"; shift 2 ;;
+    --device-class=*) cli_device_class="${1#*=}"; shift ;;
+    --dra-driver-name)
+      [ "$#" -ge 2 ] || die "missing value for --dra-driver-name"
+      cli_driver_name="$2"; shift 2 ;;
+    --dra-driver-name=*) cli_driver_name="${1#*=}"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1 (run preflight.sh --help)" ;;
   esac
@@ -185,6 +203,11 @@ values_ca_bundle=""
 values_host_path=""
 values_telemetry_pvc=""
 values_journal_pvc=""
+values_multi_card_enabled="false"
+values_device_class=""
+values_driver_name=""
+values_claim_prefix=""
+values_scheduler_name=""
 
 if [ -n "$values_file" ]; then
   "$PYTHON" - "$values_file" "$WORK_DIR/values.tsv" <<'PY'
@@ -233,9 +256,27 @@ PY
       activeLoop.telemetry.hostPath) values_host_path="$value" ;;
       activeLoop.telemetry.existingClaim) values_telemetry_pvc="$value" ;;
       activeLoop.admission.persistence.existingClaim) values_journal_pvc="$value" ;;
+      activeLoop.multiCard.enabled) values_multi_card_enabled="$value" ;;
+      activeLoop.multiCard.deviceClass) values_device_class="$value" ;;
+      activeLoop.multiCard.driverName) values_driver_name="$value" ;;
+      activeLoop.multiCard.claimPrefix) values_claim_prefix="$value" ;;
+      activeLoop.schedulerName) values_scheduler_name="$value" ;;
     esac
   done <"$WORK_DIR/values.tsv"
 fi
+
+multi_card=0
+case "$values_multi_card_enabled" in
+  true|True|TRUE) multi_card=1 ;;
+  false|False|FALSE|"") ;;
+  *) die "activeLoop.multiCard.enabled must be true or false in values" ;;
+esac
+if [ "$multi_card_override" = 1 ]; then
+  multi_card=1
+fi
+device_class="${cli_device_class:-${values_device_class:-gpu-reconcile}}"
+driver_name="${cli_driver_name:-${values_driver_name:-dra.gpu-reconcile.io}}"
+claim_prefix="${values_claim_prefix:-gpu-reconcile}"
 
 [ -n "$namespace" ] || die "--namespace is required when no values file provides activeLoop.namespace"
 [ -n "$node" ] || die "--node is required when no values file provides activeLoop.node"
@@ -537,6 +578,150 @@ if [ -n "$journal_pvc" ]; then
   check_pvc_bound "$journal_pvc" "journal"
 else
   echo "preflight: journal PersistentVolumeClaim is chart-managed as ${fullname}-admission; pass --journal-pvc when reusing a retained claim"
+fi
+
+if [ "$multi_card" = 1 ]; then
+  if [ -z "$values_file" ]; then
+    die "multi-card preflight requires --values or --output-dir values-active-loop.yaml so observer baselines can be checked"
+  fi
+  if ! baselines_output="$("$PYTHON" - "$WORK_DIR/values.tsv" 2>&1 <<'PY'
+import sys
+
+rows = {}
+with open(sys.argv[1], encoding="utf-8") as handle:
+    for line in handle:
+        line = line.rstrip("\n")
+        if "\t" not in line:
+            continue
+        key, value = line.split("\t", 1)
+        rows[key.rstrip("\r")] = value.rstrip("\r")
+prefix = "activeLoop.observer.deviceReleaseBaselines."
+cards = {}
+errors = []
+for key, value in rows.items():
+    if key == "activeLoop.observer.deviceReleaseBaselines":
+        if value.strip() not in ("", "{}"):
+            errors.append("activeLoop.observer.deviceReleaseBaselines must be a map of card ID to baseline fields")
+        continue
+    if not key.startswith(prefix):
+        continue
+    remainder = key[len(prefix):]
+    if "." not in remainder:
+        errors.append(f"unexpected baseline path {key}")
+        continue
+    card, field = remainder.rsplit(".", 1)
+    if not card or card != card.strip():
+        errors.append(f"invalid baseline card ID in {key}")
+        continue
+    if field not in ("used_mib", "used_slices", "uuid", "pci_address"):
+        errors.append(f"unsupported baseline field {field} for card {card}")
+        continue
+    if field in ("used_mib", "used_slices"):
+        if not value.strip().isdigit():
+            errors.append(f"{key} must be a non-negative integer")
+            continue
+        cards.setdefault(card, {})[field] = int(value)
+    else:
+        cards.setdefault(card, {})[field] = value
+if errors:
+    raise SystemExit("; ".join(errors))
+if not cards:
+    raise SystemExit("activeLoop.observer.deviceReleaseBaselines is empty; set per-card baselines for multi-card mode (for example bootstrap --baseline-card or --baseline-file)")
+print(f"preflight: observer baselines cover {len(cards)} card(s): {', '.join(sorted(cards))}")
+PY
+  )"; then
+    die "multi-card observer baselines check failed: $baselines_output"
+  fi
+  echo "$baselines_output"
+
+  for required_crd in resourceclaims.resource.k8s.io resourceslices.resource.k8s.io deviceclasses.resource.k8s.io; do
+    echo "preflight: checking DRA CRD $required_crd"
+    if ! "$KUBECTL" get crd "$required_crd" -o json >"$WORK_DIR/crd-$required_crd.json" 2>"$WORK_DIR/kubectl.err"; then
+      die "multi-card DRA requires CRD $required_crd; install Kubernetes 1.35 DRA CRDs and an external DRA driver (the chart does not install or bundle a DRA driver)"
+    fi
+  done
+  echo "preflight: DRA CRDs are present"
+
+  echo "preflight: checking DRA DeviceClass $device_class"
+  if ! "$KUBECTL" get deviceclass "$device_class" -o json >"$WORK_DIR/deviceclass.json" 2>"$WORK_DIR/kubectl.err"; then
+    die "DeviceClass $device_class not found; install the external DRA driver and create the DeviceClass (real NVIDIA DRA is owner-gated and external to this chart)"
+  fi
+  echo "preflight: DeviceClass $device_class exists"
+
+  echo "preflight: checking DRA driver $driver_name on node $node"
+  if ! "$KUBECTL" get resourceslices -o json >"$WORK_DIR/resourceslices.json" 2>"$WORK_DIR/kubectl.err"; then
+    die "cannot list ResourceSlices; verify DRA CRDs and kubeconfig read access (external DRA driver is required)"
+  fi
+  if ! DRIVER_NAME="$driver_name" NODE_NAME="$node" "$PYTHON" - "$WORK_DIR/resourceslices.json" <<'PY'
+import json
+import os
+import pathlib
+import sys
+
+payload = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+items = payload.get("items") if isinstance(payload, dict) else None
+if not isinstance(items, list):
+    raise SystemExit("preflight: ResourceSlices list returned an invalid object")
+driver = os.environ["DRIVER_NAME"]
+node = os.environ["NODE_NAME"]
+matching = [
+    item
+    for item in items
+    if isinstance(item, dict) and (item.get("spec") or {}).get("driver") == driver
+]
+if not matching:
+    raise SystemExit(
+        f"preflight: no ResourceSlice advertises DRA driver {driver}; "
+        "install the external DRA driver that publishes ResourceSlices for Kubernetes 1.35"
+    )
+node_matching = [
+    item for item in matching if (item.get("spec") or {}).get("nodeName") == node
+]
+if not node_matching:
+    raise SystemExit(
+        f"preflight: no ResourceSlice for node {node} advertises DRA driver {driver}; "
+        "check the external DRA driver on the node"
+    )
+devices = sum(
+    len((item.get("spec") or {}).get("devices") or []) for item in node_matching
+)
+print(
+    f"preflight: DRA driver {driver} publishes {len(node_matching)} ResourceSlice(s) "
+    f"with {devices} device(s) for node {node}"
+)
+print(
+    "preflight: manual check required: node "
+    f"{node} must have multiple physical cards and a matching DeviceClass; "
+    "preflight verifies only discovery and does not validate real NVIDIA DRA, "
+    "real GPU hardware, or claim-grade behavior"
+)
+if devices < 2:
+    print(
+        f"preflight: warning: node {node} ResourceSlices advertise {devices} device(s); "
+        "multi-card mode expects more than one card"
+    )
+PY
+  then
+    exit 1
+  fi
+
+  if [ -n "$output_dir" ] && [ -f "$output_dir/scheduler/scheduler-rbac.yaml" ]; then
+    if ! grep -Fq 'resourceclaims/status' "$output_dir/scheduler/scheduler-rbac.yaml" || ! grep -Fq 'verbs: ["update", "patch"]' "$output_dir/scheduler/scheduler-rbac.yaml"; then
+      die "generated scheduler RBAC $output_dir/scheduler/scheduler-rbac.yaml lacks resourceclaims/status update/patch; regenerate with deploy/active-loop/bootstrap.sh generate"
+    fi
+    if [ -n "$values_scheduler_name" ] && [ -f "$output_dir/scheduler/scheduler-config.yaml" ]; then
+      if ! grep -Fq "schedulerName: $values_scheduler_name" "$output_dir/scheduler/scheduler-config.yaml"; then
+        die "generated scheduler profile does not define schedulerName: $values_scheduler_name"
+      fi
+    fi
+    echo "preflight: generated scheduler RBAC includes resourceclaims/status update/patch"
+  else
+    manual_check "existing scheduler profile/RBAC: confirm schedulerName ${values_scheduler_name:-gpu-reconcile-scheduler} is served by a Kubernetes 1.35 scheduler with the DynamicResources plugin and resource.k8s.io resourceclaims/status update+patch RBAC; preflight cannot verify an external scheduler configuration"
+  fi
+  if [ -z "$claim_prefix" ]; then
+    die "activeLoop.multiCard.claimPrefix must not be empty"
+  fi
+  echo "preflight: multi-card checks passed (discovery only; real NVIDIA DRA and multi-card hardware are not validated)"
 fi
 
 echo "preflight: all read-only checks passed for namespace $namespace release $release"

@@ -54,6 +54,16 @@ func TestReadOnlyCallerRouteBoundary(t *testing.T) {
 	if len(liveResp.Leases) != 1 || liveResp.Leases[0].PodUID != "pod-uid-readonly" {
 		t.Fatalf("read-only live-leases = %+v", liveResp.Leases)
 	}
+	events := doJSON(t, mux, http.MethodGet, "/events", nil, "readonly-token")
+	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"events":[]`) {
+		t.Fatalf("read-only events = %d %s, want 200 empty events", events.Code, events.Body.String())
+	}
+	// This legacy handler has no trusted card source; reaching the handler (503)
+	// rather than the read_only wrapper (403) proves the route is allowed.
+	cards := doJSON(t, mux, http.MethodGet, "/cards", nil, "readonly-token")
+	if cards.Code != http.StatusServiceUnavailable || strings.Contains(cards.Body.String(), "read_only") {
+		t.Fatalf("read-only cards = %d %s, want 503 without read_only denial", cards.Code, cards.Body.String())
+	}
 
 	revision := handler.store.Revision()
 	requests := []struct {
@@ -68,6 +78,11 @@ func TestReadOnlyCallerRouteBoundary(t *testing.T) {
 		{method: http.MethodPost, path: "/reserve", body: AdmitRequest{
 			Pod:  protocol.Pod{ID: "pod-reader-reserve", Slices: 1, MemoryMiB: 1024},
 			Card: testCard(),
+		}},
+		{method: http.MethodPost, path: "/reserve-selection", body: SelectionRequest{
+			Pod:     protocol.Pod{ID: "pod-reader-select", Slices: 1, MemoryMiB: 1024},
+			ClaimID: "ns/claim-reader", AllocationID: "allocation-reader",
+			RequestID: "request-reader", Source: "multicard-dra",
 		}},
 		{method: http.MethodPost, path: "/bind", body: BindRequest{LeaseID: admitted.Lease.ID, PodUID: "pod-uid-other"}},
 		{method: http.MethodPost, path: "/activate", body: LeaseIDRequest{LeaseID: admitted.Lease.ID}},
@@ -155,6 +170,11 @@ func TestActiveHandlerReadOnlyCallerBoundary(t *testing.T) {
 			Pod:    protocol.Pod{ID: "pod-readonly-reserve", Slices: 1, MemoryMiB: 1024},
 			CardID: "card-a", Node: "node-a",
 		}},
+		{path: "/reserve-selection", body: SelectionRequest{
+			Pod:     protocol.Pod{ID: "pod-readonly-select", Slices: 1, MemoryMiB: 1024},
+			ClaimID: "ns/claim-readonly-select", AllocationID: "allocation-readonly-select",
+			RequestID: "request-readonly-select", Source: "multicard-dra",
+		}},
 		{path: "/bind", body: BindRequest{LeaseID: reserved.Lease.ID, PodUID: "pod-uid-other"}},
 		{path: "/activate", body: LeaseIDRequest{LeaseID: reserved.Lease.ID}},
 		{path: "/heartbeat", body: LeaseIDRequest{LeaseID: reserved.Lease.ID}},
@@ -176,7 +196,7 @@ func TestActiveHandlerReadOnlyCallerBoundary(t *testing.T) {
 	}
 
 	// The evidence observer remains restricted to terminal routes.
-	for _, path := range []string{"/status", "/live-leases"} {
+	for _, path := range []string{"/status", "/live-leases", "/cards", "/events"} {
 		rec := doJSON(t, handler.Mux(), http.MethodGet, path, nil, "observer-token")
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("observer GET %s = %d %s, want 403", path, rec.Code, rec.Body.String())

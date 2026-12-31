@@ -9,6 +9,12 @@
 {{- if eq $watchedNamespace "" }}{{- $watchedNamespace = .Release.Namespace }}{{- end }}
 {{- $node := trim (toString ($active.node | default "")) }}
 {{- $card := trim (toString ($active.card | default "")) }}
+{{- $multiCard := $active.multiCard | default dict }}
+{{- $multiCardEnabled := $multiCard.enabled | default false }}
+{{- $multiCardDeviceClass := trim (toString ($multiCard.deviceClass | default "")) }}
+{{- $multiCardDriverName := trim (toString ($multiCard.driverName | default "")) }}
+{{- $multiCardAttributeDomain := trim (toString ($multiCard.attributeDomain | default "")) }}
+{{- $multiCardClaimPrefix := trim (toString ($multiCard.claimPrefix | default "")) }}
 {{- $schedulerName := trim (toString ($active.schedulerName | default "")) }}
 {{- $gateImageConfig := .Values.leaseGateController.image | default dict }}
 {{- $gateImage := include "gpu-reconcile-scheduler.imageReference" (dict "registry" .Values.registry "repository" ($gateImageConfig.repository | default "") "tag" ($gateImageConfig.tag | default "") "digest" ($gateImageConfig.digest | default "") "prefixRegistry" true) }}
@@ -51,6 +57,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "patch", "delete"]
+  {{- if $multiCardEnabled }}
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -114,7 +125,15 @@ spec:
             - -admission-url=http://{{ $activeName }}-admission:8080
             - -admission-token-env=ADMISSION_TOKEN
             - -node={{ $node }}
+            {{- if $multiCardEnabled }}
+            - -multi-card
+            - -claim-driver={{ $multiCardDriverName }}
+            - -claim-device-class={{ $multiCardDeviceClass }}
+            - -claim-attribute-domain={{ $multiCardAttributeDomain }}
+            - -claim-prefix={{ $multiCardClaimPrefix }}
+            {{- else }}
             - -card={{ $card }}
+            {{- end }}
             - -namespace={{ $watchedNamespace }}
             - -webhook-scheduler-name={{ $schedulerName }}
             - -webhook-enforce-scheduler={{ $webhook.enforceSchedulerName | default true }}

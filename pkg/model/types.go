@@ -387,6 +387,11 @@ type Metrics struct {
 	ReconcileGapMiB int64
 }
 
+// LeaseSourceMultiCardDRA identifies leases created by the multi-card DRA
+// selection path. A pending lease from this source without a bound claim UID or
+// Pod UID is a reservation only and may be aborted before any workload binds.
+const LeaseSourceMultiCardDRA = "multicard-dra"
+
 // Declared source values for Card.DeclaredSource.
 const (
 	DeclaredSourceStaticCapacity = "static-capacity"

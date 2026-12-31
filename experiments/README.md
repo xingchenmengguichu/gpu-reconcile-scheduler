@@ -9,14 +9,15 @@ and the matching page under `evidence/`.
 > defined by the matrix in [`docs/scope.md`](../docs/scope.md#evidence-boundary).
 > `single-node/` is the only real-GPU protocol; `active-contract-model` and
 > `active-loop` are deterministic active checks; `active-faults` is a
-> deterministic active failure matrix; `active-load` is loopback timing and
-> soak only; the kind active-loop smoke under `test/e2e/active-loop/` is
-> functional wiring; WSL2 platform-limited output is `claim_grade=false`; and
-> native Linux outputs remain owner-gated. All other experiment directories are
-> frozen historical records. Required CI runs the active package tests (including
-> the short active load run) and single-node harness tests plus the provenance
-> status/navigation locks; frozen experiment byte-reproduction runs in the
-> non-required historical job.
+> deterministic active failure matrix; `active-multicard` is a deterministic
+> two-card model and functional experiment with `claim_grade=false`;
+> `active-load` is loopback timing and soak only; the kind active-loop smoke
+> under `test/e2e/active-loop/` is functional wiring; WSL2 platform-limited
+> output is `claim_grade=false`; and native Linux outputs remain owner-gated.
+> All other experiment directories are frozen historical records. Required CI
+> runs the active package tests (including the short active load run) and
+> single-node harness tests plus the provenance status/navigation locks;
+> frozen experiment byte-reproduction runs in the non-required historical job.
 >
 > Closed-loop hop mapping is in
 > [closed-loop-trace](../docs/architecture/closed-loop-trace.md); long-lived
@@ -37,6 +38,7 @@ and the matching page under `evidence/`.
 | `active` | The single-node thesis protocol and harness. | Required CI runs the harness unit tests; raw outputs are recorded after a workstation run. |
 | `active-functional` | Deterministic synthetic closed-loop experiment over production admission, lease, journal, extender, and leaseagent code. | Required CI runs the package test; the test replays and verifies the checked-in CSV and summary. |
 | `active-fault` | Deterministic production lease and admission failure matrix with pinned CSV and summary beside the runner. | Required CI runs the package test; the test replays and verifies the checked-in hash pins. |
+| `active-model` | Deterministic model/functional experiment over existing placement, gate, feasibility, and lease-overlay packages, with pinned CSV and summary beside the runner. | Required CI runs the package test; the test replays and verifies the checked-in hash pins. |
 | `functional-wiring` | Synthetic kind or gated component smoke of the closed loop, for example `test/e2e/active-loop/run.sh`. | For the active-loop smoke, required CI runs the packaged `kind active-loop chart` job and verifies its scenario manifest; the scheduled/manual `active-loop-e2e` workflow is optional. No GPU, not claim-grade, and not paper input. |
 
 New deterministic experiment directories must contain frozen CSV output(s),
@@ -57,7 +59,14 @@ and `experiments/active-loop/README.md` (`active-loop.csv` SHA-256
 summary. The `active-faults` artifacts and failure-matrix boundary are in
 [`active-faults/README.md`](active-faults/README.md); that experiment is local
 deterministic fault injection only, not GPU, real crash, or claim-grade
-evidence. `active-load/` records loopback timing and host metadata per run,
+evidence. The `active-multicard` artifacts are pinned in
+[`active-multicard/README.md`](active-multicard/README.md) (`active-multicard.csv`
+SHA-256 `0cbfa665eb7ab8d79a9a015cfe690ec2ecc9f4a02871e612e7ab61f76e73e281`,
+`summary.txt` SHA-256
+`6947d902465fb25d668190c0d9b812a0771858bff3528a5d566c2607570a5058`);
+that experiment is a deterministic single-node two-card model only, not DRA,
+real multi-card, GPU, or claim-grade evidence. `active-load/` records loopback
+timing and host metadata per run,
 verifies structural invariants in its package test, and is excluded from byte
 reproduction.
 
@@ -69,6 +78,7 @@ reproduction.
 | [active-faults](active-faults/README.md) | `go run ./experiments/active-faults` | CSV + summary | `go test ./experiments/active-faults` | [README](active-faults/README.md) | active-fault |
 | [active-load](active-load/README.md) | `go run ./experiments/active-load` | CSV + summary per run | `go test ./experiments/active-load` | [README](active-load/README.md) | timing |
 | [active-loop](active-loop/README.md) | `go run ./experiments/active-loop` | CSV + summary | `go test ./experiments/active-loop` | [README](active-loop/README.md) | active-functional |
+| [active-multicard](active-multicard/README.md) | `go run ./experiments/active-multicard` | CSV + summary | `go test ./experiments/active-multicard` | [README](active-multicard/README.md) | active-model |
 | [admission-load](admission-load/README.md) | `go run ./experiments/admission-load` | two timing runs | excluded | [admission-load.md](../evidence/admission-load.md) | timing |
 | [admission-restart](admission-restart/README.md) | `go run ./experiments/admission-restart` | two timing runs | excluded | [admission-restart.md](../evidence/admission-restart.md) | timing |
 | [binding-freshness](binding-freshness/README.md) | `go run ./experiments/binding-freshness` | CSV + repeat | yes | [binding-freshness.md](../evidence/binding-freshness.md) | byte-repro |

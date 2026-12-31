@@ -33,10 +33,21 @@ func TestActiveLoopChartValuesDefineProfileAndDigestImages(t *testing.T) {
 		"exemptionLabel: \"\"",
 		"exemptNamespaces: []",
 		"deviceReleaseSource: \"\"",
+		"deviceReleaseBaselines: {}",
 		"keepOnUninstall: true",
 		"source: nvidia-smi",
 		"dcgmURL: \"\"",
 		"digest: \"\"",
+		"multiCard:",
+		"deviceClass: gpu-reconcile",
+		"driverName: dra.gpu-reconcile.io",
+		"attributeDomain: gpu-reconcile.io",
+		"claimPrefix: gpu-reconcile",
+		"panel:",
+		"port: 8080",
+		"readerTokenKey: reader-token",
+		"timeout: 5s",
+		"components: {}",
 	} {
 		if !strings.Contains(values, want) {
 			t.Errorf("chart values.yaml is missing %q", want)
@@ -87,6 +98,9 @@ func TestActiveLoopChartImageReferenceSupportsDigestPins(t *testing.T) {
 		`requireInteger`,
 		`le $total 0.0`,
 		`float64 (int64 $value)`,
+		`define "gpu-reconcile-scheduler.activeLoop.observerBaselines"`,
+		`deviceReleaseBaselines`,
+		`toJson (dict "cards" $cards)`,
 	} {
 		if !strings.Contains(helpers, want) {
 			t.Errorf("chart _helpers.tpl is missing %q", want)
@@ -132,6 +146,16 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"rotated audit segment",
 		"activeLoop.telemetry.hostPath",
 		"directory writable by UID/GID 65532",
+		"activeLoop.multiCard.enabled",
+		"activeLoop.multiCard.deviceClass",
+		"activeLoop.multiCard.driverName",
+		"activeLoop.multiCard.attributeDomain",
+		"activeLoop.multiCard.claimPrefix",
+		"activeLoop.card must be empty when activeLoop.multiCard.enabled=true",
+		"observerBaselines",
+		"activeLoop.panel.port",
+		"activeLoop.panel.timeout",
+		"activeLoop.panel.components",
 	} {
 		if !strings.Contains(admission, want) {
 			t.Errorf("active-loop-admission.yaml is missing %q", want)
@@ -187,6 +211,14 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"webhookExemptionLabel",
 		"-metrics-addr=0.0.0.0:{{ $metricsPort }}",
 		"metricsPort",
+		"$multiCardEnabled",
+		"-multi-card",
+		"-claim-driver=",
+		"-claim-device-class=",
+		"-claim-attribute-domain=",
+		"-claim-prefix=",
+		`verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]`,
+		"resourceclaims",
 		"prometheus.io/scrape: \"true\"",
 		"prometheus.io/port: \"{{ $metricsPort }}\"",
 		"prometheus.io/path: \"/metrics\"",
@@ -249,6 +281,11 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"-device-release-max-age=",
 		"-evidence-max-age=",
 		"-require-terminal-evidence=true",
+		"-device-release-baseline-file=",
+		"deviceReleaseBaselines",
+		"observer-baselines",
+		"baselines.json",
+		"subPath: baselines.json",
 		"maxUnavailable: 0",
 		"type: Recreate",
 		"path: /healthz",
@@ -286,6 +323,10 @@ func TestActiveLoopChartNotesWarnOnEmptyObjectSelector(t *testing.T) {
 		"failurePolicy=Fail",
 		"activeLoop.leaseGateController.webhook.objectSelector to an explicit selector",
 		"port-forward service/{{ $fullname }} {{ .Values.admin.port | default 9091 }}:{{ .Values.admin.port | default 9091 }}",
+		"activeLoop.multiCard.enabled",
+		"port-forward service/{{ $fullname }}-panel",
+		"external driver",
+		"synthetic kind driver",
 	} {
 		if !strings.Contains(notes, want) {
 			t.Errorf("NOTES.txt is missing %q", want)
@@ -335,6 +376,46 @@ func TestLegacyChartTemplatesSkipActiveLoopProfile(t *testing.T) {
 	}
 }
 
+// TestActiveLoopChartPanelTemplate guards the optional read-only panel: root
+// image with the panel subcommand, reader token env, ClusterIP Service, and
+// locked-down container security.
+func TestActiveLoopChartPanelTemplate(t *testing.T) {
+	panel := readFixtureFile(t, "deploy/helm/gpu-reconcile-scheduler/templates/active-loop-panel.yaml")
+	for _, want := range []string{
+		`{{- if .Values.activeLoop.enabled }}`,
+		`{{- if $panel.enabled }}`,
+		"kind: ServiceAccount",
+		"kind: Deployment",
+		"kind: Service",
+		"type: ClusterIP",
+		`command: ["/usr/local/bin/gpu-reconcile-scheduler", "panel"]`,
+		"-listen=:{{ $panelPort }}",
+		"-admission-url=http://{{ $activeName }}-admission:8080",
+		"-token-env=ADMISSION_TOKEN",
+		"-timeout={{ $panelTimeout }}",
+		"-component={{ $name }}={{ index $componentURLs $name }}",
+		"name: ADMISSION_TOKEN",
+		"key: {{ $readerTokenKey }}",
+		"runAsNonRoot: true",
+		"readOnlyRootFilesystem: true",
+		"allowPrivilegeEscalation: false",
+		"seccompProfile:",
+		"type: RuntimeDefault",
+		"components",
+		"sortAlpha",
+		"readerTokenKey",
+	} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("active-loop-panel.yaml is missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"kind: Ingress", "kind: Secret", "stringData", "ADMISSION_AUTH_TOKEN"} {
+		if strings.Contains(panel, forbidden) {
+			t.Errorf("active-loop-panel.yaml must not render %q", forbidden)
+		}
+	}
+}
+
 // TestActiveLoopChartDocumentationAndScriptsGuardBoundaries guards the secret
 // key contract, webhook certificate contract, active-loop render fixtures, and
 // the legacy admission-only Kustomize boundary.
@@ -373,6 +454,16 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"0m0s",
 		"does not install kube-scheduler",
 		"hostPath",
+		"Multi-card DRA mode (experimental)",
+		"activeLoop.multiCard.enabled",
+		"deviceReleaseBaselines",
+		"observer-baselines",
+		"Read-only panel",
+		"activeLoop.panel.enabled",
+		"port-forward service/gpu-reconcile-scheduler-panel",
+		"external DRA driver",
+		"Real NVIDIA DRA",
+		"default off",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("chart README is missing %q", want)
@@ -431,6 +522,21 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"existingClaim-only",
 		"activeLoop default telemetry failure",
 		"activeLoop.telemetry.maxAge",
+		"activeLoop.multiCard.enabled=true",
+		"-multi-card",
+		"-claim-device-class=ci-gpu",
+		"-claim-driver=dra.ci.example",
+		"-claim-attribute-domain=ci.example.io",
+		"-claim-prefix=ci-claim",
+		"-device-release-baseline-file=/etc/gpu-reconcile/baselines.json",
+		"observer-baselines",
+		"activeLoop.panel.enabled=true",
+		"-token-env=ADMISSION_TOKEN",
+		"active-loop-panel",
+		"multiCard with card",
+		"invalid panel port",
+		"baselines unsupported field",
+		"activeLoop: multi-card and panel rendered assertions passed",
 	} {
 		if !strings.Contains(chartScript, want) {
 			t.Errorf("hack/verify-chart.sh is missing %q", want)

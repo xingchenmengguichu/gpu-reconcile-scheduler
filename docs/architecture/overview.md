@@ -20,6 +20,7 @@ evidence-gated terminal lease, scoped to one node with one GPU. Start with
 | Lease transitions and transition history | [Lease state machine](lease-state-machine.md) |
 | Active closed-loop design | [ADR 0027](../adr/0027-active-single-node-closed-loop.md), [ADR 0028](../adr/0028-closed-loop-evidence-and-recovery.md), [ADR 0029](../adr/0029-deployable-active-loop.md), [ADR 0030](../adr/0030-release-assurance-and-active-loop-hardening.md) |
 | Active-loop functional evidence | [Synthetic experiment](../../experiments/active-loop/README.md), [kind smoke](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/test/e2e/active-loop/README.md) |
+| Multi-card DRA experiment | [Multi-card flow](multicard-flow.md), [ADR 0031](../adr/0031-multicard-dra-claim-and-lease.md), [model experiment](../../experiments/active-multicard/README.md), [synthetic spike](../../evidence/multicard-dra-spike.md) |
 | Single-node protocol and results | [Protocol](../../experiments/single-node/README.md), [RESULTS](../../experiments/single-node/RESULTS.md), [Platform-limited run](../../experiments/single-node/platform-limited/README.md) |
 | Frozen contract and model | [formal-contract-frozen.md](formal-contract-frozen.md), [math-model-frozen.md](math-model-frozen.md) |
 | Package and directory map | [Repository layout](repository-layout.md) |
@@ -111,6 +112,8 @@ election or distributed coordination mechanism; see
 | Admission service | Beta | Single-writer journal-backed HTTP API; no HA or device enforcement |
 | Standard kube-scheduler extender | Beta | Gate and score; opt-in ADR 0027/0028/0029 closed-loop path; no device enforcement |
 | Helm `activeLoop` | Active installer | Digest-pinned single-node deployment for the opt-in closed loop |
+| Multi-card DRA experiment | Default-off experimental | One node with multiple cards, one card per Pod, one live lease per card, exact DRA claims; deterministic model and synthetic kind spike only; no real multi-card, NVIDIA DRA, or claim-grade claim |
+| Read-only admission panel | Default-off experimental | `panel` subcommand and optional chart component; GET-only overview, leases, cards, components, and events; local loopback demo only; see [Read-only panel](../operations/panel.md) |
 | Operator console | Frozen legacy | Legacy extender mode only; not part of Helm `activeLoop`; see [Operator console](../operations/control-panel.md) |
 | Legacy adapter, reservation controller, DRA driver, partition planner, Kustomize | Frozen historical | Outside the active claim; see [Project scope](../scope.md) and [Repository layout](repository-layout.md) |
 | Policy libraries (`pkg/ledger`, `pkg/topology`, `pkg/trust`, CUSUM, gang, preemption) | Frozen historical or opt-in | Not wired into the default active path |
@@ -123,6 +126,7 @@ election or distributed coordination mechanism; see
 | Single-node collect run | First run recorded; negative platform results on the tested hosts | [RESULTS](../../experiments/single-node/RESULTS.md) |
 | Claim-grade single-node cluster phase | Pre-registered, owner-gated, unrun | [Single-node protocol](../../experiments/single-node/README.md) |
 | Active-loop synthetic and kind smoke | Functional wiring and accounting only; not claim-grade | [Synthetic experiment](../../experiments/active-loop/README.md), [kind smoke](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/test/e2e/active-loop/README.md) |
+| Multi-card model and DRA spike | Deterministic model and synthetic devices only; `claim_grade=false` | [Model experiment](../../experiments/active-multicard/README.md), [synthetic spike](../../evidence/multicard-dra-spike.md) |
 | Platform-limited WSL2 run | Functional validation only; `claim_grade=false` | [Platform-limited run](../../experiments/single-node/platform-limited/README.md) |
 | GitHub release packaging and publication | Active owner-gated engineering work; v0.0.8 record | [v0.0.8 release record](../operations/releases/v0.0.8.md) |
 

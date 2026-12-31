@@ -89,12 +89,20 @@ func leaseHasBoundIdentity(l model.Lease) bool {
 // terminalization when enforcement is enabled. Active leases always need both
 // PodGone and DeviceReleased; pending leases with a bound Pod/device/claim
 // identity also need evidence, while unbound pending holds keep timeout and
-// unreserve behavior.
+// unreserve behavior. A multi-card selection lease with no ClaimUID or PodUID
+// is still only a reservation: the Pod gate has not been removed, so it may be
+// aborted or expired without device-release evidence.
 func RequiresTerminalEvidence(l model.Lease) bool {
 	if l.State == model.LeaseActive {
 		return true
 	}
-	return l.State == model.LeasePending && leaseHasBoundIdentity(l)
+	if l.State != model.LeasePending {
+		return false
+	}
+	if l.Source == model.LeaseSourceMultiCardDRA && l.ClaimUID == "" && l.PodUID == "" {
+		return false
+	}
+	return leaseHasBoundIdentity(l)
 }
 
 // validateEvidenceIdentity rejects evidence copied from another lease, Pod,

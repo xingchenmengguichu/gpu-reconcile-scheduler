@@ -215,3 +215,57 @@ func TestParseSnapshotIdentityErrorIsModelError(t *testing.T) {
 		t.Fatal("shared validator accepted invalid uuid")
 	}
 }
+
+func TestParseMultiCardPreservesIdentityMapping(t *testing.T) {
+	input := "0, 8192, 1024, 7168, GPU-a, 0000:01:00.0\n" +
+		"1, 8192, 2048, 6144, GPU-b, 0000:02:00.0\n"
+	snapshot, err := ParseAt(input, "node-a", "timeslice", 4, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Cards) != 2 {
+		t.Fatalf("cards = %+v, want two", snapshot.Cards)
+	}
+	if snapshot.Cards[0].ID != "node-a/card-0" || snapshot.Cards[0].Node != "node-a" ||
+		snapshot.Cards[0].UUID != "GPU-a" || snapshot.Cards[0].PCIAddress != "0000:01:00.0" {
+		t.Fatalf("card 0 identity = %+v", snapshot.Cards[0])
+	}
+	if snapshot.Cards[1].ID != "node-a/card-1" || snapshot.Cards[1].Node != "node-a" ||
+		snapshot.Cards[1].UUID != "GPU-b" || snapshot.Cards[1].PCIAddress != "0000:02:00.0" {
+		t.Fatalf("card 1 identity = %+v", snapshot.Cards[1])
+	}
+
+	reordered, err := ParseAt(
+		"0, 8192, 2048, 6144, GPU-b, 0000:02:00.0\n1, 8192, 1024, 7168, GPU-a, 0000:01:00.0\n",
+		"node-a", "timeslice", 4, 1000,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reordered.Cards[0].ID != "node-a/card-0" || reordered.Cards[0].UUID != "GPU-b" ||
+		reordered.Cards[1].ID != "node-a/card-1" || reordered.Cards[1].UUID != "GPU-a" {
+		t.Fatalf("reordered identities = %+v", reordered.Cards)
+	}
+}
+
+func TestParseSnapshotMultiCardKeepsNodeCardAndIdentity(t *testing.T) {
+	data := `{"sampled_at_millis":1000,"cards":[` +
+		`{"id":"node-a/card-0","node":"node-a","uuid":"GPU-a","pci_address":"0000:01:00.0","slice_count":4,"memory_mib":8192,"free_mib":7168,"used_mib":1024},` +
+		`{"id":"node-a/card-1","node":"node-a","uuid":"GPU-b","pci_address":"0000:02:00.0","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048}]}`
+	cards, _, err := ParseSnapshot([]byte(data), 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 2 {
+		t.Fatalf("cards = %+v, want two", cards)
+	}
+	for index, want := range []struct{ id, node, uuid, pci string }{
+		{"node-a/card-0", "node-a", "GPU-a", "0000:01:00.0"},
+		{"node-a/card-1", "node-a", "GPU-b", "0000:02:00.0"},
+	} {
+		card := cards[index]
+		if card.ID != want.id || card.Node != want.node || card.UUID != want.uuid || card.PCIAddress != want.pci {
+			t.Fatalf("card %d = %+v, want %+v", index, card, want)
+		}
+	}
+}

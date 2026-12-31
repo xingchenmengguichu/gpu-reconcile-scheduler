@@ -29,12 +29,26 @@ owner-gated and unrun.
 | Admission completes or aborts with evidence | `pkg/admission/handler.go` `/complete` and `/abort`; `pkg/lease/evidence.go` `RequiresTerminalEvidence`, `validateTransitionEvidence`, `validateEvidenceIdentity`; `pkg/lease/lease.go` `releaseLocked` and `claimLocked`; `pkg/lease/journal.go` persistence; `pkg/admission/client` `CompleteLeaseWithEvidence` and `AbortLeaseWithEvidence` | `TestActiveHandlerEnforcesFreshActivationAndTerminalEvidence`, `TestActiveHandlerRejectsEvidenceWithMissingOrWrongPodUID`, `TestTerminalEvidenceRequiredRejectsActiveCompletionWithoutEvidence`, `TestTerminalEvidenceRequiredAbortRejectsWithoutEvidence`, `TestActiveAdmissionTerminalEvidenceReplayNormalizesObservedTimestamp`, `TestConcurrentTerminalEvidenceReplayIsDeterministic`, `pkg/lease/evidence_test.go`, strict evidence agent tests, `TestObserverLoopbackAdmissionBoundPendingFallsBackToAbort` | `evidence_validation`, `pod_delete_without_device_release`, `journal_restart`, `leaseagent_terminal_evidence`; abort is not modeled in the synthetic active-loop arm | `evidence_rejections`, `terminal_evidence_gate`, `idempotent_duplicate_retry`, `succeeded_pod_complete`, `observer_hydration_after_pod_gone`, `observer_direct_pod_gone`, `unsatisfiable_unscheduled_timeout`, `admission_restart_state`, `persistent_journal` | Unrun; the native phase requires observer-owned terminal evidence with zero harness lease mutations | Missing, partial, wrong-identity, future, stale, or pre-activation evidence is rejected; owner evidence and unauthenticated calls are rejected; an evidence observer is limited to terminal routes; replay with the same request ID is idempotent; a duplicate new request ID is rejected; rejected evidence leaves the lease and journal revision unchanged |
 | Capacity returned and reused | `pkg/lease` terminal transition returns capacity exactly once and replay restores terminal state; `pkg/admission` live-lease accounting and `-max-live-leases-per-card`; `pkg/extender` live-lease overlay; `pkg/leaseagent` suppresses duplicate actions | Active-loop count checks in `TestActiveLoopDeterminismAndPins`, `TestObserverLoopbackAdmissionHTTPCapacityReturnedOnce`, `TestMaxLiveLeasesPerCardRejectsSecondCreateAndPreservesReplay`, `TestMaxLiveLeasesPerCardConcurrentSingleWinner`, admission recovery tests, `TestActiveLoopDeterminismAndPins` and `TestTimerBaselineMatchesActiveFreshnessControls` | `pod_delete_without_device_release` (premature reuse rejected, reusable after evidence), `evidence_validation` (`capacity_returned_once`), `journal_restart`, `concurrent_capacity_admit`, `concurrent_capacity_reserve` (`unique_capacity`) | `capacity_reuse`, `terminal_evidence_gate`, `unsatisfiable_unscheduled_timeout`, `finalizer_stuck_pod_keeps_lease`, `admission_restart_state`, `persistent_journal` | Unrun; the native phase requires a post-release reuse Pod with a distinct lease and unique capacity return | Premature reuse while the device is held is rejected; a terminal lease cannot be reused or resurrected; duplicate completion returns capacity once; restart preserves occupancy and terminal state; a second live lease on the card is rejected |
 
+## Experimental multi-card extension
+
+[ADR 0031](../adr/0031-multicard-dra-claim-and-lease.md) adds a separate,
+default-off single-node multi-card path with one card per Pod and one live
+lease per card. The sequence is reserve, create the exact ResourceClaim, bind
+claim and Pod identities, activate the lease, then remove the scheduling gate;
+scheduler allocation and kubelet prepare follow gate removal. This path is not
+part of the single-card hop table. The deterministic
+[model experiment](../../experiments/active-multicard/README.md) and synthetic
+[DRA spike](../../evidence/multicard-dra-spike.md) (`claim_grade=false`) do not
+add a real GPU, NVIDIA DRA, admission/gate-controller deployment, or
+claim-grade hop. The read-only panel is separate deployment/UI work.
+
 ## Reproduce
 
 ```bash
 go test -count=1 ./experiments/active-loop
 go run ./experiments/active-loop
 go test -count=1 ./experiments/active-faults
+go test -count=1 ./experiments/active-multicard
 go test -count=1 ./test/provenance
 bash hack/verify-active-docs.sh
 ```
@@ -58,6 +72,8 @@ bash test/e2e/active-loop/run.sh
 This table is a mapping, not a new result. Synthetic active-loop counts and
 kind functional wiring remain in their claim classes. They do not establish
 out-of-memory prevention, real device release, or native Linux claim-grade
-behavior. The long-lived external boundaries are listed in
-[open-boundaries.md](open-boundaries.md), and the canonical evidence matrix is
-in [`docs/scope.md`](../scope.md#evidence-boundary).
+behavior. The isolated multi-card experiment is a deterministic model and
+synthetic DRA API spike only and remains `claim_grade=false`. The long-lived
+external boundaries are listed in [open-boundaries.md](open-boundaries.md), and
+the canonical evidence matrix is in
+[`docs/scope.md`](../scope.md#evidence-boundary).

@@ -40,6 +40,19 @@ mutating webhook that sets a vendor runtime variable such as
 not portable. DRA is the only row that makes the device identity part of the
 pod spec and therefore the only credible card-level guarantee in this table.
 
+## Experimental multi-card DRA path
+
+[ADR 0031](../adr/0031-multicard-dra-claim-and-lease.md) defines a default-off
+single-node path for multiple cards with one card per Pod and one live lease
+per card (`max-live-leases-per-card=1`). It requires Kubernetes 1.35 DRA
+(`resource.k8s.io/v1`), a driver publishing ResourceSlice identity attributes,
+and exact ResourceClaim selectors; a webhook injects a scheduling gate and
+claim reference, and the gate controller reserves, creates the exact claim,
+binds, activates, and only then removes the gate. The synthetic kind spike and
+deterministic model experiment are `claim_grade=false`; no real multi-card GPU,
+NVIDIA DRA, N cards per Pod, or claim-grade result is claimed. The default-off
+read-only panel does not enforce devices.
+
 ## Recommended sequence
 
 1. **Keep the standard extender as the node-level admission and score stage.**
@@ -134,6 +147,8 @@ This repository implements a DRA driver fixture (`plugins/dra-driver`) that
 proves the claim path on kind with synthetic devices, and a tagged
 kube-scheduler framework adapter that has not been run on a real cluster. It
 does not implement a production device plugin or MIG, and the fixtures make no
-claim about GPU hardware. The extender can reject a node whose measured card
-cannot hold the request; it cannot make the kubelet use that card. Any claim
-about card-level placement on real GPUs requires the work above.
+claim about GPU hardware. The ADR 0031 multi-card path is experimental, default
+off, and validated only by the deterministic model and synthetic spike. The
+extender can reject a node whose measured card cannot hold the request; it
+cannot make the kubelet use that card. Any claim about card-level placement on
+real GPUs requires the work above.
