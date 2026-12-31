@@ -119,10 +119,10 @@ election or distributed coordination mechanism; see
 
 | Boundary | Status | Where |
 |---|---|---|
-| Contract C1–C3 | Proof sketches plus deterministic package tests and the bounded active-contract model | [Formal contract](formal-contract.md), [`experiments/active-contract-model`](../../experiments/active-contract-model/README.md) |
+| Contract C1–C3 | Proof sketches plus deterministic package tests and the bounded active-contract model | [Formal contract](formal-contract.md), [`experiments/active-contract-model`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/active-contract-model/README.md) |
 | Single-node collect run | First run recorded; negative platform results on the tested hosts | [RESULTS](../../experiments/single-node/RESULTS.md) |
 | Claim-grade single-node cluster phase | Pre-registered, owner-gated, unrun | [Single-node protocol](../../experiments/single-node/README.md) |
-| Active-loop synthetic and kind smoke | Functional wiring and accounting only; not claim-grade | [Synthetic experiment](../../experiments/active-loop/README.md), [kind smoke](../../test/e2e/active-loop/README.md) |
+| Active-loop synthetic and kind smoke | Functional wiring and accounting only; not claim-grade | [Synthetic experiment](../../experiments/active-loop/README.md), [kind smoke](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/test/e2e/active-loop/README.md) |
 | Platform-limited WSL2 run | Functional validation only; `claim_grade=false` | [Platform-limited run](../../experiments/single-node/platform-limited/README.md) |
 | GitHub release packaging and publication | Active owner-gated engineering work; v0.0.8 record | [v0.0.8 release record](../operations/releases/v0.0.8.md) |
 

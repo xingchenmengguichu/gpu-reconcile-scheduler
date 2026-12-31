@@ -100,14 +100,14 @@ satisfy it.
   and [`docs/adr/0030-release-assurance-and-active-loop-hardening.md`](../adr/0030-release-assurance-and-active-loop-hardening.md):
   active-loop, evidence, deployment, and release boundaries.
 - [`experiments/active-loop/README.md`](../../experiments/active-loop/README.md),
-  [`experiments/active-faults/README.md`](../../experiments/active-faults/README.md),
-  and [`test/e2e/active-loop/README.md`](../../test/e2e/active-loop/README.md):
+  [`experiments/active-faults/README.md`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/active-faults/README.md),
+  and [`test/e2e/active-loop/README.md`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/test/e2e/active-loop/README.md):
   active experiment and functional-wiring boundaries.
 - [`docs/architecture/closed-loop-trace.md`](closed-loop-trace.md),
   [`docs/architecture/open-boundaries.md`](open-boundaries.md), and
   [`docs/architecture/negative-results.md`](negative-results.md): hop mapping,
   external boundaries, and negative results.
-- [`paper/main.tex`](../../paper/main.tex): thesis argument and results.
+- [`paper/main.tex`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/paper/main.tex): thesis argument and results.
 
 ## Reproduce
 
