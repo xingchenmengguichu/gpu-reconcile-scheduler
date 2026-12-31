@@ -191,6 +191,9 @@ func checkFuzzLoadedLeases(t *testing.T, leases []model.Lease) fuzzLeaseStats {
 		default:
 			t.Fatalf("loaded lease with unknown state: %+v", current)
 		}
+		if err := model.ValidateLeaseTransitionHistory(current); err != nil {
+			t.Fatalf("loaded lease has invalid transition history: %v (%+v)", err, current)
+		}
 		if current.State == model.LeasePending || current.State == model.LeaseActive {
 			stats.live++
 			stats.liveSlices += int64(current.Slices)

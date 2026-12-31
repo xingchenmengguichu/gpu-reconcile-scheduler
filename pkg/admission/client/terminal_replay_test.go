@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func TestClientCreateTerminalReplayReturnsTypedError(t *testing.T) {
 		if errors.Is(err, ErrInvalidResponse) {
 			t.Fatalf("Reserve state %s error also matched ErrInvalidResponse", state)
 		}
-		if terminal.Lease != view {
+		if !reflect.DeepEqual(terminal.Lease, view) {
 			t.Fatalf("Reserve state %s terminal lease = %+v, want %+v", state, terminal.Lease, view)
 		}
 	}
@@ -38,12 +39,12 @@ func TestClientCreateTerminalReplayReturnsTypedError(t *testing.T) {
 	c := responseServer(t, http.StatusOK, replayedLeaseJSON(t, view, true))
 	_, err := c.Admit(ctx, createRequest)
 	var terminal *admission.TerminalLeaseError
-	if !errors.As(err, &terminal) || terminal.Lease != view {
+	if !errors.As(err, &terminal) || !reflect.DeepEqual(terminal.Lease, view) {
 		t.Fatalf("Admit terminal replay error = %v, want TerminalLeaseError with lease %+v", err, view)
 	}
 	c = responseServer(t, http.StatusOK, replayedLeaseJSON(t, view, true))
 	_, err = c.ReservePod(ctx, pod, "node-a", "card-a", "req-1")
-	if !errors.As(err, &terminal) || terminal.Lease != view {
+	if !errors.As(err, &terminal) || !reflect.DeepEqual(terminal.Lease, view) {
 		t.Fatalf("ReservePod terminal replay error = %v, want TerminalLeaseError with lease %+v", err, view)
 	}
 }

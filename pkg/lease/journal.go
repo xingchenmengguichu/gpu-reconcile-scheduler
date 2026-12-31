@@ -1701,7 +1701,7 @@ func (s *Store) activateWithCheck(leaseID string, nowMillis int64, opts Transiti
 		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()
-		if _, ok := s.manager.Activate(leaseID, commitNow); !ok {
+		if _, ok := s.manager.activateWithOperation(leaseID, commitNow, opts.Kind, opts.RequestID); !ok {
 			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
 		}
 		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
@@ -1972,7 +1972,7 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		before := s.manager.Snapshot()
 		beforeEvidence := s.manager.terminalEvidenceSnapshot()
 		seq := s.manager.nextSequence()
-		if _, err := s.manager.claimWithEvidenceRules(leaseID, allowed, target, nowMillis, opts.Evidence, requireEvidence, evidenceMaxAgeMillis); err != nil {
+		if _, err := s.manager.claimWithEvidenceRules(leaseID, allowed, target, nowMillis, opts.Evidence, requireEvidence, evidenceMaxAgeMillis, opts.Kind, opts.RequestID); err != nil {
 			return err
 		}
 		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)

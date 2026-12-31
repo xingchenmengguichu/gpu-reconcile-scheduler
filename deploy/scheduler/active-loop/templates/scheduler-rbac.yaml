@@ -1,0 +1,95 @@
+# Service account and cluster RBAC for the optional dedicated kube-scheduler.
+# Cluster-scoped names include the namespace so separate namespaces can keep
+# their own scheduler deployments. The custom role covers the informer read
+# set and binding write set, including resource.k8s.io reads on Kubernetes
+# 1.35; the built-in system:kube-scheduler binding covers version differences.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: active-loop-scheduler
+  namespace: @@NAMESPACE@@
+  labels:
+    app: active-loop-scheduler
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: @@SCHEDULER_CLUSTER_ROLE@@
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+      - nodes
+      - namespaces
+      - services
+      - configmaps
+      - endpoints
+      - persistentvolumes
+      - persistentvolumeclaims
+      - replicationcontrollers
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/status", "nodes/status"]
+    verbs: ["patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods/binding", "bindings", "events", "endpoints"]
+    verbs: ["create", "patch", "update"]
+  - apiGroups: ["storage.k8s.io"]
+    resources:
+      - storageclasses
+      - csinodes
+      - csidrivers
+      - volumeattachments
+      - csistoragecapacities
+      - volumeattributesclasses
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "statefulsets", "daemonsets", "deployments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["scheduling.k8s.io"]
+    resources: ["priorityclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch", "update"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims", "resourceslices", "deviceclasses"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: @@SCHEDULER_CLUSTER_ROLE@@
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: @@SCHEDULER_CLUSTER_ROLE@@
+subjects:
+  - kind: ServiceAccount
+    name: active-loop-scheduler
+    namespace: @@NAMESPACE@@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: @@SCHEDULER_BUILTIN_BINDING@@
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:kube-scheduler
+subjects:
+  - kind: ServiceAccount
+    name: active-loop-scheduler
+    namespace: @@NAMESPACE@@

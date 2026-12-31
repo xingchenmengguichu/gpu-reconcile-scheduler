@@ -155,36 +155,14 @@
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 19},
       "id": 12,
       "panels": [],
-      "title": "Leases and telemetry",
+      "title": "Telemetry",
       "type": "row"
-    },
-    {
-      "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "description": "Active leases from the core metrics. The reference exporter is synthetic; a real scheduler adapter replaces it.",
-      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 1}]}, "unit": "short"}, "overrides": []},
-      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 20},
-      "id": 13,
-      "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
-      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum(lease_active_total)", "refId": "A"}],
-      "title": "Active leases",
-      "type": "stat"
-    },
-    {
-      "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "description": "Lease reclaims over the selected range. A flat line while active leases are non-zero is the signal to check the reclaim loop.",
-      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"fillOpacity": 6, "lineWidth": 2, "showPoints": "never"}, "unit": "ops"}, "overrides": []},
-      "gridPos": {"h": 5, "w": 10, "x": 6, "y": 20},
-      "id": 14,
-      "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum(increase(lease_reclaimed_total[$__rate_interval]))", "legendFormat": "reclaimed", "refId": "A"}],
-      "title": "Lease reclaims",
-      "type": "timeseries"
     },
     {
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "description": "Age of the newest telemetry sample per card. The file exporter publishes this; a real collector replaces the file.",
       "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 15}, {"color": "red", "value": 30}]}, "unit": "seconds"}, "overrides": []},
-      "gridPos": {"h": 5, "w": 8, "x": 16, "y": 20},
+      "gridPos": {"h": 5, "w": 24, "x": 0, "y": 20},
       "id": 15,
       "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "max by (node, card) (telemetry_sample_age_seconds)", "legendFormat": "{{node}}/{{card}}", "refId": "A"}],
@@ -287,13 +265,13 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
-      "description": "Leases by state at scrape time, from a consistent journal snapshot. Pending and active leases are live; released, expired, and failed are terminal.",
+      "description": "Active and terminal leases by state at scrape time, from a consistent journal snapshot. Pending and active leases are live; released, expired, and failed are terminal. The active loop has no core-exporter lease metrics; this panel is the lease view.",
       "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"fillOpacity": 6, "lineWidth": 2, "showPoints": "never"}, "unit": "short"}, "overrides": []},
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 39},
       "id": 26,
       "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum by (state) (admission_leases)", "legendFormat": "{{state}}", "refId": "A"}],
-      "title": "Admission leases by state",
+      "title": "Active leases by state",
       "type": "timeseries"
     },
     {
@@ -504,7 +482,7 @@
     {
       "gridPos": {"h": 8, "w": 8, "x": 16, "y": 79},
       "id": 30,
-      "options": {"content": "### Runbook\n\n- [ReconcileGapHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reconcilegaphigh)\n- [StaleCardTelemetry](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry)\n- [ExtenderDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown)\n- [TelemetrySampleOld](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#telemetrysampleold)\n- [AdmissionDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissiondown)\n- [AdmissionNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionnotready)\n- [AdmissionErrorRateHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionerrorratehigh)\n- [LeaseGateControllerDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollerdown)\n- [LeaseGateControllerNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollernotready)\n- [ObserverDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observerdown)\n- [ObserverNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observernotready)\n- [ReservationControllerDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollerdown)\n- [ReservationHoldFailure](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationholdfailure)\n- [ReservationNotificationDeadLetter](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationnotificationdeadletter)\n- [ReservationWaitHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationwaithigh)\n- [ReservationControllerErrors](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollererrors)\n\nThe operator console on the admin listener can change the margin, max age, and gate switch. It is disabled by default.", "mode": "markdown"},
+      "options": {"content": "### Runbook\n\n- [ReconcileGapHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reconcilegaphigh)\n- [StaleCardTelemetry](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry)\n- [ExtenderDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown)\n- [TelemetrySampleOld](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#telemetrysampleold)\n- [AdmissionDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissiondown)\n- [AdmissionNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionnotready)\n- [AdmissionErrorRateHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionerrorratehigh)\n- [LeaseGateControllerDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollerdown)\n- [LeaseGateControllerNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollernotready)\n- [ObserverDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observerdown)\n- [ObserverNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observernotready)\n- [ReservationControllerDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollerdown)\n- [ReservationHoldFailure](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationholdfailure)\n- [ReservationNotificationDeadLetter](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationnotificationdeadletter)\n- [ReservationWaitHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationwaithigh)\n- [ReservationControllerErrors](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollererrors)\n\nReference core-exporter lease and reclaim metrics stay on the Governance dashboard; the active loop emits only admission, extender, and controller metrics. The active loop has no operator console: use `/status`, `/metrics`, and the read-only `status` CLI. The frozen legacy console on the admin listener is disabled by default.", "mode": "markdown"},
       "title": "Runbook",
       "type": "text"
     }

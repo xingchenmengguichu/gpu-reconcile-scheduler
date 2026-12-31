@@ -1,22 +1,30 @@
 # Glossary
 
 Terms used by the active scope in `docs/scope.md`. Historical documents may
-use additional terms; they are not part of the active contract.
+use additional terms; they are not part of the active contract. Lease transition
+field and validation details live on the [lease state machine page](architecture/lease-state-machine.md).
 
 | Term | Meaning |
 |---|---|
+| Active lease | A lease in the active state. It occupies its committed slices and memory until an evidence-gated terminal transition, and the idle timer never reclaims it. |
 | Admission | The eligibility decision for a pod and card. The gate and feasibility check decide eligibility; the score only orders eligible cards. |
 | Atomic bind | A bind that either places the whole request or leaves the card unchanged. A partial bind is a defect. |
-| Audit event | A record of a decision or lease transition. Used to reconstruct what happened. |
+| Audit event | A record of a decision or lease lifecycle action for observability and replay. It is distinct from the lease-owned transition history. |
 | Declared state | The accounting view: allocatable memory, requested slices, and free capacity implied by existing requests. |
-| Feasibility | Declared hard constraints only. It does not check freshness or the sharing form; freshness belongs to the gate. |
+| Evidence observer | A named caller with the `evidence_observer` role. It may submit complete terminal evidence on `/complete` or `/abort`; the server records `observed_by`, and a lease owner cannot self-attest. |
+| Feasibility | Declared hard constraints and the optional card-form policy. It does not check freshness; freshness belongs to the gate. |
 | Gap | Declared free memory minus measured free memory. A positive gap means the declared view overstates free capacity. |
-| Lease | An occupancy contract with an immutable pod, device, and placement identity, a start time, and one terminal state. |
+| Lease | An occupancy contract with immutable pod, device, and placement identity, a start time, one current state, an append-only transition history, and one terminal state. |
+| Lease transition (`LeaseTransition`) | One recorded lease state change: sequence, previous and resulting state, operation, transition time, and idempotency key when present. Terminal evidence is stored separately on the lease. |
 | Margin | Extra free memory required by the gate beyond the pod request. It absorbs measurement noise and small undeclared allocations. |
 | Measured state | The device view: free and used memory read from the GPU, with a sample timestamp and freshness flag. |
-| Pre-bind gate | The check that rejects a missing, stale, future, or short measured sample before a pod is bound. |
-| Reclaim | The transition that ends a pending lease by timeout, or ends an active lease only after pod-gone and device-release evidence, and returns capacity once. |
+| Pending lease | A lease before activation. It may expire at timeout unless it accepted a bound Pod, device, or claim identity; after that binding it requires release evidence before terminalization. |
+| Pod-gone | The bound Pod reached a terminal phase (`Succeeded` or `Failed`) or the API confirmed the bound Pod UID is absent or replaced. A still-present Pod with a deletion timestamp is not Pod-gone. |
+| Pre-bind gate | The check that rejects a missing, stale, future, or short measured sample before a pod is bound, followed by declared provenance, optional declared freshness, and optional measured slice accounting. |
+| Reclaim | The idle-timeout path for pending leases. It returns capacity once; active leases are never timer-reclaimed and end only through an evidence-gated terminal transition. |
 | Snapshot | An immutable copy of card state and telemetry at one instant. |
-| Stale telemetry | A measurement older than the configured maximum age, or one with a missing timestamp. The gate rejects it. |
+| Stale telemetry | A measurement older than the configured maximum age, missing a sample timestamp, or later than the decision clock. The gate rejects it. |
+| Terminal evidence | Pod-gone and device-release observations with a valid non-future timestamp and matching lease identity. Incomplete or invalid evidence leaves capacity committed. |
 | Terminal state | An absorbing lease state that returns capacity and cannot be reused: released, expired, or failed. |
+| Transition history (`TransitionHistory`) | The ordered, append-only list of a lease's `LeaseTransition` records (`transition_history`). It persists with the lease, a replay returns the recorded transition instead of appending another entry, and a terminal state has no outgoing transition. See [lease-state-machine.md](architecture/lease-state-machine.md). |
 | Validation surface | `docs/scope.md` plus the active documents it lists. Other pages are historical records. |

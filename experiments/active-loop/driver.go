@@ -44,6 +44,22 @@ const (
 	ownerCallerToken    = "owner-token"
 	observerCallerToken = "observer-token"
 	readerCallerToken   = "reader-token"
+
+	// Matched-control settings for the two arms. Freshness, fresh activation,
+	// named callers, and evidence maximum age are aligned so the timer and
+	// evidence arms differ only in terminal evidence policy and the active
+	// identity policy that supports it. The summary reports both arms and the
+	// remaining difference so the comparison cannot silently drift.
+	timerArmRequireFreshness           = true
+	timerArmRequireFreshActivation     = true
+	timerArmNamedCallers               = true
+	timerArmRequireTerminalEvidence    = false
+	timerArmActiveIdentityPolicy       = false
+	evidenceArmRequireFreshness        = true
+	evidenceArmRequireFreshActivation  = true
+	evidenceArmNamedCallers            = true
+	evidenceArmRequireTerminalEvidence = true
+	evidenceArmActiveIdentityPolicy    = true
 )
 
 type fakeClock struct {
@@ -160,18 +176,27 @@ func newTimerOnlyAdmissionEnvironment(clock *fakeClock, source *deterministicCar
 	}
 	// Explicit experiment baseline: release evidence is disabled and the idle
 	// timer may expire active leases. Production serve and the active handler
-	// force the evidence requirement.
+	// force the evidence requirement. Freshness, fresh activation, named
+	// callers, and the evidence maximum age are aligned with the active arm so
+	// the comparison isolates evidence-gated release; the active identity
+	// policy stays disabled because it is part of the evidence rules.
 	if err := store.SetRequireTerminalEvidence(false); err != nil {
 		return nil, fmt.Errorf("set timer baseline evidence policy: %w", err)
+	}
+	callers := deterministicCallers()
+	if !timerArmNamedCallers || len(callers) == 0 {
+		return nil, fmt.Errorf("timer baseline requires named callers")
 	}
 	handler, err := admission.NewHandler(admission.Config{
 		Store:                   store,
 		Gate:                    deterministicGate(),
 		Checker:                 feasibility.Checker{},
 		Cards:                   source,
-		RequireFreshness:        true,
-		RequireTerminalEvidence: false,
-		Callers:                 deterministicCallers(),
+		RequireFreshness:        timerArmRequireFreshness,
+		RequireFreshActivation:  timerArmRequireFreshActivation,
+		RequireTerminalEvidence: timerArmRequireTerminalEvidence,
+		EvidenceMaxAgeMillis:    lease.DefaultEvidenceMaxAgeMillis,
+		Callers:                 callers,
 		Now:                     clock.Now,
 	})
 	if err != nil {
@@ -189,14 +214,21 @@ func newTimerOnlyAdmissionEnvironment(clock *fakeClock, source *deterministicCar
 }
 
 func newActiveAdmissionHandler(store *lease.Store, clock *fakeClock, source *deterministicCardSource) (*admission.Handler, error) {
+	callers := deterministicCallers()
+	if !evidenceArmNamedCallers || len(callers) == 0 {
+		return nil, fmt.Errorf("active arm requires named callers")
+	}
 	handler, err := admission.NewActiveHandler(admission.Config{
-		Store:                store,
-		Gate:                 deterministicGate(),
-		Checker:              feasibility.Checker{},
-		Cards:                source,
-		Callers:              deterministicCallers(),
-		EvidenceMaxAgeMillis: lease.DefaultEvidenceMaxAgeMillis,
-		Now:                  clock.Now,
+		Store:                   store,
+		Gate:                    deterministicGate(),
+		Checker:                 feasibility.Checker{},
+		Cards:                   source,
+		RequireFreshness:        evidenceArmRequireFreshness,
+		RequireFreshActivation:  evidenceArmRequireFreshActivation,
+		RequireTerminalEvidence: evidenceArmRequireTerminalEvidence,
+		Callers:                 callers,
+		EvidenceMaxAgeMillis:    lease.DefaultEvidenceMaxAgeMillis,
+		Now:                     clock.Now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create active admission handler: %w", err)

@@ -198,7 +198,7 @@ its `kind-active-loop-artifacts` bundle for 30 days.
 | `admission_outage_fail_closed` | Admission Service outage fails the extender closed with `lease_unavailable` and prioritize 503; a gated Pod keeps its gate without a lease and binds after recovery |
 | `succeeded_pod_complete` | A terminating GPU Pod using the in-cluster extender image reaches `Succeeded`; observer `/complete` reaches `released`, increments the complete action once, and removes the live lease |
 | `observer_hydration_after_pod_gone` | After Pod deletion and observer restart, the observer hydrates the live lease from `GET /live-leases` (`pod_id`, `pod_bound_millis`) and terminalizes it after a fresh release observation; missing hydration fields fail the scenario instead of producing a pending scenario |
-| `admission_restart_state` | Admission restarts preserve a bound-pending lease, an active lease, and a terminal lease with Pod identity, placement, and capacity accounting; a second live lease stays rejected until the terminal state returns capacity |
+| `admission_restart_state` | Admission restarts preserve a bound-pending lease, an active lease, and a terminal lease with Pod identity, placement, and capacity accounting; a second live lease stays rejected until the terminal state returns capacity; `/status` reports the persisted `transition_history` for the reserve, activate, and complete chain across the restart while `/live-leases` omits `transition_history` |
 | `persistent_journal` | The admission Deployment mounts its journal on a persistent hostPath or PersistentVolumeClaim, the journal file or claim exists, and a terminal lease survives a fresh admission restart |
 | `collector_fixture_telemetry` | The fixture feed uses the collector image, writes a fresh shared snapshot with the configured card ID, UUID/PCI identity, explicit declared provenance, and `declared_source: static-capacity`; admission and extender readiness accept it and the release snapshot carries the declared source |
 | `unsatisfiable_unscheduled_timeout` | An unscheduled Pod holding an active lease is deleted after the gate controller's positive `-unscheduled-timeout`; release remains blocked until fresh evidence, capacity remains occupied while blocked, and a new Pod reuses capacity after evidence-gated release |
@@ -238,18 +238,20 @@ and failure logs.
 ## Cleanup
 
 The run records ownership while it creates resources. `ensure_namespace_owned`
-only marks the namespace as created when `kubectl create namespace` succeeds,
-and `record_resource_ownership` marks scheduler cluster roles, bindings, the
+only marks the namespace as created when `kubectl create namespace` succeeds.
+`record_resource_ownership` marks scheduler cluster roles, bindings, the
 journal PersistentVolume, and the journal PersistentVolumeClaim as owned only
-when they did not already exist. Unless `KEEP_RESOURCES=1`, cleanup uninstalls
-the Helm release, deletes only owned cluster-scoped resources and the owned
-journal claim/volume, and deletes the namespace only when this run created it.
-A pre-existing namespace and unrelated cluster-scoped resources are preserved.
-`test_cleanup.sh` exercises this contract with fake `kubectl` and `helm`
-commands and is run by `test/release/run.sh`.
+when they did not already exist.
+
+Unless `KEEP_RESOURCES=1`, cleanup uninstalls the Helm release, deletes only
+owned cluster-scoped resources and the owned journal claim and volume, and
+deletes the namespace only when this run created it. A pre-existing namespace
+and unrelated cluster-scoped resources are preserved. `test_cleanup.sh`
+exercises this contract with fake `kubectl` and `helm` commands and is run by
+`test/release/run.sh`.
+
 Unless `KEEP_CLUSTER=1` or `KEEP_RESOURCES=1`, a cluster created by the script
-is deleted on exit.
-With `SKIP_CLUSTER_CREATE=1` the script only exports the existing cluster
-kubeconfig and never deletes that cluster. On failure the script dumps Pods,
-events, workloads, Helm state, logs for every Deployment and DaemonSet, and
-port-forward logs before cleanup and exits non-zero.
+is deleted on exit. With `SKIP_CLUSTER_CREATE=1` the script only exports the
+existing cluster kubeconfig and never deletes that cluster. On failure the
+script dumps Pods, events, workloads, Helm state, logs for every Deployment and
+DaemonSet, and port-forward logs before cleanup and exits non-zero.

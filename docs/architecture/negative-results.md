@@ -1,24 +1,27 @@
 # Active negative results ledger
 
-> Status: index of negative findings ｜ last updated: 2026-12-22.
+> Status: index of negative findings ｜ last updated: 2026-12-31.
 >
 > This page collects results that did not meet their pre-registered criteria or
 > expose a careful boundary. They remain part of the active evidence and get the
 > same space as positive claims. Each entry links the full page and the test
 > that keeps the result from drifting.
 
-## Current snapshot (2026-12-22)
+## Current snapshot (2026-12-31)
 
-- **Ledger:** 43 active entries. They cover pre-registered experiment negatives
+- **Ledger:** 46 active entries. They cover pre-registered experiment negatives
   (dense, noise, fairness, hold-safe, lifecycle, binding freshness, and related
-  sweeps), contract-model/refinement/closure boundary rows, and
-  controller/admission/restart/fault-matrix limits.
-- **Newest rows:** `contract-refinement-v4`, `contract-model-v7`,
-  `contract-closure-matrix`, `two-phase-local-flow`, and
-  `controller-reset-faults`; all are bounded/local/synthetic checks.
+  sweeps), contract-model/refinement/closure boundary rows,
+  controller/admission/restart/fault-matrix limits, the single-node platform
+  negatives, and the active-loop timer-baseline correction.
+- **Newest rows:** the single-node WDDM collect run, the WDDM/WSL2 touch
+  probes, and the active-loop timer-baseline confound correction; all remain
+  local, synthetic, or platform-limited checks.
 - **Rule:** a negative result is not a defect to hide and is not upgraded into
   a positive claim. It stays in this ledger until new evidence changes the
-  result; every row keeps its full page link and drift-pinning test.
+  result; every row keeps its full page link and drift-pinning test. Existing
+  frozen platform result archives, touch-probe bytes, and earlier negative
+  rows are not rewritten when a qualification is added here.
 
 | Area | Negative or bounded result | Full page | Pinned by |
 |---|---|---|---|
@@ -65,6 +68,9 @@
 | Contract refinement v4 | Nine fixed exported-API traces only (5 contract, 4 legacy/entry-clock controls); temporary files and in-process HTTP recording; no exhaustive refinement relation, state-space traversal, production model checking, or real Kubernetes/kubelet/GPU/CDI/cluster | [contract-refinement-v4](../../evidence/contract-refinement-v4.md) | `TestFrozenContractRefinementV4Artifact` and `TestContractRefinementV4MatrixAndNegativeControls` |
 | Two-phase local flow adapter | Library plus opt-in local flow adapter/CLI only; in-memory directory/lease state and a temporary snapshot file; no deployed controller, real Eviction API/TOCTOU, kubelet, or cluster; default flow transcript unchanged | [two-phase-local-flow](../../evidence/two-phase-local-flow.md) | `TestRunDeterministicClosure` and `TestRunWithOptionsTwoPhaseEvictionOptIn` |
 | Process kill/restart and reservation fault tests | Single-host local evidence only; see the boundary bullets below | [admission-restart](../../evidence/admission-restart.md) | `TestAdmissionProcessRestart`; `reset_identity_test.go`; `reset_fault_test.go`; `TestControllerResetFaultMatrix` tests |
+| Single-node WDDM collect | The 2026-12-28 Windows/WDDM collect run found zero actual allocation failures: declared-only admitted 12 measured-shortfall requests and every grid allocation succeeded; the 512 MiB gate rejected 21 allocations that succeeded. This is a negative platform result, not a gate contract failure | [RESULTS](../../experiments/single-node/RESULTS.md) | `hack/verify-active-evidence.sh`; `experiments/single-node/test_single_node.py` |
+| Single-node touch probes | Page-touched probes on Windows/WDDM and WSL2 still overcommitted: the single failure cell succeeded on both, with committed 6144 MiB and 2850 MiB and 2876 MiB measured free, and no actual failure or `H=0` control ran. WDDM and WSL2 are not claim-grade platforms; raw outputs and frozen metadata are not rewritten | [RESULTS](../../experiments/single-node/RESULTS.md) | `hack/verify-active-evidence.sh`; `experiments/single-node/test_render_results.py` |
+| Active-loop timer baseline | The earlier timer-versus-evidence comparison mixed activation freshness: the timer arm used legacy defaults with `RequireFreshActivation=false` while the evidence arm used `NewActiveHandler` with it enabled. The timer arm now enables fresh activation and named callers; terminal evidence and the active identity policy remain the intentional difference and the summary records both arms. Metric rows and CSV digest are unchanged; the summary digest changed to `7838a45344a09cac20014d396a3d9a63de161aa4fb3e8f0dbcacd3f44cedac75`. Existing platform archives stay unchanged | [active-loop README](../../experiments/active-loop/README.md) | `TestActiveLoopDeterminismAndPins`; `TestTimerBaselineMatchesActiveFreshnessControls`; `hack/verify-active-docs.sh` |
 
 **Process kill/restart and reservation fault-test boundaries.**
 
@@ -81,6 +87,13 @@
 
 A supported mechanism can fail a criterion or carry a visible cost. The active
 repository reports both without turning an exploratory difference into a win.
+Synthetic and platform-limited results stay in their classes; the native Linux
+claim-grade run and the long-lived external boundaries remain unclosed in
+[open-boundaries.md](open-boundaries.md). The timer-baseline correction changes
+the baseline configuration and summary audit flags, not the frozen WDDM/WSL2
+results or the native boundary.
+
 New negative results should be added here when an evidence page records one.
-Archive-only weakness ledgers at `docs/design/competitive-weakness-ledger.md` in
-`gpu-sched-helper@6e7bbd63` are a reading reference only, not active evidence.
+Archive-only weakness ledgers at
+`docs/design/competitive-weakness-ledger.md` in `gpu-sched-helper@6e7bbd63`
+are a reading reference only, not active evidence.

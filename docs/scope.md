@@ -1,6 +1,6 @@
 # Project scope
 
-> Status: active scope ｜ Last updated: 2026-12-30
+> Status: active scope ｜ Last updated: 2026-12-31
 
 This repository is a research prototype for one narrow question: on a shared
 GPU card, can a binding-time decision use fresh measured memory instead of the
@@ -25,23 +25,25 @@ Two properties define the active scope.
    reused or resurrected.
 
 On the active CLI path, `extender` rejects a disabled gate and a non-positive
-max age; `serve` requires fresh telemetry, rejects request-supplied cards,
+max age. `serve` requires fresh telemetry and rejects request-supplied cards. It
 requires named callers with at least one non-observer creator and one
-`evidence_observer`, requires a bound non-empty `pod_uid` for active admission
-and activation, records the authenticated observer as `observed_by`, and
-requires Pod-gone plus device-release evidence with matching identity before an
-active lease terminalizes; active leases are not timer-reclaimed. Admission
-rejects invalid scheduled windows before any lease state or journal revision
-changes, reports an idempotent create replay that resolves to a terminal lease
-distinctly so a controller can choose a fresh request ID, and preserves
-`pod_bound_millis` in lease status views so bound-pending timeouts use the bind
-time. The active
-path rejects open/shared-token authentication; legacy `NewHandler`/`OpenStore`
-compatibility paths retain reduced enforcement and are outside the active
-claim. `recover` requires a positive max age and a fresh snapshot, an active
-store open persists the strict terminal-evidence and active identity policies
-when an existing journal holds active leases, and library compatibility entry
-points with reduced enforcement are frozen historical material.
+`evidence_observer`, a bound non-empty `pod_uid` for active admission and
+activation, and records the authenticated observer as `observed_by`.
+
+An active lease terminalizes only after Pod-gone plus device-release evidence
+with matching identity; active leases are not timer-reclaimed. Admission rejects
+invalid scheduled windows before any lease state or journal revision changes.
+An idempotent create replay that resolves to a terminal lease is reported
+distinctly so a controller can choose a fresh request ID. Lease status views
+preserve `pod_bound_millis` so bound-pending timeouts use the bind time.
+
+The active path rejects open and shared-token authentication. Legacy
+`NewHandler`/`OpenStore` compatibility paths retain reduced enforcement and are
+outside the active claim. `recover` requires a positive max age and a fresh
+snapshot. Opening an active store persists the strict terminal-evidence and
+active identity policies when an existing journal holds active leases. Library
+compatibility entry points with reduced enforcement are frozen historical
+material.
 
 The supported deployment is a single node with one GPU. The single-node
 integration uses a fresh telemetry snapshot, the standard kube-scheduler
@@ -67,50 +69,76 @@ boundary.
 deployable. Active engineering scope includes active-loop image build
 (`extender`, `lease-controller`, `lease-gate-controller`, and `collector`),
 Helm `activeLoop` packaging and deployment, and packaged build/Helm/kind
-functional verification. Helm `activeLoop` is the supported installer with
-named callers, a persistent admission journal, the strict lease-aware
-extender, the lease-gate controller and webhook with TLS, an independent
-observer with separate reader and evidence-observer credentials, and a
-collector sharing one atomic telemetry snapshot volume. Deployment accepts
-digest references (`repository@sha256:...`), and the chart accepts digest-pinned
-component references. The release image matrix keeps a fifth frozen
-compatibility image, `dra-driver`, alongside the four active-loop images
-(`extender`, `lease-controller`, `lease-gate-controller`, and `collector`); it
-is built, packaged, tested, and released for repository continuity but is not
-part of the active-loop support or claim. GitHub release packaging, signing,
-and publication are active owner-gated engineering work governed by
-`RELEASE.md` and require per-release owner approval; registry publication is a
-separate owner-gated workflow. A published registry image requires a recorded
-digest, signature, SBOM, and provenance, and no published digest is claimed
-until the owner-gated workflow runs and verifies it. Release environment
-approval gates asset attachment and registry pushes. Structural OpenSSF
-Scorecard limits (repository age, missing external reviewers, absent external
-contributors) are recorded as limits rather than gamed. Kustomize remains a
-legacy admission-only sample and is not a closed-loop installation claim.
-Supply-chain certification remains outside scope; DRA, MIG, multi-node, and HA
-remain frozen. The prepared native
-closed-loop harness targets the same contracts with a declared
-`static-capacity` source (allocator state requires explicit allocator
-identity), a persistent journal path, one live lease per card, webhook
-scheduler enrollment, and a collector-owned shared snapshot; it remains
-owner-gated and unrun.
+functional verification.
 
-Required CI runs root `golangci-lint`, validates the active package list in
-`hack/active-packages.txt` (every entry must exist and contain Go files, and a
-new entry is picked up by `hack/verify-active.sh`), the active loopback smoke,
-the single-node protocol tests, the single-node environment runner self-tests,
-the result hashes with pinned manifests and raw-row cross-checks, renderer
-tests, generated paper numbers, the observability and dashboard static tests,
-the observability asset checks and Prometheus rule unit tests, provenance
-status/navigation locks, the kube-scheduler plugin module (untagged and `k8s`
-tag), DRA driver module, and etcd backend unit tests, shell syntax for all
-tracked shell scripts, Helm chart render fixtures (`hack/verify-chart.sh`),
-image-reference pinning (`hack/verify-image-pins.sh`), release version
-synchronization (`hack/verify-chart-version.sh`), and lightweight naming,
-sensitive, link, and docs checks. Tool versions and Python dependencies are
-pinned. Historical experiment reproduction, real etcd
-integration, and the broader historical asset checks run in a non-required
-historical job.
+Helm `activeLoop` is the supported installer. It deploys named callers, a
+persistent admission journal, the strict lease-aware extender, the lease-gate
+controller and webhook with TLS, an independent observer with separate reader
+and evidence-observer credentials, and a collector sharing one atomic telemetry
+snapshot volume. Deployment accepts digest references
+(`repository@sha256:...`), and the chart accepts digest-pinned component
+references.
+
+The release image matrix keeps a fifth frozen compatibility image, `dra-driver`,
+alongside the four active-loop images (`extender`, `lease-controller`,
+`lease-gate-controller`, and `collector`). It is built, packaged, tested, and
+released for repository continuity but is not part of the active-loop support
+or claim.
+
+GitHub release packaging, signing, and publication are active owner-gated
+engineering work governed by `RELEASE.md` and require per-release owner
+approval. Registry publication is a separate owner-gated workflow. A published
+registry image requires a recorded digest, signature, SBOM, and provenance; no
+published digest is claimed until the owner-gated workflow runs and verifies
+it. Release environment approval gates asset attachment and registry pushes.
+Structural OpenSSF Scorecard limits (repository age, missing external reviewers,
+absent external contributors) are recorded as limits rather than gamed.
+Kustomize remains a legacy admission-only sample and is not a closed-loop
+installation claim. Supply-chain certification remains outside scope; DRA, MIG,
+multi-node, and HA remain frozen.
+
+The prepared native closed-loop harness targets the same contracts with a
+declared `static-capacity` source (allocator state requires explicit allocator
+identity), a persistent journal path, one live lease per card, webhook scheduler
+enrollment, and a collector-owned shared snapshot. It remains owner-gated and
+unrun.
+
+Required CI is the `ci` workflow; its `ci gate` job aggregates `build and
+test`, `modules and provenance`, `repository guards`, `image matrix build and
+smoke`, `dco sign-off` (pull requests only), and `kind active-loop chart`.
+
+The build job validates the active package list in `hack/active-packages.txt`.
+It runs package format, vet, build, and race tests, the short active load run,
+root `golangci-lint`, the fuzz smoke, the demo check, the local loopback smoke,
+and the single-node protocol and environment-runner tests. It also runs the
+observability and dashboard static tests, the observability asset, rule, and
+rule unit checks, and the active evidence check.
+
+The modules job runs provenance status and navigation locks, the kube-scheduler
+plugin module (untagged and `k8s` tag), the DRA driver module, the etcd backend
+unit tests, and nested-module lint.
+
+The guards job runs the pull-request source guard; naming, sensitive, link, and
+active-docs checks; ruleset and layout guards; action, chart-version, and
+image-reference pin guards with self-tests; and the workflow pip pin check. It
+also runs actionlint, markdownlint, the documentation style check, and a strict
+MkDocs build with pinned Python dependencies. Helm chart render fixtures
+(`hack/verify-chart.sh`), the license check, and shell syntax checks run here.
+
+The images job builds every active-loop image with BuildKit (no push). It checks
+the non-root user, OCI labels, and entrypoint/version/help smoke paths, verifies
+digest-pinned references, and runs release helper tests.
+
+The active-loop job builds the image matrix and installs the packaged Helm
+`activeLoop` chart in a single-node kind cluster with synthetic telemetry and
+device-release fixtures. It then verifies the exact scenario manifest. Tool
+versions and Python dependencies are pinned.
+
+Historical experiment reproduction, real etcd integration, full-module vet/race,
+release tooling, Helm lint/template, and kustomize checks run in the
+non-required historical job. `.github/workflows/active-loop-e2e.yml` re-runs the
+same packaged kind smoke on a weekly schedule and manual dispatch; the required
+push and pull-request authority is the `ci` job `kind active-loop chart`.
 
 ## Frozen areas
 
@@ -143,6 +171,10 @@ Only these files define current claims and status:
 - `experiments/single-node/README.md` and `RESULTS.md`: preregistered
   single-node protocol, including the native closed-loop deployment phase, and
   the first collect run.
+- `docs/architecture/closed-loop-trace.md` and
+  `docs/architecture/open-boundaries.md`: hop-by-hop closed-loop
+  implementation, test, kind, and native mapping, and the long-lived external
+  validation boundaries.
 - `docs/adr/0027-active-single-node-closed-loop.md`,
   `docs/adr/0028-closed-loop-evidence-and-recovery.md`,
   `docs/adr/0029-deployable-active-loop.md`, and
@@ -164,7 +196,7 @@ boundary; the experiment READMEs and paper point here.
 | Evidence class | Artifact | Command | Digest | Owner | Claim class | What it establishes | Limits |
 |---|---|---|---|---|---|---|---|
 | Deterministic core and bounded model | `experiments/active-contract-model/data/active-contract-model.csv`; `experiments/active-contract-model/data/summary.txt` | `bash hack/verify-active.sh`; `go test ./experiments/active-contract-model`; `make demo` | `active-contract-model.csv=7524d44bf47a05fe3a4cd381c39f6d6c51fbf21f3198c0004e454222cd4a16f8` | required CI | contract-level | C1-C3 rules, production conformance and refinement witnesses, fuzz/concurrency checks, loopback active path, reference simulation | The bounded model is a finite abstract check plus refinement tests, not a proof; simulation is not empirical evidence |
-| Deterministic synthetic active loop | `experiments/active-loop/active-loop.csv`; `experiments/active-loop/summary.txt` | `go test ./experiments/active-loop`; `go run ./experiments/active-loop` | `active-loop.csv=b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803` | required CI | synthetic-functional | Production admission, lease, and journal accounting with a fake clock, synthetic scheduler driver, and synthetic observer/device-release source | Functional wiring and accounting only. Not claim-grade out-of-memory evidence; no wall-clock, scheduler, kubelet, driver, or GPU claim |
+| Deterministic synthetic active loop | `experiments/active-loop/active-loop.csv`; `experiments/active-loop/summary.txt` | `go test ./experiments/active-loop`; `go run ./experiments/active-loop` | `active-loop.csv=b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803`; `summary.txt=7838a45344a09cac20014d396a3d9a63de161aa4fb3e8f0dbcacd3f44cedac75` | required CI | synthetic-functional | Production admission, lease, and journal accounting with a fake clock, synthetic scheduler driver, and synthetic observer/device-release source; freshness, fresh activation, and named callers are matched across arms, and the summary records the remaining evidence-policy difference | Functional wiring and accounting only. Not claim-grade out-of-memory evidence; no wall-clock, scheduler, kubelet, driver, or GPU claim |
 | Kind functional wiring | `test/e2e/active-loop/run.sh`; `.github/workflows/active-loop-e2e.yml`; required `ci` job `kind active-loop chart` | `bash test/e2e/active-loop/run.sh` | not pinned (runtime scenario manifest retains commit and image digests) | required CI workflow | functional-wiring | Packaged Helm `activeLoop` chart with admission persistent journal, strict extender, lease-gate controller webhook, observer, collector, and shared telemetry fixture on one kind node with synthetic telemetry and device-release snapshots | Functional wiring only. No GPU, no real device release, not claim-grade out-of-memory evidence, and not paper input |
 | Deterministic active failure matrix | `experiments/active-faults/active-faults.csv`; `experiments/active-faults/summary.txt` | `go test ./experiments/active-faults` | `active-faults.csv=65b21c8f2e07be8cae7c748072c8cc7c616b1d0a0b23acd47a9d5aaf19dde77a`; `summary.txt=d784f89f38785d9d8995e3a81d7ea891d4d91ffe9511ad496bda785b72a775ed` | required CI | deterministic-fault | Production active lease and admission fail-closed behavior for read-only journal directory, truncated or corrupt journal tail, busy writer lock, clock rollback, backup/restore, compaction, and restart recovery | Local deterministic fault injection only. No GPU, real crash, power loss, filesystem failure, scheduler, kubelet, or claim-grade claim |
 | Active loopback load and soak | runtime-generated CSV/summary under the output directory (not pinned) | `make load-active`; `make load-active-soak`; `go test ./experiments/active-load` | not pinned (timing and host metadata vary) | required CI smoke and nightly soak | timing-loopback | Concurrent production active admission HTTP traffic over a real file journal with compaction, restart, lease ID bounds, and descriptive latency, throughput, journal, memory, and descriptor metrics | Timing and loopback only. Host-dependent, no absolute latency threshold, no GPU, scheduler, kubelet, driver, or claim-grade claim |
@@ -196,6 +228,14 @@ because its raw preflight and k3s smoke logs were never kept. See
 `experiments/single-node/RESULTS.md` for the evidence erratum and negative-result
 metrics.
 
+The active-loop and active-faults artifacts sit beside their runners and are
+hash-pinned by their package tests and required guards rather than
+`artifactmeta/v1` sidecars. Any deterministic state-machine checks added under
+`experiments/` remain deterministic contract evidence; they do not upgrade
+synthetic or deterministic results into native Linux claim-grade evidence. The
+native Linux claim-grade collect, cluster, and closed-loop phases remain
+owner-gated and unrun.
+
 The single-node harness also provides a lease-only command for platform-limited
 WSL2 functional checks. It runs only the 10 paired lease trials, writes no gate
 grid, and records `mode: "lease-only"`, `claim_grade: false`, and
@@ -208,27 +248,33 @@ run recorded functional k3s smoke and lease-only checks there with
 so only stage status is recorded. It does not change the claim-grade boundary.
 
 The first collect run (2026-12-28, RTX 4060 Laptop, Windows/WDDM) found no
-actual allocation failures: declared-only admitted 12 measured-shortfall
-requests and every grid allocation succeeded; the gate at a 512 MiB margin
-rejected 21 allocations that succeeded in that test. This is a negative
-platform result and limits the claim; see
-`experiments/single-node/RESULTS.md`. A later touched-page probe on both
-Windows/WDDM and WSL2 still overcommitted and produced no actual failure
-(the touch amendment was registered on 2026-12-28 before those probes; the
-cluster startup-failure criteria were registered on 2026-12-29 before any
-cluster run), so the claim-grade failure experiment requires a native Linux
-single-GPU host. The cluster lease harness is prepared with named owner/observer
-callers and a bind-before-activate Pod UID flow, but the cluster phase and
-native Linux run remain unrun. The default HTTP extender applies the measured
-gate only and never creates a lease; the opt-in ADR 0027 closed-loop mode adds
-live-lease overlay, strict lease matching, a scheduling-gate controller, and
-an independent observer, tested through deterministic synthetic and component
-flows. The kind active-loop smoke (`test/e2e/active-loop/run.sh`) also
-exercises the production scheduler, gate controller, and observer with
-synthetic telemetry and device-release snapshots; it is functional wiring
-evidence only. The native Linux closed-loop deployment phase is pre-registered
-in `experiments/single-node/README.md`, but it is owner-gated and unrun; it
-would use production components and real node telemetry. The optional
+actual allocation failures. Declared-only admission admitted 12
+measured-shortfall requests, and every grid allocation succeeded. The gate at a
+512 MiB margin rejected 21 allocations that succeeded in that test. This is a
+negative platform result and limits the claim; see
+`experiments/single-node/RESULTS.md`.
+
+A later touched-page probe on Windows/WDDM and WSL2 still overcommitted and
+produced no actual failure. The touch amendment was registered on 2026-12-28
+before those probes; the cluster startup-failure criteria were registered on
+2026-12-29 before any cluster run. The claim-grade failure experiment therefore
+requires a native Linux single-GPU host.
+
+The cluster lease harness is prepared with named owner and observer callers and
+a bind-before-activate Pod UID flow, but the cluster phase and native Linux run
+remain unrun. The default HTTP extender applies the measured gate only and never
+creates a lease.
+
+The opt-in ADR 0027 closed-loop mode adds live-lease overlay, strict lease
+matching, a scheduling-gate controller, and an independent observer. It is
+tested through deterministic synthetic and component flows. The kind active-loop
+smoke (`test/e2e/active-loop/run.sh`) also exercises the production scheduler,
+gate controller, and observer with synthetic telemetry and device-release
+snapshots; it is functional wiring evidence only.
+
+The native Linux closed-loop deployment phase is pre-registered in
+`experiments/single-node/README.md`, but it is owner-gated and unrun. It would
+use production components and real node telemetry. The optional
 `plugins/kube-scheduler` adapter also has a code-level Reserve/PreBind/Bind
 handoff test (`TestActiveRemoteAdapterClosedLoopLifecycle`), but none of these
 paths is the claim-grade native Linux deployment result.

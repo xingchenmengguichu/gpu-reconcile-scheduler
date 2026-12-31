@@ -9,7 +9,8 @@ import (
 )
 
 // Weights controls the contribution of each signal. A zero weight removes the
-// signal; if every weight is zero the score is zero.
+// signal; if every weight is zero or the weight sum is not finite and positive,
+// the score is zero.
 type Weights struct {
 	Interference float64
 	// Gap penalizes a card whose declared free memory overstates the measured
@@ -30,18 +31,16 @@ type Scorer struct {
 	// full-card leases and rejects empty/unknown forms with a zero score.
 	FormPolicy feasibility.FormPolicy
 	// SensitiveUsedUnknown opts into a conservative interpretation of a zero
-	// SensitiveUsedMiB on a non-sensitive pod. model.Card cannot distinguish
-	// "the collector reported no sensitive work" from "sensitive attribution
-	// was not reported"; the default false preserves the existing one-way
-	// policy (zero is treated as no sensitive occupancy). When true and
-	// SensitiveUsedMiB is zero, MeasuredUsedMiB is used as the upper bound on
-	// possible sensitive occupancy.
+	// SensitiveUsedMiB on a non-sensitive pod. The default treats zero as no
+	// sensitive occupancy; when true, zero falls back to MeasuredUsedMiB as the
+	// upper bound on possible sensitive occupancy.
 	SensitiveUsedUnknown bool
 }
 
 // Score returns a 0..100 score for placing the pod on the card. A card that
 // cannot hold the request, an invalid card, or a malformed request scores 0,
-// so a score never overrides a hard constraint.
+// so a score never overrides a hard constraint. Negative and non-finite
+// weights also score 0 rather than producing an out-of-range value.
 func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 	if card.MemoryMiB <= 0 || card.SliceCount <= 0 || pod.Slices < 0 || pod.MemoryMiB < 0 {
 		return 0
@@ -55,8 +54,8 @@ func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 	if pod.Slices > card.FreeSlices() {
 		return 0
 	}
-	// A score must never override a memory hard constraint. Check both views so
-	// a declared fit on a card with no measured room (or the reverse) scores 0.
+	// Both free views are hard constraints: a declared fit cannot admit a card
+	// with no measured room, and the reverse. The score never hides a shortfall.
 	if pod.MemoryMiB > card.DeclaredFreeMiB || pod.MemoryMiB > card.MeasuredFreeMiB {
 		return 0
 	}
@@ -64,37 +63,53 @@ func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 		return 0
 	}
 
-	// The interference term is a policy input. A sensitive workload prefers a
-	// card with low measured used memory. A non-sensitive workload avoids a
-	// card that already hosts sensitive work, so a later noisy pod cannot undo
-	// an earlier isolation decision.
-	var interference float64
+	interference := s.interferenceScore(pod, card)
+	gap := gapScore(card)
+	packing := packingScore(pod, card)
+	return weightedAverage(s.Weights, interference, gap, packing)
+}
+
+// interferenceScore rewards low measured used memory for a sensitive pod and
+// low measured sensitive occupancy for other pods. The projected sensitive
+// memory is clamped to the card total before the signal is clamped to 0..100.
+func (s Scorer) interferenceScore(pod model.Pod, card model.Card) float64 {
 	if pod.Sensitive {
-		// Compute measured used + pod memory without overflowing int64; the
-		// result is clamped to the card total below.
 		projected := card.MemoryMiB
 		if pod.MemoryMiB <= card.MemoryMiB-card.MeasuredUsedMiB {
 			projected = card.MeasuredUsedMiB + pod.MemoryMiB
 		}
-		interference = clamp(100 - float64(projected)*100/float64(card.MemoryMiB))
-	} else {
-		sensitiveUsed := card.SensitiveUsedMiB
-		if s.SensitiveUsedUnknown && sensitiveUsed == 0 {
-			sensitiveUsed = card.MeasuredUsedMiB
-		}
-		interference = clamp(100 - float64(sensitiveUsed)*100/float64(card.MemoryMiB))
+		return clamp(100 - float64(projected)*100/float64(card.MemoryMiB))
 	}
-	// Both free values are validated to 0..MemoryMiB, so GapMiB cannot
-	// overflow int64 here.
-	gap := clamp(100 - float64(card.GapMiB())*100/float64(card.MemoryMiB))
-	packing := clamp(float64(card.UsedSlices+pod.Slices) * 100 / float64(card.SliceCount))
-	total := s.Weights.Interference + s.Weights.Gap + s.Weights.Packing
+	sensitiveUsed := card.SensitiveUsedMiB
+	if s.SensitiveUsedUnknown && sensitiveUsed == 0 {
+		sensitiveUsed = card.MeasuredUsedMiB
+	}
+	return clamp(100 - float64(sensitiveUsed)*100/float64(card.MemoryMiB))
+}
+
+// gapScore returns a higher signal when declared free memory is closer to
+// measured free memory. Valid cards keep both free values in 0..MemoryMiB, so
+// the subtraction cannot overflow int64.
+func gapScore(card model.Card) float64 {
+	return clamp(100 - float64(card.GapMiB())*100/float64(card.MemoryMiB))
+}
+
+// packingScore returns a higher signal for a fuller card after placement.
+// The request already fits the free slices, so the sum stays within SliceCount.
+func packingScore(pod model.Pod, card model.Card) float64 {
+	return clamp(float64(card.UsedSlices+pod.Slices) * 100 / float64(card.SliceCount))
+}
+
+// weightedAverage normalizes the three 0..100 signals. A degenerate total or a
+// non-finite intermediate result returns 0; the final value is clamped.
+func weightedAverage(weights Weights, interference, gap, packing float64) float64 {
+	total := weights.Interference + weights.Gap + weights.Packing
 	if total <= 0 || math.IsNaN(total) || math.IsInf(total, 0) {
 		return 0
 	}
-	score := (s.Weights.Interference*interference +
-		s.Weights.Gap*gap +
-		s.Weights.Packing*packing) / total
+	score := (weights.Interference*interference +
+		weights.Gap*gap +
+		weights.Packing*packing) / total
 	if math.IsNaN(score) || math.IsInf(score, 0) {
 		return 0
 	}
@@ -105,7 +120,7 @@ func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 // declared/measured free values by total memory so GapMiB and packing
 // arithmetic cannot overflow. It intentionally does not require measured
 // free + used == total because some callers supply partial snapshots with one
-// measured component; the hard-constraint checks above still require both
+// measured component; the hard-constraint checks in Score still require both
 // free views to fit the request.
 func validScoringCard(card model.Card) bool {
 	if card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {

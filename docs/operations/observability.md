@@ -6,7 +6,10 @@
 
 The local stack runs the extender, the reference exporter, an admission
 service with synthetic traffic, Prometheus, Alertmanager, Grafana, and an
-alert sink. It is a demo and a development aid, not a production deployment.
+alert sink. It is a legacy extender/admission demo and a development aid, not
+the `activeLoop` stack and not a production deployment. The active loop does
+not bundle Prometheus, Grafana, or Alertmanager; point an external monitoring
+stack at the active-loop scrape endpoints below.
 
 ## Run
 
@@ -24,14 +27,21 @@ docker compose -f deploy/observability/docker-compose.yaml up -d
 | <http://127.0.0.1:3000> | Grafana (anonymous admin in the demo) |
 
 The admission service uses the synthetic snapshot in
-`deploy/observability/admission/snapshot.json` with margin and sample-age
-checks disabled for the demo. `admission-traffic` posts one admitted pod every
-two seconds to exercise the admission API and its recording rules. The whole
-stack is unauthenticated for local use; do not expose it.
+`deploy/observability/admission/snapshot.json` with `-margin-mib=0` and
+`-max-age=1h`: the margin and sample-age checks stay enabled, with a wide age
+window for the local fixture. It runs
+`-auth-config=/etc/gpu-reconcile-auth/callers.json` with named owner and
+observer callers, so admission API requests
+must send a bearer token (`observability-owner-token` for `admission-traffic`,
+`observability-observer-token` for the observer role). `/metrics`, `/healthz`,
+and `/readyz` stay open. The extender, Prometheus, Alertmanager, and Grafana in
+this demo are unauthenticated for local use; do not expose the stack.
 
 Grafana provisions the Prometheus and Alertmanager datasources and loads the
-dashboards from `deploy/dashboards`. The anonymous admin setting is for the
-local stack only; do not copy it into a shared environment.
+dashboards from `deploy/dashboards`. The Operations dashboard alert list uses
+the Grafana Alertmanager datasource; without one, that panel has no data.
+The anonymous admin setting is for the local stack only; do not copy it into a
+shared environment.
 
 ## Runtime smoke
 
@@ -107,8 +117,8 @@ directory. The script does not accept an executable path.
 
 The Helm `activeLoop` profile deploys the admission service, extender,
 lease-gate controller, observer, and collector as one single-node closed loop.
-Each Deployment or DaemonSet Pod carries the standard scrape annotations, and
-the matching Services expose named ports:
+The four Deployment Pods (admission, extender, lease-gate controller, observer)
+carry the standard scrape annotations, and their Services expose named ports:
 
 | Component | Metrics listener | Service port | Job label |
 |---|---|---|---|
@@ -116,6 +126,13 @@ the matching Services expose named ports:
 | Extender | `:8080/metrics` | `http` | `extender` |
 | Lease-gate controller | `leaseGateController.metricsPort` (default `9094`) | `metrics` | `lease-gate-controller` |
 | Observer | `leaseController.metricsPort` (default `9093`) | `metrics` | `observer` |
+| Collector | none | none | none |
+
+The collector is a DaemonSet that writes the shared telemetry snapshot; it has
+no metrics listener, scrape annotations, or Service. Prometheus observes its
+output through the snapshot-serving components and their metrics. The active
+loop does not install Prometheus, Grafana, or Alertmanager; an external stack
+scrapes these Services and evaluates the chart's PrometheusRule.
 
 Both controller listeners serve `/metrics`, `/healthz`, and `/readyz`. The
 lease-gate controller readiness gauge is `lease_gate_controller_ready`; the
@@ -130,8 +147,22 @@ endpoints. Prometheus Operator skips an endpoint whose named port is absent on
 a Service, so admission and extender keep their `http` scrape and active-loop
 gate-controller and observer Services are scraped through the `metrics`
 endpoint. The chart does not require Prometheus Operator CRDs; the resources
-are optional and disabled by default, and annotation-based discovery works
-without them.
+are optional and disabled by default.
+
+When the ServiceMonitor is disabled, annotation-based Kubernetes discovery
+does not set `job` to the component name. The shipped rules and dashboards
+query `job="admission"`, `job="extender"`, `job="lease-gate-controller"`, and
+`job="observer"`, so add a relabel rule that copies the component label into
+`job`:
+
+```yaml
+relabel_configs:
+  - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+    target_label: job
+```
+
+The Operations dashboard's alert list also needs an Alertmanager datasource in
+Grafana.
 
 `observability.prometheusRule.enabled=true` renders the admission and
 extender/reconcile alert groups in every active-loop render plus the
@@ -158,6 +189,8 @@ docker compose -f deploy/observability/docker-compose.yaml logs alert-sink
 
 - The core exporter is a deterministic scenario, not a controller.
 - The file collector reads `nvidia-smi`; it does not use NVML or DCGM.
-- The compose stack has no authentication except the services' own defaults.
+- The compose admission API requires the named-caller bearer tokens; the rest
+  of the local stack is unauthenticated, and the active loop does not bundle
+  this stack.
 - The stack does not ship long-term storage, HA Alertmanager, or a production
   Grafana configuration.

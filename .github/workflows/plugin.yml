@@ -38,7 +38,6 @@ jobs:
       # injected CardSource. The job runs the module checks so a module-only
       # regression is not hidden behind the root module's build tags.
       - name: Set up Go
-        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
@@ -46,7 +45,6 @@ jobs:
           cache-dependency-path: plugins/kube-scheduler/go.mod
 
       - name: gofmt
-        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         working-directory: plugins/kube-scheduler
         run: |
           files="$(gofmt -l .)"
@@ -57,35 +55,25 @@ jobs:
           fi
 
       - name: go vet
-        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         working-directory: plugins/kube-scheduler
         run: go vet ./...
 
       - name: build
-        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         working-directory: plugins/kube-scheduler
         run: go build ./...
 
       - name: test with race detector
-        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         working-directory: plugins/kube-scheduler
         run: go test -race ./...
 
       - name: go vet with the k8s tag
-        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         working-directory: plugins/kube-scheduler
         run: go vet -tags k8s ./...
 
       - name: build with the k8s tag
-        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         working-directory: plugins/kube-scheduler
         run: go build -tags k8s ./...
 
       - name: test with the k8s tag and race detector
-        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         working-directory: plugins/kube-scheduler
         run: go test -tags k8s -race ./...
-
-      - name: Skip notice
-        if: hashFiles('plugins/kube-scheduler/go.mod') == ''
-        run: echo "plugins/kube-scheduler/go.mod is absent; plugin module checks skipped"

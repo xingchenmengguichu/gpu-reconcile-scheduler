@@ -87,6 +87,35 @@ under the gate when the gate is enabled (applying `-ownership-file`), while a
 disabled gate does not fail readiness solely because cards are stale.
 `/healthz` stays a liveness probe. The Helm chart uses `/readyz` for readiness.
 
+## ActiveLoop profile and RBAC
+
+The Helm `activeLoop` profile sets `schedulerName: gpu-reconcile-scheduler` on
+matching GPU Pods through its mutating webhook, but the chart does not install
+kube-scheduler. The optional manifests in
+[`deploy/scheduler/active-loop`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/deploy/scheduler/active-loop/README.md)
+deploy a dedicated `active-loop-scheduler` with one profile named
+`gpu-reconcile-scheduler`, `--leader-elect=false`, and an extender URL of
+`http://<fullname>.<namespace>.svc.cluster.local:8080/extender`. The extender
+Service is the chart's `<fullname>` Service on port 8080. Keep both
+`nvidia.com/gpu` and `nvidia.com/gpumem` in `managedResources`.
+
+The scheduler's ClusterRole grants informer reads, Pod binding and status
+writes, event writes, delegated token and subject access reviews, and read-only
+`resource.k8s.io` access to `resourceclaims`, `resourceslices`, and
+`deviceclasses` for Kubernetes 1.35. It also binds `system:kube-scheduler` to
+cover permissions that differ across releases, and it grants no Secret access.
+The pod runs non-root with a read-only root filesystem and seccomp
+`RuntimeDefault`; its kubeconfig reads the projected service account token file
+instead of a long-lived token Secret. Pass a digest-pinned kube-scheduler image
+to `bootstrap.sh`; the templates contain no default image.
+
+To reuse an existing scheduler instead, pass `--skip-scheduler`, add the same
+profile and extender block to its `KubeSchedulerConfiguration`, and grant its
+ServiceAccount the same RBAC. Keep `--leader-elect=false` when the existing
+scheduler must not contend for the control-plane kube-scheduler lease. The
+first-install commands are in
+[Install on Kubernetes](../getting-started/install.md#active-loop-profile-activeloop).
+
 ## Pod contract
 
 A GPU pod is identified by a positive request for `nvidia.com/gpu` or
@@ -141,18 +170,20 @@ the `gpu-reconcile/slices` annotation for whole-device requests.
 
 The extender and its standard path accept `-form-policy` (or config
 `form_policy`) with `legacy` (default, omitted) or `strict`. Strict mode keeps
-`timeslice` cards on aggregate slice/memory sharing and treats `whole`/`vgpu`
-cards as exclusive full-card leases: the card must be empty, the pod must
-reserve all card slices (`slices` equal the card slice count), and its memory
-request may be any positive value up to the card capacity (`0 < memory_mib <=
-card memory`). The normal gate margin, freshness, and measured-free check
-still applies to that memory request; the pod no longer has to request total
-card memory. Empty or unknown forms fail with `form_policy`; legacy behavior is
-unchanged.
+`timeslice` cards on aggregate slice and memory sharing. It treats `whole` and
+`vgpu` cards as exclusive full-card leases: the card must be empty, the pod
+must reserve all card slices (`slices` equal the card slice count), and its
+memory request may be any positive value up to the card capacity
+(`0 < memory_mib <= card memory`).
+
+The normal gate margin, freshness, and measured-free check still applies to that
+memory request; the pod no longer has to request total card memory. Empty or
+unknown forms fail with `form_policy`; legacy behavior is unchanged.
+
 The same policy is available in the admission service, plugin core, MCP
 scoring, and kube-scheduler adapter. Telemetry snapshots that omit `form` keep
-their historical `timeslice` default; callers that pass an empty `model.Card.Form`
-directly are rejected in strict mode.
+their historical `timeslice` default; callers that pass an empty
+`model.Card.Form` directly are rejected in strict mode.
 
 ### Live lease visibility for the tagged adapter
 
@@ -184,18 +215,22 @@ classification.
 
 An optional strict ownership manifest (`-ownership-file` on the extender,
 `serve`, and `serve-etcd`; `Config.Ownership` on the adapter) declares each
-canonical card as owned by `dra` or `lease`, with node/card_id/UUID/PCI identity
-matching. It binds identity only, not form or capacity. With it enabled, the
-extender standard path keeps only `lease`-owned snapshot cards and rejects
-caller-supplied DRA/unlisted/conflicting card-API cards; admission rejects new
-creates for non-lease cards with `card_ownership` without mutating the journal
-while preserving idempotent replays/transitions; adapter node cards and
-Filter/Score/Reserve paths (local, remote, and direct) enforce `lease`
-ownership. The DRA driver checks its published cards are `dra`-owned. All
-processes must share the same manifest; a stale or mismatched manifest remains
-a deployment risk because this is a static configuration agreement, not a
-shared atomic occupancy authority. Helm `ownership.file` optionally renders
-the flag; mount the manifest with `extraVolumes`/`extraVolumeMounts`.
+canonical card as owned by `dra` or `lease`, with node, card_id, UUID, and PCI
+identity matching. It binds identity only, not form or capacity.
+
+With it enabled, the extender standard path keeps only `lease`-owned snapshot
+cards and rejects caller-supplied DRA, unlisted, or conflicting card-API cards.
+Admission rejects new creates for non-lease cards with `card_ownership` without
+mutating the journal while preserving idempotent replays and transitions.
+Adapter node cards and Filter/Score/Reserve paths (local, remote, and direct)
+enforce `lease` ownership. The DRA driver checks its published cards are
+`dra`-owned.
+
+All processes must share the same manifest. A stale or mismatched manifest
+remains a deployment risk because this is a static configuration agreement, not
+a shared atomic occupancy authority. Helm `ownership.file` optionally renders
+the flag; mount the manifest with
+`extraVolumes`/`extraVolumeMounts`.
 
 ### Meta victims and the optional inventory
 
@@ -289,5 +324,5 @@ not put a token literal in the scheduler configuration file.
   oversized pod is rejected with `measured_shortfall`. It needs Docker and
   kind; the workflow installs kind and skips with a notice when Docker is
   unavailable. The script itself hard-fails if kind is missing. The current
-  e2e runs with margin 0 and age 0 to isolate the filter and measured-shortfall
-  path; those policies are unit-tested, not cluster-tested.
+  e2e runs with `-margin-mib=0` and `-max-age=30m` to isolate the filter and
+  measured-shortfall path; those policies are unit-tested, not cluster-tested.

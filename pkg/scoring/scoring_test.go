@@ -1,6 +1,7 @@
 package scoring
 
 import (
+	"math"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
@@ -266,5 +267,196 @@ func TestFormPolicyScoring(t *testing.T) {
 				t.Fatalf("legacy score mismatch for %s/%s: got %f want %f", pod.ID, card.ID, got, want)
 			}
 		}
+	}
+}
+
+func TestFormPolicyScoringRejectsOccupiedExclusiveCard(t *testing.T) {
+	card := model.Card{
+		ID: "occupied-whole", Form: model.FormWhole, SliceCount: 8, UsedSlices: 1,
+		MemoryMiB: 8192, DeclaredFreeMiB: 7168, MeasuredFreeMiB: 7168,
+	}
+	pod := model.Pod{ID: "small", Slices: 1, MemoryMiB: 1024}
+	weights := Weights{Interference: 1, Gap: 1, Packing: 1}
+	legacy := Scorer{Weights: weights}
+	if score := legacy.Score(pod, card); score <= 0 {
+		t.Fatalf("legacy occupied whole-card score = %f, want > 0", score)
+	}
+	strict := Scorer{Weights: weights, FormPolicy: feasibility.FormPolicyStrict}
+	if score := strict.Score(pod, card); score != 0 {
+		t.Fatalf("strict occupied whole-card score = %f, want 0", score)
+	}
+	card.Form = model.FormVGPU
+	if score := strict.Score(pod, card); score != 0 {
+		t.Fatalf("strict occupied vgpu-card score = %f, want 0", score)
+	}
+}
+
+func TestScoreExactSignals(t *testing.T) {
+	card := model.Card{
+		ID: "card-0", SliceCount: 10, UsedSlices: 2,
+		MemoryMiB: 10_000, DeclaredFreeMiB: 7_000, MeasuredFreeMiB: 6_000,
+		MeasuredUsedMiB: 4_000, SensitiveUsedMiB: 1_000,
+	}
+	pod := model.Pod{ID: "pod-0", Slices: 3, MemoryMiB: 2_000}
+	cases := []struct {
+		name   string
+		pod    model.Pod
+		weight Weights
+		want   float64
+	}{
+		{
+			name: "sensitive interference", pod: withSensitive(pod, true),
+			weight: Weights{Interference: 1}, want: 40,
+		},
+		{
+			name: "non-sensitive interference", pod: pod,
+			weight: Weights{Interference: 1}, want: 90,
+		},
+		{
+			name: "gap signal", pod: pod,
+			weight: Weights{Gap: 1}, want: 90,
+		},
+		{
+			name: "packing signal", pod: pod,
+			weight: Weights{Packing: 1}, want: 50,
+		},
+		{
+			name: "weighted average", pod: withSensitive(pod, true),
+			weight: Weights{Interference: 1, Gap: 1, Packing: 1}, want: 60,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := (Scorer{Weights: tc.weight}).Score(tc.pod, card)
+			if math.Abs(got-tc.want) > 1e-9 {
+				t.Fatalf("score = %f, want %f", got, tc.want)
+			}
+		})
+	}
+
+	negativeGapCard := model.Card{
+		ID: "negative-gap", SliceCount: 10, MemoryMiB: 10_000,
+		DeclaredFreeMiB: 4_000, MeasuredFreeMiB: 9_000,
+	}
+	if got := (Scorer{Weights: Weights{Gap: 1}}).Score(pod, negativeGapCard); got != 100 {
+		t.Fatalf("clamped negative gap score = %f, want 100", got)
+	}
+}
+
+func withSensitive(pod model.Pod, sensitive bool) model.Pod {
+	pod.Sensitive = sensitive
+	return pod
+}
+
+func TestScoreDegenerateWeights(t *testing.T) {
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1_024}
+	card := model.Card{
+		ID: "card-0", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}
+	cases := []struct {
+		name    string
+		weights Weights
+		want    float64
+	}{
+		{"all zero", Weights{}, 0},
+		{"only gap", Weights{Gap: 1}, 100},
+		{"only packing", Weights{Packing: 1}, 25},
+		{"negative interference", Weights{Interference: -1, Gap: 1}, 0},
+		{"negative gap", Weights{Interference: 1, Gap: -1}, 0},
+		{"negative packing", Weights{Interference: 1, Packing: -1}, 0},
+		{"nan interference", Weights{Interference: math.NaN(), Gap: 1}, 0},
+		{"nan gap", Weights{Gap: math.NaN(), Packing: 1}, 0},
+		{"nan packing", Weights{Interference: 1, Packing: math.NaN()}, 0},
+		{"positive infinity interference", Weights{Interference: math.Inf(1), Gap: 1}, 0},
+		{"positive infinity gap", Weights{Gap: math.Inf(1)}, 0},
+		{"negative infinity packing", Weights{Packing: math.Inf(-1)}, 0},
+		{"overflowing weight total", Weights{Interference: math.MaxFloat64, Gap: math.MaxFloat64}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := (Scorer{Weights: tc.weights}).Score(pod, card); got != tc.want {
+				t.Fatalf("score = %f, want %f", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScoreRejectsMalformedAndExtremeInputs(t *testing.T) {
+	scorer := Scorer{Weights: Weights{Interference: 1, Gap: 1, Packing: 1}}
+	card := model.Card{
+		ID: "card-0", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}
+	if score := scorer.Score(model.Pod{Slices: -1, MemoryMiB: 1_024}, card); score != 0 {
+		t.Fatalf("negative slices score = %f, want 0", score)
+	}
+	if score := scorer.Score(model.Pod{Slices: 1, MemoryMiB: -1}, card); score != 0 {
+		t.Fatalf("negative memory score = %f, want 0", score)
+	}
+
+	max := int64(math.MaxInt64)
+	extreme := []struct {
+		name string
+		pod  model.Pod
+		card model.Card
+	}{
+		{
+			name: "maximum card values",
+			pod:  model.Pod{Slices: 1, MemoryMiB: 1_024},
+			card: model.Card{
+				ID: "max-card", SliceCount: int(^uint(0) >> 1), MemoryMiB: max,
+				DeclaredFreeMiB: max, MeasuredFreeMiB: max,
+			},
+		},
+		{
+			name: "maximum measured used and request memory",
+			pod:  model.Pod{Slices: 1, MemoryMiB: 1_024, Sensitive: true},
+			card: model.Card{
+				ID: "max-used", SliceCount: int(^uint(0) >> 1), MemoryMiB: max,
+				DeclaredFreeMiB: max, MeasuredFreeMiB: max, MeasuredUsedMiB: max,
+			},
+		},
+		{
+			name: "maximum sensitive attribution",
+			pod:  model.Pod{Slices: 1, MemoryMiB: 1_024},
+			card: model.Card{
+				ID: "max-sensitive", SliceCount: int(^uint(0) >> 1), MemoryMiB: max,
+				DeclaredFreeMiB: max, MeasuredFreeMiB: max, SensitiveUsedMiB: max,
+			},
+		},
+	}
+	for _, tc := range extreme {
+		t.Run(tc.name, func(t *testing.T) {
+			score := scorer.Score(tc.pod, tc.card)
+			if math.IsNaN(score) || math.IsInf(score, 0) || score < 0 || score > 100 {
+				t.Fatalf("extreme score = %f, want finite 0..100", score)
+			}
+		})
+	}
+}
+
+func TestSensitiveUsedUnknownOnlyAffectsNonSensitivePods(t *testing.T) {
+	card := model.Card{
+		ID: "card-0", SliceCount: 10, MemoryMiB: 10_000,
+		DeclaredFreeMiB: 6_000, MeasuredFreeMiB: 6_000, MeasuredUsedMiB: 4_000,
+	}
+	weights := Weights{Interference: 1}
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1_000}
+	defaultScorer := Scorer{Weights: weights}
+	optIn := Scorer{Weights: weights, SensitiveUsedUnknown: true}
+
+	if got := defaultScorer.Score(pod, card); got != 100 {
+		t.Fatalf("default non-sensitive score = %f, want 100", got)
+	}
+	if got := optIn.Score(pod, card); got != 60 {
+		t.Fatalf("opt-in non-sensitive score = %f, want 60", got)
+	}
+	sensitivePod := withSensitive(pod, true)
+	if got := defaultScorer.Score(sensitivePod, card); got != 50 {
+		t.Fatalf("default sensitive score = %f, want 50", got)
+	}
+	if got := optIn.Score(sensitivePod, card); got != 50 {
+		t.Fatalf("opt-in sensitive score = %f, want 50", got)
 	}
 }

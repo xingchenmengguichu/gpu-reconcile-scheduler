@@ -246,6 +246,9 @@ type LeaseView struct {
 	Sensitive            bool   `json:"sensitive"`
 	RequestID            string `json:"request_id,omitempty"`
 	Caller               string `json:"caller,omitempty"`
+	// TransitionHistory is the persisted state-change history for the lease.
+	// It is copied from the store so callers cannot mutate internal state.
+	TransitionHistory []model.LeaseTransition `json:"transition_history,omitempty"`
 }
 
 // LeaseResponse wraps one lease in a response. Replayed is true when a create
@@ -1897,6 +1900,11 @@ func toCard(c protocol.Card) model.Card {
 }
 
 func toLeaseView(l model.Lease) LeaseView {
+	var history []model.LeaseTransition
+	if len(l.TransitionHistory) > 0 {
+		history = make([]model.LeaseTransition, len(l.TransitionHistory))
+		copy(history, l.TransitionHistory)
+	}
 	return LeaseView{
 		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, PodBoundMillis: l.PodBoundMillis,
 		CardID: l.Placement.CardID, Node: l.Placement.Node,
@@ -1909,5 +1917,6 @@ func toLeaseView(l model.Lease) LeaseView {
 		EndMillis: l.EndMillis, LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,
 		Tenant: l.Tenant, Sensitive: l.Sensitive,
 		RequestID: l.RequestID, Caller: l.Caller,
+		TransitionHistory: history,
 	}
 }
