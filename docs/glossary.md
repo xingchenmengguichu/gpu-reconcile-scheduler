@@ -8,6 +8,7 @@ field and validation details live on the [lease state machine page](architecture
 |---|---|
 | Active lease | A lease in the active state. It occupies its committed slices and memory until an evidence-gated terminal transition, and the idle timer never reclaims it. |
 | Admission | The eligibility decision for a pod and card. The gate and feasibility check decide eligibility; the score only orders eligible cards. |
+| Capacity ledger | The deterministic append-only double-entry accounting core for capacity and quota reservations, settlements, releases, borrows, transfers, compensations, and reconciliation differences. It is not a billing ledger or a local lease authority. |
 | Atomic bind | A bind that either places the whole request or leaves the card unchanged. A partial bind is a defect. |
 | Audit event | A record of a decision or lease lifecycle action for observability and replay. It is distinct from the lease-owned transition history. |
 | Declared state | The accounting view: allocatable memory, requested slices, and free capacity implied by existing requests. |
@@ -20,7 +21,9 @@ field and validation details live on the [lease state machine page](architecture
 | Measured state | The device view: free and used memory read from the GPU, with a sample timestamp and freshness flag. |
 | Pending lease | A lease before activation. It may expire at timeout unless it accepted a bound Pod, device, or claim identity; after that binding it requires release evidence before terminalization. |
 | Pod-gone | The bound Pod reached a terminal phase (`Succeeded` or `Failed`) or the API confirmed the bound Pod UID is absent or replaced. A still-present Pod with a deletion timestamp is not Pod-gone. |
+| Plan version | A monotonic regional fencing value carried by ledger transactions; an older plan version fails closed. |
 | Pre-bind gate | The check that rejects a missing, stale, future, or short measured sample before a pod is bound, followed by declared provenance, optional declared freshness, and optional measured slice accounting. |
+| Region epoch | A monotonic regional fencing value for ledger transactions; a stale epoch fails closed and cannot mutate balances. |
 | Reclaim | The idle-timeout path for pending leases. It returns capacity once; active leases are never timer-reclaimed and end only through an evidence-gated terminal transition. |
 | Snapshot | An immutable copy of card state and telemetry at one instant. |
 | Stale telemetry | A measurement older than the configured maximum age, missing a sample timestamp, or later than the decision clock. The gate rejects it. |

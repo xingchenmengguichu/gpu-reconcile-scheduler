@@ -96,6 +96,7 @@ adapters; the layout would be no clearer.
 | `pkg/partitionlayout` | Planner-only slice layout and minimal-destruction repartition model with explicit in-use protection | Prototype (planner-only) |
 | `pkg/plugin` | Scheduler-agnostic Filter/Score/Reserve/PreBind/Unreserve/Bind lifecycle | Beta |
 | `pkg/ledger` | Cumulative fairness allocator and weighted service ledger | Beta |
+| `pkg/capacityledger` | Deterministic append-only capacity/quota double-entry ledger and regional reconciliation model | Active core library |
 | `pkg/audit` | Read-only capacity invariant checker over directory and leases | Beta |
 | `pkg/telemetry` | Telemetry snapshot parsing, bounded HTTP/DCGM fetch, declared-view projection, and publishing | Beta |
 | `pkg/trust` | Opt-in cross-channel telemetry consistency checks | Beta |

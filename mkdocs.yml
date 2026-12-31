@@ -52,6 +52,7 @@ nav:
       - "Quickstart": docs/getting-started/quickstart.md
   - Architecture:
       - "Assessment: December 2026": docs/architecture/assessment-2026-12.md
+      - "Capacity and quota ledger": docs/architecture/capacity-ledger.md
       - "Closed-loop trace": docs/architecture/closed-loop-trace.md
       - "Contribution and closure": docs/architecture/contribution-and-closure.md
       - "Design implementation and evidence": docs/architecture/design-implementation-and-evidence.md
@@ -166,6 +167,7 @@ nav:
           - "0030: Release assurance and active-loop hardening": docs/adr/0030-release-assurance-and-active-loop-hardening.md
           - "0031: Multi-card DRA exact claim binding and per-card leases": docs/adr/0031-multicard-dra-claim-and-lease.md
           - "0032: Multi-node and multi-zone active loop within one cluster": docs/adr/0032-multinode-multizone-active-loop.md
+          - "0033: Capacity and quota ledger with regional fencing and reconciliation": docs/adr/0033-capacity-quota-ledger-and-regional-reconciliation.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
