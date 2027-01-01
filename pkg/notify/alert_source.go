@@ -30,12 +30,11 @@ type AlertEvent struct {
 }
 
 type alertEventDefaults struct {
-	alertType    string
-	severity     string
-	source       string
-	summary      string
-	runbookRef   string
-	detailPrefix string
+	alertType  string
+	severity   string
+	source     string
+	summary    string
+	runbookRef string
 }
 
 var supportedAlertEvents = map[string]alertEventDefaults{
