@@ -48,8 +48,8 @@ mutation route and no arbitrary upstream proxy route.
 
 When admission returns `404` or `403` for `GET /cards`, `GET /catalog`, or
 `GET /events`, the panel returns `200` with `"available": false`,
-`"state": "unavailable"`, a message, and a null data array. The UI shows an explicit unavailable or not
-enabled notice instead of an empty table. Other upstream failures return a
+`"state": "unavailable"`, a message, and a null data array. The UI shows an
+explicit unavailable or not enabled notice instead of an empty table. Other upstream failures return a
 JSON error with `502`, `503`, or `504` and a bounded message. The panel caps an
 upstream response at 4 MiB, does not follow redirects, and bounds every
 upstream request with `-timeout` and the request context.

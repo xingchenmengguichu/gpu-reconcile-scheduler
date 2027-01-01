@@ -11,7 +11,7 @@
 
 ## Current scope
 
-The active claim is a binding-time measured gate plus an evidence-gated terminal lease on one node with one GPU. The contract is C1-C3 in the [formal contract](docs/architecture/formal-contract.md). [Project scope](docs/scope.md) and its [evidence matrix](docs/scope.md#evidence-boundary) define the validation surface and the evidence classes. Policy, reservation, control-plane, and DRA areas are frozen history.
+The active claim is a binding-time measured gate plus an evidence-gated terminal lease on one node with one GPU. The contract is C1-C3 in the [formal contract](docs/architecture/formal-contract.md). [Project scope](docs/scope.md) and its [evidence matrix](docs/scope.md#evidence-boundary) define the validation surface and the evidence classes. Policy, reservation, production control-plane, and production DRA/MIG areas are frozen history; the default-off ADR 0031/0032 synthetic experiments and deterministic core libraries remain active engineering scope.
 
 | Area | Current state | Evidence and boundary |
 |---|---|---|
@@ -28,7 +28,7 @@ The active claim is a binding-time measured gate plus an evidence-gated terminal
 | Claim-grade single-node evidence | Not yet shown. The first collect run on Windows/WDDM and the page-touch probes on Windows/WDDM and WSL2 were negative platform results. The native Linux phases are owner-gated and unrun. | [Single-node results](experiments/single-node/RESULTS.md); [evidence matrix](docs/scope.md#evidence-boundary) |
 | Platform-limited functional run | A WSL2 lease-only run passed with `claim_grade=false`; its raw preflight and k3s smoke logs were not archived, so those stages are not independently auditable. | [Platform-limited archive](experiments/single-node/platform-limited/README.md) |
 | Required CI | Runs active package tests, active loopback smoke, single-node protocol and runner tests, observability and dashboard checks, provenance locks, nested module tests, chart and image checks, and repository guards. | [Project scope](docs/scope.md); non-required historical checks reproduce frozen experiments |
-| Frozen areas | Policy experiments, reservation and batch paths, the operator console, DRA/MIG, multi-node, HA, and Kustomize are outside active claims and required CI. | [Frozen areas](docs/scope.md#frozen-areas) and [History](#history) |
+| Frozen areas | Policy experiments, reservation and batch paths, the operator console, production DRA/MIG, production multi-node/multi-cluster, HA, and Kustomize are outside active claims and required CI; default-off ADR 0031/0032 synthetic experiments remain active engineering. | [Frozen areas](docs/scope.md#frozen-areas) and [History](#history) |
 
 Toolchain: the root module declares Go 1.24; the nested `plugins/kube-scheduler`, `plugins/dra-driver`, and `backends/etcd` modules declare Go 1.26; required CI and container images use Go 1.27.5. The Go badge shows the tested CI toolchain, not the module minimum.
 
