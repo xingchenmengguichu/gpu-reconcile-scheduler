@@ -234,11 +234,15 @@
 ## Experiments
 
 - `experiments/README.md`
+- `experiments/active-catalog/README.md`
+- `experiments/active-capacity-ledger/README.md`
 - `experiments/active-contract-model/README.md`
 - `experiments/active-faults/README.md`
 - `experiments/active-load/README.md`
 - `experiments/active-loop/README.md`
 - `experiments/active-multicard/README.md`
+- `experiments/active-regional-plan/README.md`
+- `experiments/active-role-placement/README.md`
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`
 - `experiments/binding-freshness/README.md`

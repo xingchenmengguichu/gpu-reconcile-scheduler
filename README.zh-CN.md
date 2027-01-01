@@ -11,7 +11,7 @@
 
 ## 当前范围
 
-当前主张是单节点单 GPU 上的“绑定前实测门 + 带证据的终态租约”。契约为[形式化契约](docs/architecture/formal-contract.md)中的 C1-C3；[项目范围](docs/scope.md)与[证据矩阵](docs/scope.md#evidence-boundary)定义验证表面和证据类别。策略、预约、控制面与 DRA 属于冻结历史。
+当前主张是单节点单 GPU 上的“绑定前实测门 + 带证据的终态租约”。契约为[形式化契约](docs/architecture/formal-contract.md)中的 C1-C3；[项目范围](docs/scope.md)与[证据矩阵](docs/scope.md#evidence-boundary)定义验证表面和证据类别。策略、预约、生产控制面与生产级 DRA/MIG 属于冻结历史；默认关闭的 ADR 0031/0032 合成实验与确定性核心库属于 active engineering 范围。
 
 | 区域 | 当前状态 | 证据与边界 |
 |---|---|---|
@@ -28,7 +28,7 @@
 | claim-grade 单节点证据 | 尚未展示。Windows/WDDM 上的首次 collect 运行，以及 Windows/WDDM 与 WSL2 上的页写入探针都是平台性负结果。原生 Linux 阶段由 owner 门控且未运行。 | [单节点结果](experiments/single-node/RESULTS.md)、[证据矩阵](docs/scope.md#evidence-boundary) |
 | 平台受限功能运行 | 一次 WSL2 lease-only 运行通过，`claim_grade=false`；其 preflight 与 k3s smoke 原始日志未归档，因此这些阶段无法独立审计。 | [平台受限归档](experiments/single-node/platform-limited/README.md) |
 | required CI | 运行 active 包测试、active loopback 冒烟、单节点协议与 runner 测试、可观测性与面板检查、provenance 锁定、嵌套模块测试、chart 与镜像检查以及仓库守卫。 | [项目范围](docs/scope.md)；非 required 的历史检查复现冻结实验 |
-| 冻结区域 | 策略实验、预约与批处理路径、操作台、DRA/MIG、多节点、HA 与 Kustomize 不在 active 主张和 required CI 内。 | [冻结区域](docs/scope.md#frozen-areas)与[历史](#历史) |
+| 冻结区域 | 策略实验、预约与批处理路径、操作台、生产级 DRA/MIG、生产级多节点/多集群、HA 与 Kustomize 不在 active 主张和 required CI 内；默认关闭的 ADR 0031/0032 合成实验仍属 active engineering。 | [冻结区域](docs/scope.md#frozen-areas)与[历史](#历史) |
 
 工具链：根模块声明 Go 1.24；嵌套 `plugins/kube-scheduler`、`plugins/dra-driver`、`backends/etcd` 模块声明 Go 1.26；required CI 与容器镜像使用 Go 1.27.5。Go 徽章显示 CI 测试工具链，不是模块最低版本。
 
