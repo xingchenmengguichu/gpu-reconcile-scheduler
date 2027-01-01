@@ -32,8 +32,10 @@ authorization values are redacted before storage or rendering. Pagination is
 bounded; unknown filters and malformed cursors return `400`.
 
 `-rbac-file` enables optional local server-side RBAC. The file contains named
-users, a role in `viewer`, `operator`, or `admin`, and a SHA-256 password
-hash. Browser requests use HTTP Basic authentication verified by the panel;
+users, a role in `viewer`, `operator`, or `admin`, and a per-user salted
+PBKDF2-HMAC-SHA256 verifier (`password_salt`, `password_hash`, and optional
+`password_iterations` defaulting to `100000`, allowed range `10000` to
+`1000000`). Browser requests use HTTP Basic authentication verified by the panel;
 credentials never enter HTML, JavaScript, URLs, logs, or operation records.
 Without `-rbac-file`, the existing single read-only token mode remains and
 behaves as the `operator` role for read-only routes.

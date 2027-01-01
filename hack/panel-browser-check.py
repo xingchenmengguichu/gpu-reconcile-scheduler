@@ -444,22 +444,23 @@ def local_panel_stack():
             "admin": "admin-user",
         }
         rbac_passwords = {role: secrets.token_hex(12) for role in rbac_users}
-        rbac_path = temp_path / "rbac.json"
-        write_private_file(
-            rbac_path,
-            json.dumps(
+        rbac_entries = []
+        for role in ("viewer", "operator", "admin"):
+            salt = secrets.token_bytes(16)
+            verifier = hashlib.pbkdf2_hmac(
+                "sha256", rbac_passwords[role].encode("utf-8"), salt, 100000, 32
+            ).hex()
+            rbac_entries.append(
                 {
-                    "users": [
-                        {
-                            "name": rbac_users[role],
-                            "role": role,
-                            "password_sha256": hashlib.sha256(rbac_passwords[role].encode("utf-8")).hexdigest(),
-                        }
-                        for role in ("viewer", "operator", "admin")
-                    ]
+                    "name": rbac_users[role],
+                    "role": role,
+                    "password_salt": salt.hex(),
+                    "password_hash": verifier,
+                    "password_iterations": 100000,
                 }
-            ),
-        )
+            )
+        rbac_path = temp_path / "rbac.json"
+        write_private_file(rbac_path, json.dumps({"users": rbac_entries}))
         rbac_operations_path = temp_path / "rbac-operations.jsonl"
         rbac_operations_path.write_text(
             "\n".join(

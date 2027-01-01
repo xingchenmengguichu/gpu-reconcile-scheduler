@@ -253,25 +253,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pageKey := ""
-	switch {
-	case path == "/healthz":
+	switch path {
+	case "/healthz":
 		writeRaw(w, r, http.StatusOK, "application/json; charset=utf-8", []byte("{\"status\":\"ok\"}\n"))
 		return
-	case path == "/" || path == "/overview":
+	case "/", "/overview":
 		pageKey = "overview"
-	case path == "/leases":
+	case "/leases":
 		pageKey = "leases"
-	case path == "/cards":
+	case "/cards":
 		pageKey = "cards"
-	case path == "/catalog":
+	case "/catalog":
 		pageKey = "catalog"
-	case path == "/topology":
+	case "/topology":
 		pageKey = "topology"
-	case path == "/components":
+	case "/components":
 		pageKey = "components"
-	case path == "/events":
+	case "/events":
 		pageKey = "events"
-	case path == "/operations":
+	case "/operations":
 		pageKey = "operations"
 	}
 	if pageKey != "" {
@@ -282,14 +282,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.servePage(w, r, pageKey)
 		return
 	}
-	switch {
-	case path == "/static/app.js":
+	switch path {
+	case "/static/app.js":
 		s.serveAsset(w, r, "static/app.js", "text/javascript; charset=utf-8")
-	case path == "/static/style.css":
+	case "/static/style.css":
 		s.serveAsset(w, r, "static/style.css", "text/css; charset=utf-8")
-	case strings.HasPrefix(path, "/api/"):
-		s.serveAPI(w, r)
 	default:
+		if strings.HasPrefix(path, "/api/") {
+			s.serveAPI(w, r)
+			return
+		}
 		s.serveNotFound(w, r)
 	}
 }

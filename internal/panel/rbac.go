@@ -2,10 +2,11 @@ package panel
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,6 +14,14 @@ import (
 	"strings"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/operations"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
+)
+
+const (
+	rbacDefaultPasswordIterations = 100000
+	rbacMinPasswordIterations     = 10000
+	rbacMaxPasswordIterations     = 1000000
+	rbacPasswordSaltBytes         = 16
 )
 
 // Role is a local panel read-only visibility role.
@@ -38,14 +47,36 @@ type rbacFile struct {
 }
 
 type rbacUser struct {
-	Name           string `json:"name"`
-	Role           string `json:"role"`
-	PasswordSHA256 string `json:"password_sha256"`
+	Name               string `json:"name"`
+	Role               string `json:"role"`
+	PasswordSalt       string `json:"password_salt"`
+	PasswordHash       string `json:"password_hash"`
+	PasswordIterations int    `json:"password_iterations,omitempty"`
 }
 
-// RBAC verifies local panel users against SHA-256 password hashes.
+// RBAC verifies local panel users against per-user salted PBKDF2-HMAC-SHA256
+// password verifiers.
 type RBAC struct {
 	users map[string]rbacUser
+}
+
+func derivePasswordHash(password string, salt []byte, iterations int) []byte {
+	mac := hmac.New(sha256.New, []byte(password))
+	block := make([]byte, len(salt)+4)
+	copy(block, salt)
+	binary.BigEndian.PutUint32(block[len(salt):], 1)
+	mac.Write(block)
+	previous := mac.Sum(nil)
+	result := append([]byte(nil), previous...)
+	for index := 1; index < iterations; index++ {
+		mac.Reset()
+		mac.Write(previous)
+		previous = mac.Sum(nil)
+		for offset := range result {
+			result[offset] ^= previous[offset]
+		}
+	}
+	return result
 }
 
 // LoadRBACFile reads and validates the optional local RBAC configuration.
@@ -66,7 +97,7 @@ func LoadRBACFile(path string) (*RBAC, error) {
 		return nil, fmt.Errorf("rbac file: %w", err)
 	}
 	var file rbacFile
-	if err := json.Unmarshal(data, &file); err != nil {
+	if err := strictjson.Decode(data, &file); err != nil {
 		return nil, fmt.Errorf("rbac file: %w", err)
 	}
 	if len(file.Users) == 0 {
@@ -86,12 +117,21 @@ func LoadRBACFile(path string) (*RBAC, error) {
 			return nil, fmt.Errorf("rbac file: user %q has invalid role", user.Name)
 		}
 		user.Role = string(role)
-		user.PasswordSHA256 = strings.ToLower(strings.TrimSpace(user.PasswordSHA256))
-		if len(user.PasswordSHA256) != sha256.Size*2 {
+		user.PasswordSalt = strings.ToLower(strings.TrimSpace(user.PasswordSalt))
+		user.PasswordHash = strings.ToLower(strings.TrimSpace(user.PasswordHash))
+		salt, err := hex.DecodeString(user.PasswordSalt)
+		if err != nil || len(salt) != rbacPasswordSaltBytes {
+			return nil, fmt.Errorf("rbac file: user %q has invalid password salt", user.Name)
+		}
+		passwordHash, err := hex.DecodeString(user.PasswordHash)
+		if err != nil || len(passwordHash) != sha256.Size {
 			return nil, fmt.Errorf("rbac file: user %q has invalid password hash", user.Name)
 		}
-		if _, err := hex.DecodeString(user.PasswordSHA256); err != nil {
-			return nil, fmt.Errorf("rbac file: user %q has invalid password hash", user.Name)
+		if user.PasswordIterations == 0 {
+			user.PasswordIterations = rbacDefaultPasswordIterations
+		}
+		if user.PasswordIterations < rbacMinPasswordIterations || user.PasswordIterations > rbacMaxPasswordIterations {
+			return nil, fmt.Errorf("rbac file: user %q has invalid password iterations", user.Name)
 		}
 		policy.users[user.Name] = user
 	}
@@ -107,15 +147,24 @@ func (p *RBAC) Authenticate(r *http.Request) (Identity, bool) {
 	if !ok || name == "" || len(name) > 128 || len(password) > 512 {
 		return Identity{}, false
 	}
-	digest := sha256.Sum256([]byte(password))
-	digestHex := hex.EncodeToString(digest[:])
 	user, found := p.users[name]
-	stored := user.PasswordSHA256
 	if !found {
-		stored = strings.Repeat("0", sha256.Size*2)
+		// Run a bounded dummy verifier so unknown-user timing does not reveal
+		// user existence.
+		dummySalt := make([]byte, rbacPasswordSaltBytes)
+		_ = derivePasswordHash(password, dummySalt, rbacDefaultPasswordIterations)
+		return Identity{}, false
 	}
-	matched := subtle.ConstantTimeCompare([]byte(digestHex), []byte(stored)) == 1
-	if !found || !matched {
+	salt, err := hex.DecodeString(user.PasswordSalt)
+	if err != nil {
+		return Identity{}, false
+	}
+	expected, err := hex.DecodeString(user.PasswordHash)
+	if err != nil {
+		return Identity{}, false
+	}
+	actual := derivePasswordHash(password, salt, user.PasswordIterations)
+	if subtle.ConstantTimeCompare(actual, expected) != 1 {
 		return Identity{}, false
 	}
 	return Identity{Name: user.Name, Role: Role(user.Role)}, true

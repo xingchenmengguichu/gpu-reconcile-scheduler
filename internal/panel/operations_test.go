@@ -21,17 +21,23 @@ func intPointer(value int) *int { return &value }
 func writeRBACTestFile(t *testing.T, users map[string]struct{ role, password string }) string {
 	t.Helper()
 	type rbacTestUser struct {
-		Name           string `json:"name"`
-		Role           string `json:"role"`
-		PasswordSHA256 string `json:"password_sha256"`
+		Name               string `json:"name"`
+		Role               string `json:"role"`
+		PasswordSalt       string `json:"password_salt"`
+		PasswordHash       string `json:"password_hash"`
+		PasswordIterations int    `json:"password_iterations"`
 	}
 	file := struct {
 		Users []rbacTestUser `json:"users"`
 	}{}
 	for name, entry := range users {
-		digest := sha256.Sum256([]byte(entry.password))
+		salt := sha256.Sum256([]byte(name + "-salt"))
+		hash := derivePasswordHash(entry.password, salt[:rbacPasswordSaltBytes], rbacDefaultPasswordIterations)
 		file.Users = append(file.Users, rbacTestUser{
-			Name: name, Role: entry.role, PasswordSHA256: hex.EncodeToString(digest[:]),
+			Name: name, Role: entry.role,
+			PasswordSalt:       hex.EncodeToString(salt[:rbacPasswordSaltBytes]),
+			PasswordHash:       hex.EncodeToString(hash),
+			PasswordIterations: rbacDefaultPasswordIterations,
 		})
 	}
 	data, err := json.Marshal(file)
@@ -277,12 +283,25 @@ func TestZeroByteAndMalformedOperationLogsFailClosed(t *testing.T) {
 
 func TestRBACConfigValidation(t *testing.T) {
 	dir := t.TempDir()
+	salt := strings.Repeat("a", 32)
+	hash := strings.Repeat("b", 64)
 	cases := map[string]string{
-		"empty":        `{"users":[]}`,
-		"bad role":     `{"users":[{"name":"u","role":"superuser","password_sha256":"` + strings.Repeat("a", 64) + `"}]}`,
-		"bad hash":     `{"users":[{"name":"u","role":"viewer","password_sha256":"abcd"}]}`,
-		"duplicate":    `{"users":[{"name":"u","role":"viewer","password_sha256":"` + strings.Repeat("a", 64) + `"},{"name":"u","role":"operator","password_sha256":"` + strings.Repeat("b", 64) + `"}]}`,
-		"empty name":   `{"users":[{"name":"","role":"viewer","password_sha256":"` + strings.Repeat("a", 64) + `"}]}`,
+		"empty": `{"users":[]}`,
+		"bad role": `{"users":[{"name":"u","role":"superuser","password_salt":"` + salt +
+			`","password_hash":"` + hash + `"}]}`,
+		"bad hash": `{"users":[{"name":"u","role":"viewer","password_salt":"` + salt +
+			`","password_hash":"abcd"}]}`,
+		"bad salt": `{"users":[{"name":"u","role":"viewer","password_salt":"abcd","password_hash":"` + hash + `"}]}`,
+		"low iterations": `{"users":[{"name":"u","role":"viewer","password_salt":"` + salt +
+			`","password_hash":"` + hash + `","password_iterations":1}]}`,
+		"high iterations": `{"users":[{"name":"u","role":"viewer","password_salt":"` + salt +
+			`","password_hash":"` + hash + `","password_iterations":1000001}]}`,
+		"duplicate": `{"users":[{"name":"u","role":"viewer","password_salt":"` + salt +
+			`","password_hash":"` + hash + `"},{"name":"u","role":"operator","password_salt":"` + salt +
+			`","password_hash":"` + hash + `"}]}`,
+		"empty name": `{"users":[{"name":"","role":"viewer","password_salt":"` + salt +
+			`","password_hash":"` + hash + `"}]}`,
+		"legacy field": `{"users":[{"name":"u","role":"viewer","password_sha256":"` + hash + `"}]}`,
 		"invalid json": `{`,
 	}
 	for name, content := range cases {
@@ -297,6 +316,22 @@ func TestRBACConfigValidation(t *testing.T) {
 				t.Fatal("New accepted invalid RBAC file")
 			}
 		})
+	}
+	validPath := writeRBACTestFile(t, map[string]struct{ role, password string }{
+		"u": {"viewer", "correct-horse"},
+	})
+	rbac, err := LoadRBACFile(validPath)
+	if err != nil {
+		t.Fatalf("LoadRBACFile valid file: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/overview", nil)
+	req.SetBasicAuth("u", "correct-horse")
+	if identity, ok := rbac.Authenticate(req); !ok || identity.Role != RoleViewer {
+		t.Fatalf("valid authentication = %+v ok=%v", identity, ok)
+	}
+	req.SetBasicAuth("u", "wrong-password")
+	if _, ok := rbac.Authenticate(req); ok {
+		t.Fatal("authenticated with wrong password")
 	}
 	if rec := serveWithBasicAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok")

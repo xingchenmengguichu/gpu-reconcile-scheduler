@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -271,8 +270,4 @@ func roleRank(role string) int {
 // credential argument exists in this API.
 func ConfirmationQRPayload(baseURL, handle string) (string, error) {
 	return ConfirmationURL(baseURL, handle)
-}
-
-func cleanConfirmationPath(path string) string {
-	return strings.TrimSpace(filepath.Clean(path))
 }

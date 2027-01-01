@@ -38,6 +38,7 @@ not_in_nav: |
   skills/**/*.md
   skills/*.md
   experiments/active-loop/README.md
+  experiments/active-lifecycle/README.md
   experiments/active-multicard/README.md
   experiments/single-node/README.md
   experiments/single-node/RESULTS.md

@@ -70,7 +70,7 @@ upstream request with `-timeout` and the request context.
 | `-ca` | empty | Optional PEM CA bundle for an https admission or component URL. |
 | `-component` | repeatable | Readiness target as `name=url`; the panel polls `<url>/readyz` without credentials. |
 | `-timeout` | `5s` | Upstream request timeout; must be greater than zero. |
-| `-rbac-file` | empty | Optional local RBAC JSON file with named users, roles, and SHA-256 password hashes; enables HTTP Basic authentication and server-side role visibility. |
+| `-rbac-file` | empty | Optional local RBAC JSON file with named users, roles, and per-user salted PBKDF2-HMAC-SHA256 verifiers (`password_salt`, `password_hash`, optional `password_iterations`); enables HTTP Basic authentication and server-side role visibility. |
 | `-operations-log` | empty | Optional append-only JSONL local CLI operation log read by the Operations page. |
 
 The panel accepts no token flag. Prefer a token file with mode `0600` or an
@@ -82,8 +82,9 @@ URL, returned to the browser, or sent to a component readiness probe.
 
 Without `-rbac-file`, the existing single read-only token mode remains and
 behaves as the `operator` role for read-only routes. With `-rbac-file`, browser
-requests use HTTP Basic credentials verified against SHA-256 hashes in a
-mode-restricted file; usernames, roles, and hashes are validated at startup.
+requests use HTTP Basic credentials verified against PBKDF2-HMAC-SHA256
+verifiers in a mode-restricted file; usernames, roles, salts, hashes, and
+iteration counts are validated at startup.
 The role is enforced before response serialization:
 
 | Role | Read visibility |
