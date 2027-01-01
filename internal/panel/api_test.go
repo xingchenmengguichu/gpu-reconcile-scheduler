@@ -942,14 +942,17 @@ func TestTokenNeverAppearsInUserVisibleResponses(t *testing.T) {
 		"/events": requireBearer(testBearer, func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "events failure "+testBearer, http.StatusForbidden)
 		}),
+		"/catalog": requireBearer(testBearer, func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "catalog failure "+testBearer, http.StatusInternalServerError)
+		}),
 	}
 	admission := newFakeAdmission(t, handlers)
 	server := newTestServer(t, admission.server.URL)
 	handler := server.Handler()
 	paths := []string{
-		"/", "/overview", "/leases", "/cards", "/topology", "/components", "/events",
+		"/", "/overview", "/leases", "/cards", "/catalog", "/topology", "/components", "/events",
 		"/static/app.js", "/static/style.css", "/healthz",
-		"/api/overview", "/api/leases", "/api/leases/lease-b", "/api/cards", "/api/topology", "/api/events", "/api/components",
+		"/api/overview", "/api/leases", "/api/leases/lease-b", "/api/cards", "/api/catalog", "/api/topology", "/api/events", "/api/components",
 	}
 	for _, path := range paths {
 		rec := serve(handler, http.MethodGet, path)

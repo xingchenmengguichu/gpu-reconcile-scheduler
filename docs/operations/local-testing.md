@@ -1,6 +1,6 @@
 # Local testing packs
 
-> Status: active operations guide ｜ last updated: 2026-12-31.
+> Status: active operations guide ｜ last updated: 2027-01-01.
 
 This page separates local checks into three packs by what they can prove.
 Pack A needs no GPU and no Docker. Pack B needs Docker and kind and creates
@@ -50,6 +50,12 @@ bash experiments/single-node/env/test_preflight.sh
 - `test_preflight.sh` uses fake `uname`, `nvidia-smi`, `kubectl`, `k3s`,
   Docker, and NVIDIA runtime commands. It checks the preflight branches and
   never reads the host GPU or a live cluster.
+- `python hack/panel-browser-check.py` runs the optional read-only panel
+  browser regression over loopback synthetic processes, including desktop and
+  mobile pages, semantic accessibility, CSP, token non-disclosure, empty,
+  degraded, unauthorized, and stale-response checks. It needs local Python
+  Playwright with Chromium and prints a skip when Playwright is absent; it is
+  not a required CI context.
 
 Experiment runners write their default CSV and summary paths inside the
 repository. Use a temporary directory when you do not want to modify the
