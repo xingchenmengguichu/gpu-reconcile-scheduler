@@ -7,7 +7,7 @@ deployment claim.
 
 ## Local GPU smoke
 
-Script: [hack/local-gpu-smoke.py](../../hack/local-gpu-smoke.py). Run from the
+Script: `hack/local-gpu-smoke.py`. Run from the
 repository root with Go available:
 
 ```bash
@@ -47,7 +47,7 @@ cluster readiness.
 
 ## Real Feishu controlled test
 
-Script: [hack/feishu-live-test.sh](../../hack/feishu-live-test.sh). Go test:
+Script: `hack/feishu-live-test.sh`. Go test:
 `TestFeishuLiveOwnerGated` in `pkg/notify/feishu_live_test.go`.
 
 The test reads the webhook only from an owner-injected input:
