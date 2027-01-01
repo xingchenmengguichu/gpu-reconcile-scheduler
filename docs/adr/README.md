@@ -43,6 +43,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0035](0035-regional-plan-delivery-and-convergence.md) | Regional plan delivery, fencing, and convergence model | Accepted |
 | [0036](0036-virtual-catalog-reconciliation.md) | Virtual GPU catalog reconciliation | Accepted |
 | [0037](0037-read-only-catalog-projection.md) | Read-only catalog projection | Accepted |
+| [0038](0038-capacity-ledger-storage-and-controller-contract.md) | Capacity ledger storage and regional controller contract | Proposed |
 
 ## Format
 
