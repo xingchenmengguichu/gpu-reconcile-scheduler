@@ -950,9 +950,9 @@ func TestTokenNeverAppearsInUserVisibleResponses(t *testing.T) {
 	server := newTestServer(t, admission.server.URL)
 	handler := server.Handler()
 	paths := []string{
-		"/", "/overview", "/leases", "/cards", "/catalog", "/topology", "/components", "/events",
+		"/", "/overview", "/leases", "/cards", "/catalog", "/topology", "/components", "/events", "/operations",
 		"/static/app.js", "/static/style.css", "/healthz",
-		"/api/overview", "/api/leases", "/api/leases/lease-b", "/api/cards", "/api/catalog", "/api/topology", "/api/events", "/api/components",
+		"/api/overview", "/api/leases", "/api/leases/lease-b", "/api/cards", "/api/catalog", "/api/topology", "/api/events", "/api/components", "/api/operations",
 	}
 	for _, path := range paths {
 		rec := serve(handler, http.MethodGet, path)
@@ -1190,8 +1190,28 @@ func TestCatalogProjectionAndDegradedStates(t *testing.T) {
 	if strings.Contains(rec.Body.String(), testBearer) {
 		t.Fatal("catalog response leaked token")
 	}
-	if rec := serve(handler, http.MethodGet, "/api/catalog?node=node-a"); rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid catalog query status = %d, want 400", rec.Code)
+	if rec := serve(handler, http.MethodGet, "/api/catalog?node=node-a&status=ok&limit=1&offset=0"); rec.Code != http.StatusOK {
+		t.Fatalf("filtered catalog query status = %d, body = %s", rec.Code, rec.Body.String())
+	} else {
+		filtered := decodeBody[catalogResponse](t, rec)
+		if filtered.Filters.Node != "node-a" || filtered.Filters.Status != "ok" ||
+			filtered.TotalEntries != 1 || filtered.MatchedEntries != 1 || len(filtered.Entries) != 1 ||
+			filtered.TotalDifferences != 1 || filtered.MatchedDifferences != 1 {
+			t.Fatalf("filtered catalog = %+v", filtered)
+		}
+	}
+	if rec := serve(handler, http.MethodGet, "/api/catalog?node=missing"); rec.Code != http.StatusOK {
+		t.Fatalf("empty filtered catalog status = %d, body = %s", rec.Code, rec.Body.String())
+	} else {
+		filtered := decodeBody[catalogResponse](t, rec)
+		if filtered.TotalEntries != 1 || filtered.MatchedEntries != 0 || len(filtered.Entries) != 0 || len(filtered.Differences) != 0 {
+			t.Fatalf("empty filtered catalog = %+v", filtered)
+		}
+	}
+	for _, query := range []string{"?bogus=1", "?limit=0", "?offset=-1", "?status=invalid", "?kind=invalid"} {
+		if rec := serve(handler, http.MethodGet, "/api/catalog"+query); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid catalog query %s status = %d, want 400", query, rec.Code)
+		}
 	}
 
 	emptyHandlers := standardHandlers(testBearer)
@@ -1239,8 +1259,8 @@ func TestCatalogProjectionAndDegradedStates(t *testing.T) {
 				if body.Available || body.State != testCase.wantState || !strings.Contains(body.Message, "/catalog") {
 					t.Fatalf("degraded body = %+v", body)
 				}
-				if !strings.Contains(rec.Body.String(), `"entries":null`) {
-					t.Fatalf("degraded entries not null: %s", rec.Body.String())
+				if !strings.Contains(rec.Body.String(), `"entries":[]`) || !strings.Contains(rec.Body.String(), `"differences":[]`) {
+					t.Fatalf("degraded catalog arrays not empty: %s", rec.Body.String())
 				}
 			} else {
 				body := decodeBody[errorResponse](t, rec)

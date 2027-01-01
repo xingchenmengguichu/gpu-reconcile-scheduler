@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/app.js" defer></script>
 </head>
-<body data-page="{{.Page}}">
+<body data-page="{{.Page}}" data-role="{{.Role}}">
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="site-header">
   <div class="brand">
@@ -29,6 +29,7 @@
   <a href="/topology"{{if eq .Page "topology"}} class="active" aria-current="page"{{end}}>Topology</a>
   <a href="/components"{{if eq .Page "components"}} class="active" aria-current="page"{{end}}>Components</a>
   <a href="/events"{{if eq .Page "events"}} class="active" aria-current="page"{{end}}>Events / Audit</a>
+  <a href="/operations"{{if eq .Page "operations"}} class="active" aria-current="page"{{end}}>Operations</a>
 </nav>
 <main id="main" class="page">
 {{if eq .Content "overview"}}{{template "overview" .}}
@@ -38,10 +39,11 @@
 {{else if eq .Content "topology"}}{{template "topology" .}}
 {{else if eq .Content "components"}}{{template "components" .}}
 {{else if eq .Content "events"}}{{template "events" .}}
+{{else if eq .Content "operations"}}{{template "operations" .}}
 {{else}}{{template "notfound" .}}{{end}}
 </main>
 <footer class="site-footer">
-  <p>Read-only view. No write actions, no lease changes, and no configuration changes. The admission token stays on the server.</p>
+  <p>Read-only view. No write actions, no lease changes, and no configuration changes. The admission token stays on the server. Role: <span id="panel-role">{{.Role}}</span>.</p>
 </footer>
 </body>
 </html>{{end}}

@@ -19,7 +19,9 @@ The script prints only check results and never prints or stores token values.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import hashlib
 import json
 import os
 import secrets
@@ -65,6 +67,7 @@ PAGES = [
     ("topology", "/topology", "Topology", "Nodes and zones"),
     ("components", "/components", "Components", "Components"),
     ("events", "/events", "Events / Audit", "Events / Audit"),
+    ("operations", "/operations", "Operations", "Operations"),
 ]
 
 class BrowserUnavailable(RuntimeError):
@@ -79,16 +82,27 @@ NAV_LABELS = {
     "topology": "Topology",
     "components": "Components",
     "events": "Events / Audit",
+    "operations": "Operations",
 }
 
 
 class PanelStack:
     """Loopback admission and panel processes for one browser check run."""
 
-    def __init__(self, panel_url: str, wrong_panel_url: str, reader_token: str, lease_details: dict):
+    def __init__(
+        self,
+        panel_url: str,
+        wrong_panel_url: str,
+        rbac_panel_url: str,
+        reader_token: str,
+        rbac_users: dict,
+        lease_details: dict,
+    ):
         self.panel_url = panel_url
         self.wrong_panel_url = wrong_panel_url
+        self.rbac_panel_url = rbac_panel_url
         self.reader_token = reader_token
+        self.rbac_users = rbac_users
         self.lease_details = lease_details
 
 
@@ -394,7 +408,11 @@ def local_panel_stack():
             wrong_panel_port = find_free_port()
         admission_url = f"http://127.0.0.1:{admission_port}"
         panel_url = f"http://127.0.0.1:{panel_port}"
+        rbac_panel_port = find_free_port()
+        while rbac_panel_port in (admission_port, panel_port, wrong_panel_port):
+            rbac_panel_port = find_free_port()
         wrong_panel_url = f"http://127.0.0.1:{wrong_panel_port}"
+        rbac_panel_url = f"http://127.0.0.1:{rbac_panel_port}"
 
         now_millis = int(time.time() * 1000)
         snapshot_path = temp_path / "snapshot.json"
@@ -420,14 +438,82 @@ def local_panel_stack():
         write_private_file(reader_token_path, reader_token + "\n")
         wrong_token_path = temp_path / "wrong-panel-token"
         write_private_file(wrong_token_path, wrong_token + "\n")
+        rbac_users = {
+            "viewer": "viewer-user",
+            "operator": "operator-user",
+            "admin": "admin-user",
+        }
+        rbac_passwords = {role: secrets.token_hex(12) for role in rbac_users}
+        rbac_entries = []
+        for role in ("viewer", "operator", "admin"):
+            salt = secrets.token_bytes(16)
+            verifier = hashlib.pbkdf2_hmac(
+                "sha256", rbac_passwords[role].encode("utf-8"), salt, 100000, 32
+            ).hex()
+            rbac_entries.append(
+                {
+                    "name": rbac_users[role],
+                    "role": role,
+                    "password_salt": salt.hex(),
+                    "password_hash": verifier,
+                    "password_iterations": 100000,
+                }
+            )
+        rbac_path = temp_path / "rbac.json"
+        write_private_file(rbac_path, json.dumps({"users": rbac_entries}))
+        rbac_operations_path = temp_path / "rbac-operations.jsonl"
+        rbac_operations_path.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "id": "cli-operator-1",
+                            "source": "cli",
+                            "actor": "operator-user",
+                            "role": "operator",
+                            "scope": "catalog",
+                            "action": "catalog.query",
+                            "command": "catalog",
+                            "target": "node-a",
+                            "started_at_millis": now_millis - 1000,
+                            "ended_at_millis": now_millis - 900,
+                            "status": "ok",
+                            "exit_status": 0,
+                            "output": ["operator log output unique"],
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "id": "cli-admin-1",
+                            "source": "cli",
+                            "actor": "admin-user",
+                            "role": "admin",
+                            "scope": "catalog",
+                            "action": "catalog.admin",
+                            "command": "catalog",
+                            "target": "node-b",
+                            "started_at_millis": now_millis - 2000,
+                            "ended_at_millis": now_millis - 1900,
+                            "status": "ok",
+                            "exit_status": 0,
+                            "output": ["admin log output unique"],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
 
         admission_log = temp_path / "admission.log"
         panel_log = temp_path / "panel.log"
         wrong_panel_log = temp_path / "wrong-panel.log"
+        rbac_panel_log = temp_path / "rbac-panel.log"
         admission_log_file = admission_log.open("wb")
         panel_log_file = panel_log.open("wb")
         wrong_panel_log_file = wrong_panel_log.open("wb")
-        log_files.extend([admission_log_file, panel_log_file, wrong_panel_log_file])
+        rbac_panel_log_file = rbac_panel_log.open("wb")
+        log_files.extend([admission_log_file, panel_log_file, wrong_panel_log_file, rbac_panel_log_file])
 
         try:
             admission_process = subprocess.Popen(
@@ -556,6 +642,36 @@ def local_panel_stack():
                 "wrong-token panel readiness",
             )
 
+            rbac_panel_process = subprocess.Popen(
+                [
+                    str(binary),
+                    "panel",
+                    "-listen",
+                    f"127.0.0.1:{rbac_panel_port}",
+                    "-admission-url",
+                    admission_url,
+                    "-token-file",
+                    str(reader_token_path),
+                    "-rbac-file",
+                    str(rbac_path),
+                    "-operations-log",
+                    str(rbac_operations_path),
+                    "-timeout",
+                    "5s",
+                ],
+                cwd=REPO_ROOT,
+                stdout=rbac_panel_log_file,
+                stderr=subprocess.STDOUT,
+            )
+            processes.append(rbac_panel_process)
+            wait_for_health(
+                rbac_panel_url + "/healthz",
+                rbac_panel_process,
+                rbac_panel_log,
+                reader_token,
+                "RBAC panel readiness",
+            )
+
             lease_details = {
                 active_id: http_json(panel_url + "/api/leases/" + urllib.parse.quote(active_id, safe="")),
                 pending_id: http_json(panel_url + "/api/leases/" + urllib.parse.quote(pending_id, safe="")),
@@ -563,7 +679,9 @@ def local_panel_stack():
             yield PanelStack(
                 panel_url=panel_url,
                 wrong_panel_url=wrong_panel_url,
+                rbac_panel_url=rbac_panel_url,
                 reader_token=reader_token,
+                rbac_users={role: {"username": rbac_users[role], "password": rbac_passwords[role]} for role in rbac_users},
                 lease_details=lease_details,
             )
         finally:
@@ -668,6 +786,7 @@ class PageMonitor:
         self.requests: list[dict] = []
         self.responses: list[dict] = []
         self.allow_resource_errors = False
+        self.allow_basic_auth = False
 
     def attach(self, page) -> None:
         page.on("pageerror", self._on_page_error)
@@ -740,7 +859,12 @@ class PageMonitor:
             )
             check(request["method"] == "GET", f"{scenario} made non-GET browser request {request['method']} {path}")
             headers = request["headers"]
-            check("authorization" not in headers, f"{scenario} sent an Authorization header")
+            if self.allow_basic_auth:
+                authorization = headers.get("authorization", "")
+                if authorization:
+                    check(authorization.startswith("Basic "), f"{scenario} sent a non-Basic authorization header")
+            else:
+                check("authorization" not in headers, f"{scenario} sent an Authorization header")
             for header, value in headers.items():
                 assert_token_absent(value, self.token, f"{scenario} request header {header}")
             assert_token_absent(request["post_data"], self.token, f"{scenario} request body")
@@ -752,14 +876,25 @@ class PageMonitor:
         check(asset_status.get("/static/style.css") == 200, f"{scenario} did not load style.css successfully")
 
 
-async def open_page(browser, base_url: str, token: str, *, viewport: dict, color_scheme: str):
-    context = await browser.new_context(
-        viewport=viewport,
-        color_scheme=color_scheme,
-        timezone_id="UTC",
-        locale="en-US",
-        reduced_motion="reduce",
-    )
+async def open_page(
+    browser,
+    base_url: str,
+    token: str,
+    *,
+    viewport: dict,
+    color_scheme: str,
+    http_credentials: dict | None = None,
+):
+    context_options = {
+        "viewport": viewport,
+        "color_scheme": color_scheme,
+        "timezone_id": "UTC",
+        "locale": "en-US",
+        "reduced_motion": "reduce",
+    }
+    if http_credentials is not None:
+        context_options["http_credentials"] = http_credentials
+    context = await browser.new_context(**context_options)
     page = await context.new_page()
     monitor = PageMonitor(base_url, token)
     monitor.attach(page)
@@ -885,7 +1020,7 @@ async def check_page_semantics(
     check(information["skipName"] == "Skip to content", f"{scenario} skip link name is missing")
     check(information["mainId"] == "main", f"{scenario} main target is missing")
     check(information["navLabel"] == "Panel pages", f"{scenario} nav label = {information['navLabel']!r}")
-    check(information["navLinks"] == 7, f"{scenario} nav link count = {information['navLinks']}")
+    check(information["navLinks"] == 8, f"{scenario} nav link count = {information['navLinks']}")
     check(information["headerCount"] == 1, f"{scenario} top-level header count = {information['headerCount']}")
     check(information["footerCount"] == 1, f"{scenario} top-level footer count = {information['footerCount']}")
     check(
@@ -917,7 +1052,7 @@ async def check_page_semantics(
     for scope in information["tableHeaders"]:
         check(scope == "col", f"{scenario} table header scope = {scope!r}")
 
-    if requires_table and page_key in ("cards", "catalog", "leases", "events", "components", "topology"):
+    if requires_table and page_key in ("cards", "catalog", "leases", "events", "components", "topology", "operations"):
         check(len(information["tableHeaders"]) > 0, f"{scenario} has no table headers")
 
     await page.evaluate(
@@ -1038,6 +1173,13 @@ async def scenario_pages_desktop(browser, stack: PanelStack) -> None:
         await wait_for_selector_text(page, "#catalog-summary", "1 stale")
         check("stale" in catalog_text, "desktop catalog is missing stale status")
         await check_page_semantics(page, "catalog", "/catalog", "Catalog", "Catalog reconciliation", "desktop catalog")
+        await page.fill("#catalog-node-filter", "node-b")
+        await page.locator("#catalog-filters button[type=submit]").click()
+        await wait_for_selector_text(page, "#catalog-summary", "showing 1 of 1 matched entries")
+        filtered_text = await page.locator("#catalog-entries").inner_text()
+        check("node-b/card-gpu0" in filtered_text and "node-a/card-gpu0" not in filtered_text, "catalog node filter did not apply")
+        await page.locator("#catalog-clear-filters").click()
+        await wait_for_selector_text(page, "#catalog-summary", "showing 3 of 3 matched entries")
 
         await page.goto(stack.panel_url + "/topology", wait_until="domcontentloaded")
         await wait_for_selector_ready(page, "#topology-zones table")
@@ -1062,6 +1204,18 @@ async def scenario_pages_desktop(browser, stack: PanelStack) -> None:
         await wait_for_selector_text(page, "#events-page-info", "Showing")
         check(await page.locator("#events-table tbody tr").count() >= 3, "desktop events has fewer than three rows")
         await check_page_semantics(page, "events", "/events", "Events / Audit", "Events / Audit", "desktop events")
+
+        await page.goto(stack.panel_url + "/operations", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#operations-table table")
+        await assert_status(page, "", None, "desktop operations")
+        await wait_for_selector_text(page, "#operations-page-info", "Showing")
+        check(await page.locator("#operations-table tbody tr").count() >= 3, "desktop operations has fewer than three rows")
+        await page.locator("#operations-table tbody tr").first.locator("button").click()
+        await page.locator("#operation-detail").wait_for(state="visible")
+        await wait_for_selector_text(page, "#operation-detail-content", "Operation ")
+        await page.locator("#close-operation-detail").click()
+        await page.locator("#operation-detail").wait_for(state="hidden")
+        await check_page_semantics(page, "operations", "/operations", "Operations", "Operations", "desktop operations")
         await monitor.assert_clean(page, "desktop pages")
     finally:
         await context.close()
@@ -1085,6 +1239,7 @@ async def scenario_pages_mobile(browser, stack: PanelStack) -> None:
             "topology": "#topology-zones table",
             "components": "#components-table table",
             "events": "#events-table table",
+            "operations": "#operations-table table",
         }
         for page_key, path, title, heading in PAGES:
             await page.goto(stack.panel_url + path, wait_until="domcontentloaded")
@@ -1472,11 +1627,73 @@ async def scenario_stale_responses(browser, stack: PanelStack) -> None:
     print("panel-browser-check: stale response checks passed")
 
 
+async def scenario_rbac_visibility(browser, stack: PanelStack) -> None:
+    status, headers, _ = http_request(stack.rbac_panel_url + "/api/operations")
+    check(status == 401, f"unauthenticated RBAC operations status = {status}, want 401")
+    check(headers.get("www-authenticate", "").startswith("Basic "), "RBAC 401 did not send a Basic challenge")
+    for role in ("viewer", "operator", "admin"):
+        credentials = stack.rbac_users[role]
+        username = credentials["username"]
+        password = credentials["password"]
+        context, page, monitor = await open_page(
+            browser,
+            stack.rbac_panel_url,
+            stack.reader_token,
+            viewport={"width": 1280, "height": 920},
+            color_scheme="light",
+            http_credentials={"username": username, "password": password},
+        )
+        monitor.allow_basic_auth = True
+        try:
+            await page.goto(stack.rbac_panel_url + "/operations", wait_until="domcontentloaded")
+            await wait_for_selector_ready(page, "#operations-table table")
+            await assert_status(page, "", None, f"rbac {role} operations")
+            table_text = await page.locator("#operations-table").inner_text()
+            check("cli-operator-1" in table_text, f"rbac {role} cannot see operator operation record")
+            content = await page.content()
+            check(password not in content, f"rbac {role} document exposed its password")
+            assert_token_absent(content, stack.reader_token, f"rbac {role} document")
+            basic_header = "Basic " + base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+            if role == "admin":
+                check("cli-admin-1" in table_text, "rbac admin cannot see admin operation record")
+                await page.locator("#operations-table tbody tr", has_text="cli-admin-1").locator("button").click()
+                await wait_for_selector_text(page, "#operation-detail-content", "admin log output unique")
+                await page.locator("#close-operation-detail").click()
+                await page.locator("#operation-detail").wait_for(state="hidden")
+            else:
+                check("cli-admin-1" not in table_text, f"rbac {role} saw an admin-role operation record")
+            if role == "viewer":
+                check(await page.locator("#operations-table tbody button").count() == 0, "rbac viewer sees operation detail buttons")
+                check("operator log output unique" not in content, "rbac viewer received operation output text")
+                events_status, _, _ = http_request(
+                    stack.rbac_panel_url + "/api/events", headers={"Authorization": basic_header}
+                )
+                check(events_status == 403, f"rbac viewer events status = {events_status}, want 403")
+                detail_status, _, _ = http_request(
+                    stack.rbac_panel_url + "/api/operations/cli-operator-1", headers={"Authorization": basic_header}
+                )
+                check(detail_status == 403, f"rbac viewer operation detail status = {detail_status}, want 403")
+            elif role == "operator":
+                await page.locator("#operations-table tbody tr", has_text="cli-operator-1").locator("button").click()
+                await wait_for_selector_text(page, "#operation-detail-content", "operator log output unique")
+                await page.locator("#close-operation-detail").click()
+                await page.locator("#operation-detail").wait_for(state="hidden")
+                hidden_status, _, _ = http_request(
+                    stack.rbac_panel_url + "/api/operations/cli-admin-1", headers={"Authorization": basic_header}
+                )
+                check(hidden_status == 404, f"rbac operator hidden admin record status = {hidden_status}, want 404")
+            await monitor.assert_clean(page, f"rbac {role} operations")
+        finally:
+            await context.close()
+    print("panel-browser-check: RBAC visibility passed")
+
+
 async def run_browser_checks(browser, stack: PanelStack) -> None:
     await scenario_pages_desktop(browser, stack)
     await scenario_pages_mobile(browser, stack)
     await scenario_states(browser, stack)
     await scenario_stale_responses(browser, stack)
+    await scenario_rbac_visibility(browser, stack)
 
 
 def main() -> int:

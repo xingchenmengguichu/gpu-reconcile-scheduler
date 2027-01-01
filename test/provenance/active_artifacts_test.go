@@ -43,6 +43,17 @@ func TestActiveRunnerArtifactsAreHashPinnedWithoutSidecars(t *testing.T) {
 			},
 		},
 		{
+			name:    "active-lifecycle",
+			dir:     "experiments/active-lifecycle",
+			csv:     "active-lifecycle.csv",
+			summary: "summary.txt",
+			docs: []string{
+				"experiments/active-lifecycle/README.md",
+				"experiments/README.md",
+				"docs/scope.md",
+			},
+		},
+		{
 			name:    "active-multicard",
 			dir:     "experiments/active-multicard",
 			csv:     "active-multicard.csv",

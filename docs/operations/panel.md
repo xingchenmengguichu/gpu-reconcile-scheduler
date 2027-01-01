@@ -1,16 +1,18 @@
-# Read-only admission panel
+# Read-only operations panel
 
-The `panel` subcommand serves an optional read-only admission panel from the
-same binary and container image as the other commands. It has its own
-listener, embedded static pages, and GET-only JSON endpoints backed by the
-admission API and configured component readiness probes.
+The `panel` subcommand serves an optional read-only admission and operations
+panel from the same binary and container image as the other commands. It has
+its own listener, embedded static pages, and GET-only JSON endpoints backed by
+the admission API, an optional local CLI operation log, and configured
+component readiness probes.
 
 The panel is not the [legacy operator console](control-panel.md). The legacy
 console stays frozen in the compatibility `extender` mode. The panel has no
 write routes, no configuration editor, no lease actions, no OIDC or
 multi-tenant access model, and no claim-grade evidence role. It reports
 data from configured read-only sources; the admission server remains the
-lease and identity authority.
+lease and identity authority. See [ADR 0039](../adr/0039-read-only-operations-console-and-local-rbac.md)
+for the operations and local RBAC contract.
 
 ## Pages
 
@@ -19,10 +21,11 @@ lease and identity authority.
 | Overview | `/`, `/overview` | Admission readiness, lease counts, stale telemetry, and declared-versus-measured gap summary. | count, MiB |
 | Leases | `/leases` | State, card, and node filters; lease details and `transition_history` ordered by sequence with time and `request_id`. | MiB, UTC |
 | Cards | `/cards` | Card capacity, node, optional zone, declared and measured free memory, gap, freshness age, stale flag, and live lease count. | MiB, seconds |
-| Catalog | `/catalog` | Declared and measured card views merged with live lease occupancy, status, available capacity, slice accounting, conflicts, and differences. | count, MiB, slices |
+| Catalog | `/catalog` | Declared and measured card views merged with live lease occupancy, status, available capacity, slice accounting, conflicts, and differences; filters by node, zone, and status. | count, MiB, slices |
 | Topology | `/topology` | Cards, stale telemetry, positive gap, declared and measured free memory, and live leases grouped by node and optional availability zone. | count, MiB |
 | Components | `/components` | Readiness, HTTP status, latency, and bounded error summary for each configured component. | milliseconds |
 | Events / Audit | `/events` | Read-only audit-event tail, newest first, with page-size and offset controls and explicit empty or unavailable states. | count, UTC |
+| Operations | `/operations` | Read-only API audit records merged with bounded CLI operation records, filters by source/status, pagination, and bounded output details. | count, UTC |
 
 Every page has its own title, heading, description, and navigation entry. The
 pages use light and dark color schemes, stack controls on narrow viewports, and
@@ -40,10 +43,12 @@ mutation route and no arbitrary upstream proxy route.
 | `GET /api/leases?state=&card=&node=` | Reads `GET /status` and filters by exact state, card ID, or node. Unknown parameters return `400`. |
 | `GET /api/leases/{id}` | Returns one lease and its `transition_history` from `GET /status`; an unknown lease returns `404`. |
 | `GET /api/cards` | Reads `GET /cards` and adds `gap_mib`, `freshness_age_millis`, node/zone counts, and the optional `zone` field returned by admission. |
-| `GET /api/catalog` | Reads `GET /catalog` and returns reconciled entries, differences, and summary counts from the admission authority. |
+| `GET /api/catalog?node=&zone=&status=&kind=&limit=&offset=` | Reads `GET /catalog` and returns filtered, paged reconciled entries and differences with summary counts and `total_entries`/`matched_entries` metadata. |
 | `GET /api/topology` | Reads `GET /cards` and groups capacity, stale counts, positive gaps, free memory, and live leases by node and optional zone. |
 | `GET /api/events?limit=&offset=` | Reads the `GET /events?limit=N` tail and returns newest-first pages. `limit` defaults to `50` and is at most `200`; `offset` plus `limit` is at most `500`. |
-| `GET /api/components` | Probes each configured `<component-url>/readyz` in parallel and returns status, latency, and a bounded error summary in configured order. |
+| `GET /api/components` | Probes each configured `<component-url>/readyz` in parallel and returns status, latency, and a bounded error summary in configured order; viewer role receives no component error text. |
+| `GET /api/operations?source=&status=&role=&actor=&scope=&action=&target=&limit=&offset=` | Merges admission audit events (`api`) and the optional local CLI operation log (`cli`), applies server-side role visibility, filters, and returns newest-first pages. |
+| `GET /api/operations/{id}` | Returns one visible operation record with bounded output; viewer role is denied and admin-role records are hidden from operator. |
 | `GET /healthz` | Reports panel process liveness only; upstream state appears on the pages. |
 
 When admission returns `404` or `403` for `GET /cards`, `GET /catalog`, or
@@ -65,11 +70,44 @@ upstream request with `-timeout` and the request context.
 | `-ca` | empty | Optional PEM CA bundle for an https admission or component URL. |
 | `-component` | repeatable | Readiness target as `name=url`; the panel polls `<url>/readyz` without credentials. |
 | `-timeout` | `5s` | Upstream request timeout; must be greater than zero. |
+| `-rbac-file` | empty | Optional local RBAC JSON file with named users, roles, and per-user salted PBKDF2-HMAC-SHA256 verifiers (`password_salt`, `password_hash`, optional `password_iterations`); enables HTTP Basic authentication and server-side role visibility. |
+| `-operations-log` | empty | Optional append-only JSONL local CLI operation log read by the Operations page. |
 
 The panel accepts no token flag. Prefer a token file with mode `0600` or an
 environment variable over process arguments. The token value is held by the
 panel process and is never printed, stored in HTML or JavaScript, placed in a
 URL, returned to the browser, or sent to a component readiness probe.
+
+## Local role visibility
+
+Without `-rbac-file`, the existing single read-only token mode remains and
+behaves as the `operator` role for read-only routes. With `-rbac-file`, browser
+requests use HTTP Basic credentials verified against PBKDF2-HMAC-SHA256
+verifiers in a mode-restricted file; usernames, roles, salts, hashes, and
+iteration counts are validated at startup.
+The role is enforced before response serialization:
+
+| Role | Read visibility |
+|---|---|
+| `viewer` | Core pages and APIs; operations metadata without output, error, command, request ID, idempotency key, or audit sequence; no Events / Audit page or API, no operation detail; component errors redacted. |
+| `operator` | All read-only pages and APIs including Events / Audit and operation detail with bounded output; records recorded with role `admin` are hidden. |
+| `admin` | All read-only pages and APIs including records recorded with role `admin`. |
+
+RBAC is a local single-host visibility control, not OIDC, multi-tenancy, or an
+internet-facing authentication gateway. Keep the panel on loopback or behind an
+external authenticating proxy; the admission bearer token is configured
+separately and never reaches the browser.
+
+## CLI operation log
+
+`catalog` can append bounded, redacted JSONL operation records when given
+`-operations-log`; `operations list` and `operations show` read the same
+contract, and the panel merges it with admission audit events. Records
+carry operation/request IDs, actor/role/scope, action, target, timestamps,
+status/exit code, bounded output lines, and bounded error text. Output lines
+are truncated and credential-shaped values are redacted; malformed or
+oversized logs fail closed or degrade the CLI source without hiding API audit
+records.
 
 ## Local demo
 
@@ -77,7 +115,8 @@ URL, returned to the browser, or sent to a component readiness probe.
 no GPU. It builds the binary into a temporary directory, creates a synthetic
 three-card snapshot, starts `serve` with a named owner, evidence observer, and
 read-only caller, seeds one active, one pending, and one released lease through
-the local admission API, and starts the panel.
+the local admission API, runs one read-only `catalog` CLI query into an
+operations log, and starts the panel with that log.
 
 ```bash
 bash hack/local-ui-demo.sh
@@ -119,10 +158,14 @@ Playwright is unavailable it prints a skip message and exits successfully. It
 uses loopback only, generates tokens in memory, removes temporary files and
 processes on exit, and redacts error output.
 
-Local acceptance on 2027-01-01 passed the desktop, mobile, state, unauthorized,
-and stale-response checks against synthetic loopback data. This records
-browser behavior for the read-only panel only; it is not a security
-certification, claim-grade evidence, or cluster validation.
+The script also verifies the catalog filters, Operations page and bounded
+detail log, and a separate local-Basic RBAC instance where viewer, operator,
+and admin sessions see different operation records and viewer cannot open
+Events / Audit or operation detail. Local acceptance on 2027-01-01 passed the
+desktop, mobile, state, unauthorized, stale-response, catalog, Operations, and
+RBAC checks against synthetic loopback data. This records browser behavior for
+the read-only panel only; it is not a security certification, claim-grade
+evidence, or cluster validation.
 
 ## Chart deployment
 
@@ -134,9 +177,12 @@ panel -listen=:8080 -admission-url=http://<admission-service>:8080 -token-env=AD
 ```
 
 `ADMISSION_TOKEN` comes from the credentials Secret and holds a `read_only`
-admission caller token. The panel container serves plain HTTP inside the
-cluster on port `8080`; probes can use `GET /healthz`. Forward the port to a
-local browser:
+caller token. The panel container serves plain HTTP inside the cluster on port
+`8080`; probes can use `GET /healthz`. The chart does not yet render an
+operations-log volume, an RBAC credential file, or Feishu/alert Secrets; those
+new features remain local/default-off engineering and must be mounted or
+approved separately before a target-cluster trial. Forward the port to a local
+browser:
 
 ```bash
 kubectl port-forward deploy/<panel-deployment> 8090:8080
@@ -175,10 +221,14 @@ container listener has no TLS configuration. The admission server enforces the
 | A configured component is not ready | Components page shows not ready, the HTTP status, latency, and a bounded error summary. |
 | Cards report stale telemetry | Cards page marks each stale card; Topology counts it per node and zone; Overview sets `degraded=true` and counts stale cards. |
 | Admission has no node-zone catalog | Cards omit `zone`; Topology groups cards under the unassigned zone; no error is raised. |
+| Local operations log is missing, malformed, or oversized | CLI source is unavailable or empty; API audit records remain visible when admission responds, otherwise the page shows an unavailable notice. |
+| RBAC credential missing or wrong | HTTP `401` with a Basic challenge; no record or credential is returned. |
+| Authenticated role lacks a page or record | HTTP `403` for API/page access; operation/role records are filtered before serialization and never hidden only in the browser. |
 
 Run the focused tests and syntax check locally:
 
 ```bash
-go test -race ./internal/panel ./internal/cli
+go test -race ./internal/panel ./internal/cli ./internal/operations
+go test -race ./pkg/notify
 bash -n hack/local-ui-demo.sh
 ```

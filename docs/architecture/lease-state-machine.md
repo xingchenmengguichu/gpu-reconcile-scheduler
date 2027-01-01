@@ -148,5 +148,8 @@ The state machine supports the active contract properties in
   lease, strict mode requires complete release evidence, and capacity returns
   once.
 
-The state and transition notation matches [math-model.md](math-model.md). See
-[glossary.md](../glossary.md) for lease terminology.
+The state and transition notation matches [math-model.md](math-model.md). The
+fixed-hash [lifecycle experiment](../../experiments/active-lifecycle/README.md)
+exercises the five-state matrix, evidence gate, replay/restart/compaction,
+concurrent terminal completion, and role-group/ledger interactions with
+`claim_grade=false`. See [glossary.md](../glossary.md) for lease terminology.

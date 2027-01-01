@@ -14,6 +14,7 @@
 ./experiments/active-capacity-ledger
 ./experiments/active-contract-model
 ./experiments/active-faults
+./experiments/active-lifecycle
 ./experiments/active-load
 ./experiments/active-loop
 ./experiments/active-multicard
@@ -21,6 +22,7 @@
 ./experiments/active-role-placement
 ./experiments/single-node/timer-baseline
 ./internal/cli
+./internal/operations
 ./internal/panel
 ./internal/version
 ./pkg/admission
@@ -40,6 +42,7 @@
 ./pkg/leaseagent
 ./pkg/metrics
 ./pkg/model
+./pkg/notify
 ./pkg/reconcile
 ./pkg/regionalplan
 ./pkg/roleplacement

@@ -29,11 +29,13 @@ type Component struct {
 // held by the server process and is sent only to the configured admission
 // base URL; it is never returned to a browser or written to a log.
 type Config struct {
-	AdmissionURL string
-	Token        string
-	CAFile       string
-	Components   []Component
-	Timeout      time.Duration
+	AdmissionURL      string
+	Token             string
+	CAFile            string
+	Components        []Component
+	Timeout           time.Duration
+	RBACFile          string
+	OperationsLogPath string
 	// Now overrides the panel clock in tests. Nil uses time.Now.
 	Now func() time.Time
 }

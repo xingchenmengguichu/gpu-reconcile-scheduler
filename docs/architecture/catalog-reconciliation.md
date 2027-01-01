@@ -62,9 +62,16 @@ Admission exposes `GET /catalog` to full-visibility callers, including
 The endpoint adapts the trusted card source, node zones, gate freshness, and
 pending or active store leases into the core inputs with cluster label `local`,
 then returns the deterministic snapshot. Tenant-scoped and
-`evidence_observer` callers are denied; queries and request bodies are
-rejected. A zero gate maximum age fails closed. The report never mutates
-leases or admission state.
+`evidence_observer` callers are denied; request bodies are rejected. A zero
+gate maximum age fails closed. The report never mutates leases or admission
+state.
+
+The read-only CLI `catalog` command and the panel API add optional node, zone,
+status, and difference-kind filters plus entry pagination without rewriting the
+snapshot or inventing a second authority. The panel preserves total and
+matched entry/difference counts and renders explicit empty, unavailable, and
+filtered states. Read-only operation logging can record the CLI query and
+bounded output without exposing credentials.
 
 ## Boundaries and verification
 
@@ -73,7 +80,7 @@ the read-only projection does not change admission decisions or add a write
 route. Tests cover the core plus admission and panel projection behavior:
 
 ```bash
-go test -race ./pkg/catalog ./pkg/admission ./internal/panel
+go test -race ./pkg/catalog ./pkg/admission ./internal/panel ./internal/cli
 ```
 
 Core tests cover fresh merge, missing/stale/future views, epoch/sequence

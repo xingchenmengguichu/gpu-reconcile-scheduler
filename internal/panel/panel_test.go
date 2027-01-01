@@ -269,6 +269,7 @@ func TestPagesAssetsAndSecurityHeaders(t *testing.T) {
 		"/topology":   {"Topology", "<h1>Nodes and zones</h1>"},
 		"/components": {"Components", "<h1>Components</h1>"},
 		"/events":     {"Events / Audit", "<h1>Events / Audit</h1>"},
+		"/operations": {"Operations", "<h1>Operations</h1>"},
 	}
 	cspDirectives := []string{
 		"default-src 'self'",
@@ -302,6 +303,7 @@ func TestPagesAssetsAndSecurityHeaders(t *testing.T) {
 			`href="/topology"`,
 			`href="/components"`,
 			`href="/events"`,
+			`href="/operations"`,
 			`Read-only`,
 		} {
 			if !strings.Contains(body, want) {
@@ -405,6 +407,7 @@ func TestPagesIncludeAccessibleLandmarksAndControls(t *testing.T) {
 		{"/topology", "<h1>Nodes and zones</h1>", `href="/topology" class="active" aria-current="page"`},
 		{"/components", "<h1>Components</h1>", `href="/components" class="active" aria-current="page"`},
 		{"/events", "<h1>Events / Audit</h1>", `href="/events" class="active" aria-current="page"`},
+		{"/operations", "<h1>Operations</h1>", `href="/operations" class="active" aria-current="page"`},
 	}
 	buttonTag := regexp.MustCompile(`(?s)<button[^>]*>`)
 	for _, page := range pages {
@@ -491,7 +494,7 @@ func TestUnknownPathsAndReadOnlyMethods(t *testing.T) {
 
 	paths := []string{
 		"/api/overview", "/api/leases", "/api/leases/lease-a", "/api/cards", "/api/catalog", "/api/topology", "/api/events",
-		"/api/components", "/overview", "/catalog", "/topology", "/healthz", "/static/app.js", "/static/style.css",
+		"/api/components", "/api/operations", "/api/operations/example", "/overview", "/catalog", "/topology", "/operations", "/healthz", "/static/app.js", "/static/style.css",
 	}
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		for _, path := range paths {

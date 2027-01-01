@@ -89,8 +89,14 @@ multi-node hardware, NVIDIA DRA, or claim-grade behavior.
 
 The default-off read-only panel is an operator view over admission read
 endpoints and does not change this contract or add a device enforcement claim.
-Its optional browser regression is a local loopback check recorded in the
-[panel guide](operations/panel.md#browser-regression).
+It also exposes a read-only Operations view over API audit records and an
+optional local CLI operation log, optional local Basic RBAC role visibility,
+and local-only alert templates/outbox/QR confirmation handles; no panel write
+route or live Feishu delivery is enabled. Its optional browser regression is a
+local loopback check recorded in the [panel guide](operations/panel.md#browser-regression).
+See [ADR 0039](adr/0039-read-only-operations-console-and-local-rbac.md),
+[ADR 0040](adr/0040-alert-templates-outbox-and-qr-confirmation.md), and the
+[cluster go-live readiness](operations/cluster-readiness.md) matrix.
 
 A deterministic capacity/quota ledger library in
 [pkg/capacityledger](../pkg/capacityledger) and
@@ -229,6 +235,7 @@ Only these files define current claims and status:
 - `docs/architecture/formal-contract.md`: contract, assumptions, and limits.
 - `experiments/README.md`, `experiments/active-loop/README.md`,
   `experiments/active-load/README.md`, `experiments/active-faults/README.md`,
+  `experiments/active-lifecycle/README.md`,
   `experiments/active-multicard/README.md`, `experiments/active-catalog/README.md`,
   `experiments/active-capacity-ledger/README.md`,
   `experiments/active-regional-plan/README.md`,
@@ -253,7 +260,9 @@ Only these files define current claims and status:
   `docs/adr/0034-role-group-placement-and-lifecycle.md`,
   `docs/adr/0035-regional-plan-delivery-and-convergence.md`,
   `docs/adr/0036-virtual-catalog-reconciliation.md`, and
-  `docs/adr/0037-read-only-catalog-projection.md`: opt-in closed-loop
+  `docs/adr/0037-read-only-catalog-projection.md`,
+  `docs/adr/0039-read-only-operations-console-and-local-rbac.md`, and
+  `docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md`: opt-in closed-loop
   architecture, ordered evidence, recovery, strict-path boundary, deployable
   active-loop packaging and verification scope, release assurance boundaries,
   the default-off multi-card DRA exact-claim experiment, the default-off
@@ -266,8 +275,10 @@ Only these files define current claims and status:
   `docs/architecture/capacity-ledger.md`,
   `docs/architecture/catalog-reconciliation.md`,
   `docs/architecture/role-placement.md`,
-  `docs/architecture/regional-planning.md`, and
-  `docs/operations/local-testing.md`: multi-card and multi-node hop and state
+  `docs/architecture/regional-planning.md`,
+  `docs/architecture/innovation-and-algorithms.md`,
+  `docs/operations/local-testing.md`, `docs/operations/alerts.md`, and
+  `docs/operations/cluster-readiness.md`: multi-card and multi-node hop and state
   flows, capacity/quota ledger, catalog reconciliation, role placement and
   lifecycle, regional plan delivery, and the local test-pack boundary that
   separates offline, Docker/kind, and owner-gated GPU checks.
@@ -288,6 +299,7 @@ boundary; the experiment READMEs and paper point here.
 | Deterministic synthetic active loop | `experiments/active-loop/active-loop.csv`; `experiments/active-loop/summary.txt` | `go test ./experiments/active-loop`; `go run ./experiments/active-loop` | `active-loop.csv=b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803`; `summary.txt=7838a45344a09cac20014d396a3d9a63de161aa4fb3e8f0dbcacd3f44cedac75` | required CI | synthetic-functional | Production admission, lease, and journal accounting with a fake clock, synthetic scheduler driver, and synthetic observer/device-release source; freshness, fresh activation, and named callers are matched across arms, and the summary records the remaining evidence-policy difference | Functional wiring and accounting only. Not claim-grade out-of-memory evidence; no wall-clock, scheduler, kubelet, driver, or GPU claim |
 | Kind functional wiring | `test/e2e/active-loop/run.sh`; `.github/workflows/active-loop-e2e.yml`; required `ci` job `kind active-loop chart` | `bash test/e2e/active-loop/run.sh` | not pinned (runtime scenario manifest retains commit and image digests) | required CI workflow | functional-wiring | Packaged Helm `activeLoop` chart with admission persistent journal, strict extender, lease-gate controller webhook, observer, collector, and shared telemetry fixture on one kind node with synthetic telemetry and device-release snapshots | Functional wiring only. No GPU, no real device release, not claim-grade out-of-memory evidence, and not paper input |
 | Deterministic active failure matrix | `experiments/active-faults/active-faults.csv`; `experiments/active-faults/summary.txt` | `go test ./experiments/active-faults` | `active-faults.csv=65b21c8f2e07be8cae7c748072c8cc7c616b1d0a0b23acd47a9d5aaf19dde77a`; `summary.txt=d784f89f38785d9d8995e3a81d7ea891d4d91ffe9511ad496bda785b72a775ed` | required CI | deterministic-fault | Production active lease and admission fail-closed behavior for read-only journal directory, truncated or corrupt journal tail, busy writer lock, clock rollback, backup/restore, compaction, and restart recovery | Local deterministic fault injection only. No GPU, real crash, power loss, filesystem failure, scheduler, kubelet, or claim-grade claim |
+| Lease lifecycle deterministic model | `experiments/active-lifecycle/active-lifecycle.csv`; `experiments/active-lifecycle/summary.txt` | `go test ./experiments/active-lifecycle`; `go run ./experiments/active-lifecycle` | `active-lifecycle.csv=942a2db23d12f9ad1faebd1190e21ea8861714b3502e6fcae030fdf14af1b6a4`; `summary.txt=e7b39cffffdf44ad87b882bef7a62d1b584d810589dcbb986d7c38a20a0b3adf` | required CI | deterministic model (`claim_grade=false`) | Five-state transition matrix, terminal evidence gate, replay/restart/compaction, concurrent terminal transition, role-group hold/compensate, and ledger settle/release conservation | Model and local JSON journal only; no GPU, cluster, DRA, HA store, transport, or claim-grade result |
 | Multi-card synthetic model and DRA spike | `experiments/active-multicard/active-multicard.csv`; `experiments/active-multicard/summary.txt`; `evidence/multicard-dra-spike.md` | `go test ./experiments/active-multicard`; `bash test/e2e/multicard-spike/run.sh` | `active-multicard.csv=0cbfa665eb7ab8d79a9a015cfe690ec2ecc9f4a02871e612e7ab61f76e73e281`; `summary.txt=6947d902465fb25d668190c0d9b812a0771858bff3528a5d566c2607570a5058` | required CI for the model test; owner-gated for cluster DRA | synthetic-functional model (`claim_grade=false`) | Deterministic single-node two-card selection, capacity, one-live-lease conflict, card risk, failure rollback, and cross-card isolation over production placement, gate, feasibility, and overlay packages, plus the synthetic kind DRA exact-selector spike | Deterministic model and synthetic devices only. No real GPU, NVIDIA DRA, admission service, gate controller, lease activation, N cards per Pod, multi-node, HA, or claim-grade result; the spike records `claim_grade=false` |
 | Active loopback load and soak | runtime-generated CSV/summary under the output directory (not pinned) | `make load-active`; `make load-active-soak`; `go test ./experiments/active-load` | not pinned (timing and host metadata vary) | required CI smoke and nightly soak | timing-loopback | Concurrent production active admission HTTP traffic over a real file journal with compaction, restart, lease ID bounds, and descriptive latency, throughput, journal, memory, and descriptor metrics | Timing and loopback only. Host-dependent, no absolute latency threshold, no GPU, scheduler, kubelet, driver, or claim-grade claim |
 | Capacity ledger deterministic model | `experiments/active-capacity-ledger/active-capacity-ledger.csv`; `experiments/active-capacity-ledger/summary.txt` | `go test ./experiments/active-capacity-ledger`; `go run ./experiments/active-capacity-ledger` | `active-capacity-ledger.csv=8a42b904747b00630dce1d02de1d067bab9245ee49632347d21701efd136402a`; `summary.txt=398f734557f4aa945a12dc68388b14e99b34092d14791feed59499c1373f2250` | required CI | deterministic model (`claim_grade=false`) | In-memory capacity/quota ledger conservation, idempotent replay, epoch/plan fencing, quota moves, reconciliation differences, and identifier isolation | Model only. No database, controller, transport, multi-cluster deployment, HA, or claim-grade result |
@@ -322,9 +334,9 @@ because its raw preflight and k3s smoke logs were never kept. See
 `experiments/single-node/RESULTS.md` for the evidence erratum and negative-result
 metrics.
 
-The active-loop, active-faults, active-multicard, active-catalog,
-active-capacity-ledger, active-regional-plan, and active-role-placement
-artifacts sit beside their runners and are hash-pinned by their package tests
+The active-loop, active-faults, active-lifecycle, active-multicard,
+active-catalog, active-capacity-ledger, active-regional-plan, and
+active-role-placement artifacts sit beside their runners and are hash-pinned by their package tests
 and required guards rather than `artifactmeta/v1` sidecars. Any deterministic
 state-machine checks added under `experiments/` remain deterministic contract
 evidence; they do not upgrade synthetic or deterministic results into native

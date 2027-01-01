@@ -59,7 +59,6 @@
 ./pkg/gang
 ./pkg/ledger
 ./pkg/nodemap
-./pkg/notify
 ./pkg/partitionlayout
 ./pkg/placement
 ./pkg/plugin
