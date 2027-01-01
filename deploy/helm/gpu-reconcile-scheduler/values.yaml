@@ -6,7 +6,7 @@ registry: ghcr.io
 
 image:
   repository: xingchenmengguichu/gpu-reconcile-scheduler
-  tag: 0.0.8
+  tag: 0.0.9
   # Optional digest-pinned reference: when set, images render as
   # <registry>/<repository>@<digest> and tag is ignored. A repository that
   # already contains repository@sha256:<64 hex> is also accepted. activeLoop

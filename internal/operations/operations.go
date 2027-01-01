@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/filelock"
 )
 
 const (
@@ -206,6 +208,17 @@ func Append(path string, record Record, maxBytes int64, secrets ...string) error
 
 	appendMu.Lock()
 	defer appendMu.Unlock()
+	parent := filepath.Dir(path)
+	if info, err := os.Stat(parent); err != nil {
+		return fmt.Errorf("operations: stat %s: %w", filepath.Base(path), err)
+	} else if !info.IsDir() {
+		return fmt.Errorf("operations: stat %s: parent is not a directory", filepath.Base(path))
+	}
+	lock, err := filelock.Acquire(path + ".lock")
+	if err != nil {
+		return fmt.Errorf("operations: lock %s: %w", filepath.Base(path), err)
+	}
+	defer func() { _ = lock.Release() }()
 	if info, err := os.Stat(path); err == nil {
 		if info.Size()+int64(len(data)) > maxBytes {
 			return fmt.Errorf("%w: %s would exceed %d bytes", ErrLogLimit, path, maxBytes)

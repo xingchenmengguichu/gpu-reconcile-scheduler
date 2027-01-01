@@ -1,12 +1,13 @@
 # Security scan limitations
 
-> Status: owner-accepted limitation record ｜ last updated: 2026-12-31.
+> Status: owner-accepted limitation record ｜ last updated: 2027-01-02.
 >
 > This page records why the active repository cannot claim a complete external
 > security scan. On 2026-12-17 the owner accepted this documented limitation
 > and authorized local reproducible scans in place of a complete external scan.
 > The v0.0.8 image publication on 2026-12-30 adds release and registry artifacts
-> but does not change this limitation. This is not a security certification, a
+> but does not change this limitation. The v0.0.9 candidate is unpublished and
+> adds no scanned-image claim. This is not a security certification, a
 > penetration test, or a clean bill of health.
 
 ## What is known

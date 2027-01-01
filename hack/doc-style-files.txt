@@ -53,4 +53,9 @@ docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md
 docs/adr/0041-panel-alert-confirmation-endpoint.md
 docs/adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md
 docs/operations/alerts.md
+docs/operations/alert-confirmation-integration.md
 docs/operations/cluster-readiness.md
+docs/operations/local-gpu-and-feishu-validation.md
+docs/adr/0043-local-qr-cli-panel-integration-and-state-locks.md
+docs/artifact-evaluation.md
+docs/architecture/contributions-and-evidence.md

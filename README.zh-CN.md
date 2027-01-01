@@ -9,6 +9,13 @@
 
 [English](README.md)
 
+## 五分钟路径
+
+先在[当前范围](#当前范围)与[形式化契约](docs/architecture/formal-contract.md)了解问题与契约，再通过
+[贡献与证据映射](docs/architecture/contributions-and-evidence.md)查看六项机制、不变量与固定证据。
+[产物评估指南](docs/artifact-evaluation.md)列出 `make verify`、演示、QR 解码与跨进程检查的精确命令和预期结果。
+本地告警与面板边界见[告警](docs/operations/alerts.md)和[开放边界](docs/architecture/open-boundaries.md)。
+
 ## 当前范围
 
 当前主张是单节点单 GPU 上的“绑定前实测门 + 带证据的终态租约”。契约为[形式化契约](docs/architecture/formal-contract.md)中的 C1-C3；[项目范围](docs/scope.md)与[证据矩阵](docs/scope.md#evidence-boundary)定义验证表面和证据类别。策略、预约、生产控制面与生产级 DRA/MIG 属于冻结历史；默认关闭的 ADR 0031/0032 合成实验与确定性核心库属于 active engineering 范围。
@@ -26,7 +33,7 @@
 | 本地运维面板 | 默认关闭的 `panel` 子命令与可选 chart 组件，服务端持有 `read_only` token；GET 页面/API 展示 overview、leases、cards、可过滤的 catalog 对账、nodes/zones topology、components、audit events 与 Operations（API 审计加有界 CLI 日志），并支持可选本地 Basic RBAC（`viewer`/`operator`/`admin`）记录可见性。ADR 0041 增加唯一的窄面板写入口 `/alerts/confirm`：认证、角色/CSRF/同源校验、目标与模板预览、明确确认、幂等 dry-run outbox 与审计；ADR 0042 增加可选的独立访问审计、发送端本地时间窗口/并发限速与有界告警冷却/抑制策略；无 GPU/租约/配置写入，无真实飞书外发，未做集群 owner 验证。 | [本地面板](docs/operations/panel.md)、[ADR 0039](docs/adr/0039-read-only-operations-console-and-local-rbac.md)、[ADR 0041](docs/adr/0041-panel-alert-confirmation-endpoint.md)、[告警模板](docs/operations/alerts.md)；legacy `extender` 控制台保持冻结且独立 |
 | 租约生命周期确定性实验 | 固定哈希 `active-lifecycle` 矩阵覆盖五态迁移、证据门控、重放/重启/压缩、并发终态完成、多卡/节点/zone 占用、DRA claim 失败回滚、角色组 hold/compensate 与账本 reserve/settle/release/compensate 守恒（`claim_grade=false`）。 | [生命周期实验](experiments/active-lifecycle/README.md)、[需求追踪](docs/architecture/requirements-traceability.md) |
 | 确定性优化对比实验 | 固定哈希 `active-optimization` 用可计数工作单元比较 catalog 重复身份、操作过滤与账本幂等查询的 naive 扫描和索引结构，验证与生产结果等价，并包含性质测试与可选本地基准（`claim_grade=false`）。 | [优化实验](experiments/active-optimization/README.md)、[需求追踪](docs/architecture/requirements-traceability.md) |
-| 打包 active 闭环与发布 | Helm `activeLoop` 是受支持安装方式。`v0.0.8` 已于 2026-12-30 发布，五个 GHCR 镜像包含四个 active-loop 镜像与冻结兼容镜像 `dra-driver`。`VERSION` 为 `0.0.8`。 | [安装](docs/getting-started/install.md#active-loop-profile-activeloop)、[v0.0.8 发布记录](docs/operations/releases/v0.0.8.md)、[ADR 0029](docs/adr/0029-deployable-active-loop.md)、[ADR 0030](docs/adr/0030-release-assurance-and-active-loop-hardening.md) |
+| 打包 active 闭环与发布 | Helm `activeLoop` 是受支持安装方式。`v0.0.8` 已于 2026-12-30 发布，五个 GHCR 镜像包含四个 active-loop 镜像与冻结兼容镜像 `dra-driver`。`VERSION` 为 `0.0.9`（未发布候选）；发布仍需 owner 批准。 | [安装](docs/getting-started/install.md#active-loop-profile-activeloop)、[v0.0.8 发布记录](docs/operations/releases/v0.0.8.md)、[v0.0.9 草案](docs/operations/releases/v0.0.9.md)、[ADR 0029](docs/adr/0029-deployable-active-loop.md)、[ADR 0030](docs/adr/0030-release-assurance-and-active-loop-hardening.md) |
 | claim-grade 单节点证据 | 尚未展示。Windows/WDDM 上的首次 collect 运行，以及 Windows/WDDM 与 WSL2 上的页写入探针都是平台性负结果。原生 Linux 阶段由 owner 门控且未运行。 | [单节点结果](experiments/single-node/RESULTS.md)、[证据矩阵](docs/scope.md#evidence-boundary) |
 | 平台受限功能运行 | 一次 WSL2 lease-only 运行通过，`claim_grade=false`；其 preflight 与 k3s smoke 原始日志未归档，因此这些阶段无法独立审计。 | [平台受限归档](experiments/single-node/platform-limited/README.md) |
 | required CI | 运行 active 包测试、active loopback 冒烟、单节点协议与 runner 测试、可观测性与面板检查、provenance 锁定、嵌套模块测试、chart 与镜像检查以及仓库守卫。 | [项目范围](docs/scope.md)；非 required 的历史检查复现冻结实验 |
@@ -175,7 +182,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | 准入服务（`serve`） | Beta；单写者 journal API、严格遥测、命名调用方与带证据活跃租约终态化 |
 | active 单节点闭环 | 可选；Helm `activeLoop` 受支持；kind 功能接线通过；原生 Linux 部署阶段由 owner 门控且未运行 |
 | 遥测采集器 | Beta；nvidia-smi CSV 与有界 Prometheus/DCGM 拉取；v0.0.8 镜像已发布到 `ghcr.io` |
-| 发布与镜像 | `VERSION` 为 `0.0.8`；v0.0.8 GitHub Release 与五个 GHCR 镜像于 2026-12-30 发布；后续发布仍由 owner 门控 |
+| 发布与镜像 | `VERSION` 为 `0.0.9`（未发布候选）；v0.0.8 GitHub Release 与五个 GHCR 镜像于 2026-12-30 发布；0.0.9 的 tag、Release 与镜像发布仍需 owner 批准 |
 | 操作台、预约控制器、DRA driver、partition planner 与策略库 | 冻结历史或可选的库表面；不属于 active 主张 |
 | 真实 GPU 集群与 claim-grade 启动失败 | 未运行；单节点 collect 运行是平台性负结果；需要原生 Linux 主机 |
 

@@ -10,8 +10,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/filelock"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/fsutil"
 )
 
 var (
@@ -79,15 +83,54 @@ func saveConfirmations(path string, records []Confirmation) error {
 	if err != nil {
 		return fmt.Errorf("notify: encode confirmation file: %w", err)
 	}
-	temp := path + ".tmp"
-	if err := os.WriteFile(temp, append(data, '\n'), 0o600); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("notify: create confirmation directory: %w", err)
+	}
+	temp, err := os.CreateTemp(dir, "confirmations-*.json.tmp")
+	if err != nil {
+		return fmt.Errorf("notify: create confirmation temp: %w", err)
+	}
+	tempName := temp.Name()
+	cleanup := func() {
+		_ = temp.Close()
+		_ = os.Remove(tempName)
+	}
+	if err := temp.Chmod(0o600); err != nil {
+		cleanup()
+		return fmt.Errorf("notify: chmod confirmation temp: %w", err)
+	}
+	if _, err := temp.Write(append(data, '\n')); err != nil {
+		cleanup()
 		return fmt.Errorf("notify: write confirmation file: %w", err)
 	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
+	if err := temp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("notify: sync confirmation file: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("notify: close confirmation file: %w", err)
+	}
+	if err := os.Rename(tempName, path); err != nil {
+		cleanup()
 		return fmt.Errorf("notify: replace confirmation file: %w", err)
 	}
+	if err := fsutil.SyncDir(dir); err != nil {
+		return fmt.Errorf("notify: sync confirmation directory: %w", err)
+	}
 	return nil
+}
+
+func lockConfirmationStore(path string) (*filelock.Lock, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("notify: confirmation file path is required")
+	}
+	lock, err := filelock.Acquire(path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("notify: lock confirmation store: %w", err)
+	}
+	return lock, nil
 }
 
 // CreateConfirmation generates a short-lived opaque action handle for an alert.
@@ -129,6 +172,11 @@ func CreateConfirmation(path string, alert Alert, requiredRole string, ttlMillis
 	}
 	confirmationMu.Lock()
 	defer confirmationMu.Unlock()
+	lock, err := lockConfirmationStore(path)
+	if err != nil {
+		return Confirmation{}, "", err
+	}
+	defer func() { _ = lock.Release() }()
 	records, err := loadConfirmations(path)
 	if err != nil {
 		return Confirmation{}, "", err
@@ -181,6 +229,11 @@ func PreviewConfirmationDetails(path, handle string, nowMillis int64) (Confirmat
 	}
 	confirmationMu.Lock()
 	defer confirmationMu.Unlock()
+	lock, err := lockConfirmationStore(path)
+	if err != nil {
+		return ConfirmationPreview{}, err
+	}
+	defer func() { _ = lock.Release() }()
 	records, err := loadConfirmations(path)
 	if err != nil {
 		return ConfirmationPreview{}, err
@@ -236,6 +289,11 @@ func ConfirmAlert(path, handle, actor, role string, nowMillis int64, outbox *Out
 	}
 	confirmationMu.Lock()
 	defer confirmationMu.Unlock()
+	lock, err := lockConfirmationStore(path)
+	if err != nil {
+		return Confirmation{}, err
+	}
+	defer func() { _ = lock.Release() }()
 	records, err := loadConfirmations(path)
 	if err != nil {
 		return Confirmation{}, err

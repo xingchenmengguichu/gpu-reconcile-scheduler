@@ -1,18 +1,20 @@
 # Registry and release readiness checklist (owner-gated)
 
-> Status: v0.0.8 published as a GitHub Release with signed assets and provenance;
-> the five matrix images were promoted to `ghcr.io` by the owner-gated workflow;
-> last updated: 2026-12-30.
+> Status: v0.0.9 is an unpublished release candidate with synchronized version
+> surfaces and draft record; v0.0.8 remains the latest published GitHub Release
+> and registry image set (published 2026-12-30); last updated: 2027-01-02.
 >
 > GitHub Release packaging, signing, and publication are active owner-gated
 > engineering work governed by [RELEASE.md](../../RELEASE.md). Registry
 > publication remains a separate owner-gated workflow (`publish-images`). The
 > verified assets, digests, and boundaries are recorded in the
-> [v0.0.8 release record](releases/v0.0.8.md).
+> [v0.0.8 release record](releases/v0.0.8.md); the candidate preparation is in
+> [the v0.0.9 draft record](releases/v0.0.9.md).
 
 ## Current boundary
 
-`VERSION` 0.0.8 and the chart/values agree. v0.0.8 was published as a GitHub
+`VERSION` 0.0.9 and the chart/values agree as an unpublished release candidate;
+no `v0.0.9` tag, GitHub Release, or registry image exists yet. v0.0.8 was published as a GitHub
 Release from main commit `f6a6d57` with annotated tag `v0.0.8` (release workflow
 run `52701988779`) and its five matrix images were promoted to
 `ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler` by the separate owner-gated

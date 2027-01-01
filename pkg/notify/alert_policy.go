@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/filelock"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/fsutil"
 )
 
 const (
@@ -97,10 +101,20 @@ func NewAlertSuppressor(path string, cooldown time.Duration, rules []AlertSuppre
 	if suppressor.path == "" {
 		return suppressor, nil
 	}
-	data, err := os.ReadFile(suppressor.path)
+	states, err := loadSuppressionStates(suppressor.path)
+	if err != nil {
+		return nil, err
+	}
+	suppressor.states = states
+	return suppressor, nil
+}
+
+func loadSuppressionStates(path string) (map[string]suppressionState, error) {
+	states := make(map[string]suppressionState)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return suppressor, nil
+			return states, nil
 		}
 		return nil, fmt.Errorf("%w: read state: %w", ErrSuppressionStore, err)
 	}
@@ -121,9 +135,9 @@ func NewAlertSuppressor(path string, cooldown time.Duration, rules []AlertSuppre
 		if err := validateSuppressionState(key, state); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrSuppressionStore, err)
 		}
-		suppressor.states[key] = state
+		states[key] = state
 	}
-	return suppressor, nil
+	return states, nil
 }
 
 func normalizeSuppressionRule(rule AlertSuppressionRule) (AlertSuppressionRule, error) {
@@ -252,13 +266,41 @@ func (s *AlertSuppressor) saveStatesLocked(states map[string]suppressionState) e
 	if len(data) > maxSuppressorBytes {
 		return fmt.Errorf("%w: encoded state exceeds %d bytes", ErrSuppressionStore, maxSuppressorBytes)
 	}
-	temp := s.path + ".tmp"
-	if err := os.WriteFile(temp, data, 0o600); err != nil {
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("%w: create state directory: %v", ErrSuppressionStore, err)
+	}
+	temp, err := os.CreateTemp(dir, "suppression-*.json.tmp")
+	if err != nil {
+		return fmt.Errorf("%w: create state temp: %v", ErrSuppressionStore, err)
+	}
+	tempName := temp.Name()
+	cleanup := func() {
+		_ = temp.Close()
+		_ = os.Remove(tempName)
+	}
+	if err := temp.Chmod(0o600); err != nil {
+		cleanup()
+		return fmt.Errorf("%w: chmod state temp: %v", ErrSuppressionStore, err)
+	}
+	if _, err := temp.Write(data); err != nil {
+		cleanup()
 		return fmt.Errorf("%w: write state: %v", ErrSuppressionStore, err)
 	}
-	if err := os.Rename(temp, s.path); err != nil {
-		_ = os.Remove(temp)
+	if err := temp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("%w: sync state: %v", ErrSuppressionStore, err)
+	}
+	if err := temp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("%w: close state: %v", ErrSuppressionStore, err)
+	}
+	if err := os.Rename(tempName, s.path); err != nil {
+		cleanup()
 		return fmt.Errorf("%w: replace state: %v", ErrSuppressionStore, err)
+	}
+	if err := fsutil.SyncDir(dir); err != nil {
+		return fmt.Errorf("%w: sync state directory: %v", ErrSuppressionStore, err)
 	}
 	s.states = states
 	return nil
@@ -282,6 +324,18 @@ func (s *AlertSuppressor) Evaluate(alert Alert, nowMillis int64) (AlertDecision,
 	key := alert.SuppressionKey()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.path != "" {
+		lock, err := filelock.Acquire(s.path + ".lock")
+		if err != nil {
+			return AlertDecision{}, fmt.Errorf("%w: lock state: %v", ErrSuppressionStore, err)
+		}
+		defer func() { _ = lock.Release() }()
+		states, err := loadSuppressionStates(s.path)
+		if err != nil {
+			return AlertDecision{}, err
+		}
+		s.states = states
+	}
 	if alert.Status == "resolved" {
 		next := cloneSuppressionStates(s.states)
 		delete(next, key)

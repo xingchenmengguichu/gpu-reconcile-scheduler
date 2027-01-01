@@ -1,6 +1,6 @@
 # Local testing packs
 
-> Status: active operations guide ｜ last updated: 2027-01-01.
+> Status: active operations guide ｜ last updated: 2027-01-02.
 
 This page separates local checks into three packs by what they can prove.
 Pack A needs no GPU and no Docker. Pack B needs Docker and kind and creates
@@ -24,7 +24,7 @@ go test -count=1 ./experiments/active-multicard
 go test -count=1 ./experiments/active-loop ./experiments/active-faults ./experiments/active-lifecycle
 go test -count=1 ./experiments/active-catalog ./experiments/active-capacity-ledger ./experiments/active-regional-plan ./experiments/active-role-placement ./experiments/active-optimization
 bash hack/verify-active-experiments.sh
-go test -count=1 ./pkg/... ./internal/operations
+go test -count=1 ./pkg/... ./internal/operations ./internal/panel ./internal/cli
 make demo
 bash test/e2e/local/run.sh
 bash experiments/single-node/env/test_preflight.sh
@@ -61,9 +61,15 @@ bash experiments/single-node/env/test_preflight.sh
   degraded, unauthorized, Operations, catalog filters, and stale-response
   checks. It needs local Python Playwright with Chromium and prints a skip when
   Playwright is absent; it is not a required CI context.
-- `go test -race ./pkg/notify` checks alert templates, outbox dry-run/fake
-  delivery, Feishu URL/host validation, and single-use QR confirmation handles
-  without real network calls. It is local deterministic model evidence only.
+- `go test -race ./pkg/notify ./pkg/qr` checks alert templates, outbox
+  dry-run/fake delivery, Feishu URL/host validation, single-use QR
+  confirmation handles, deterministic QR matrix/SVG/PNG pins, file locks, and
+  alert event dispatch without real network calls. `hack/verify-qr-decode.py`
+  decodes generated PNG QR files with OpenCV when available;
+  `hack/verify-cross-process-locks.py` starts independent CLI processes over
+  shared confirmation/outbox/audit/suppression files. Both are optional local
+  helpers, not required CI dependencies, and are local deterministic evidence
+  only.
 
 Experiment runners write their default CSV and summary paths inside the
 repository. Use a temporary directory when you do not want to modify the
@@ -135,7 +141,39 @@ NVIDIA DRA, real device release, or claim-grade behavior.
 ## Pack C: owner, GPU, or platform-limited
 
 Pack C commands must not be reported as passed from an unapproved or
-unsupported host.
+unsupported host. Local platform-limited GPU and Feishu validation results,
+commands, and cleanup checks are in
+[local GPU and Feishu validation](local-gpu-and-feishu-validation.md).
+
+### Local GPU smoke (platform-limited)
+
+Safe local functional verification uses `nvidia-smi`, the production
+`telemetry collect` parser, and an optional 1 MiB CUDA allocate/free probe in a
+short-lived process:
+
+```bash
+python hack/local-gpu-smoke.py
+```
+
+The script changes no driver or system configuration, writes only a temporary
+directory, and records no UUID, serial, hostname, or secret. Its result is
+`platform-limited` (`claim_grade=false`), not native Linux claim-grade or
+real-cluster evidence.
+
+### Real Feishu controlled test (owner-gated)
+
+Run only when the owner injects `FEISHU_TEST_WEBHOOK_URL` or a restricted
+`FEISHU_TEST_WEBHOOK_FILE` (absolute path, mode `0600` on POSIX, no symlink or
+parent traversal). With neither input the script prints an explicit `SKIP` and
+makes no network request:
+
+```bash
+bash hack/feishu-live-test.sh
+```
+
+The test sends at most one credential-free verification card through
+`FeishuSender` with URL/allowlist/public-address/timeout/rate-limit checks and
+never prints the webhook value or response body.
 
 ### WSL2 platform-limited
 

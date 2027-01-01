@@ -1,6 +1,7 @@
 # Related work and contract comparison
 
-> Status: verified-notes page; last updated: 2026-12-21.
+> Status: verified-notes page; last updated: 2027-01-02 (academic citations
+> verified 2026-12-21; systems/RBAC/alerting source refresh added 2027-01-02).
 >
 > Scope: nearest academic work that defines or addresses capacity-accounting
 > gaps, allocation durability, GPU time accounting, or admission control. This
@@ -22,6 +23,22 @@ outside this repository; no publisher PDFs are committed. Verification status:
 | Ghost Occupancy | Not located with a verifiable citation. OpenAlex title/abstract/fulltext, arXiv API, Crossref, and DBLP queries for "Ghost Occupancy", "ghost occupancy quota accounting", and "quota-accounting gap" returned no matching work on 2026-12-21. | **Unresolved.** The prompt's reported numbers (10.93% single-snapshot error, 0.00% after multi-signal recovery) are not cited as verified here. Provide a DOI/PDF/link if this work should be part of the formal comparison. |
 | Adjacent — Ineffective Occupancy | Zhang, Tao; Liao, Bin. "Ineffective Occupancy in Heterogeneous GPU Clusters: Prediction, Contribution Analysis, and Readiness-Aware Scheduling." arXiv:2610.25066v1, submitted 2026-10-18. | Open PDF retrieved; abstract verified. |
 | Adjacent — Queue admission | Kunkerkar, Sohan. "Queue-Theoretic Admission Control for Multi-Tenant GPU Clusters." arXiv:2607.28223v1, submitted 2026-07-30. | Open PDF retrieved; abstract verified. |
+
+### Systems and operator source refresh (2027-01-02)
+
+The academic source verification above is unchanged. On 2027-01-02 the
+upstream release snapshot was rechecked (Kubernetes `v1.38.0`, Kueue
+`v0.21.2`, Gateway API Inference Extension `v1.6.2`, llm-d `v1.1.0`, Dynamo
+`v1.8.0`, HAMi `v2.11.1`, Volcano `v1.16.1`; tag commits and dates matched),
+and official documentation for Kubernetes DRA, RBAC good practices, audit,
+Alertmanager configuration, and the Feishu custom bot/message card was
+reviewed. The Feishu guide documents interactive cards, a 20 KB body limit,
+per-bot limits of 100 requests/minute and 5/second, and optional HMAC
+signature/keyword/IP security; this repository keeps smaller bounds, implements
+no Feishu signature validation, and keeps live delivery owner-gated. Sources
+and adopt/build boundaries are recorded in
+[upstream.md](upstream.md#operator-rbac-and-alerting-design-notes-2027-01-02).
+This refresh adds no academic novelty or performance claim.
 
 ## What each nearest work actually establishes
 
