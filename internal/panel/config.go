@@ -36,15 +36,16 @@ type Component struct {
 // configured admission base URL; it is never returned to a browser or written
 // to a log.
 type Config struct {
-	AdmissionURL      string
-	Token             string
-	CAFile            string
-	Components        []Component
-	Timeout           time.Duration
-	RBACFile          string
-	OperationsLogPath string
-	ConfirmationFile  string
-	AlertOutboxPath   string
+	AdmissionURL       string
+	Token              string
+	CAFile             string
+	Components         []Component
+	Timeout            time.Duration
+	RBACFile           string
+	OperationsLogPath  string
+	AccessAuditLogPath string
+	ConfirmationFile   string
+	AlertOutboxPath    string
 	// AlertSender is an optional local outbox sender. Nil records dry-run
 	// delivery without network access. CLI wiring always leaves it nil; tests
 	// inject fake senders to verify idempotent delivery without external calls.

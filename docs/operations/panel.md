@@ -14,9 +14,10 @@ access model, and no claim-grade evidence role. Its only write route is
 credential-free alert in a local outbox after authentication, role validation,
 target/template preview, and explicit confirmation; the default sender is
 dry-run. See [ADR 0039](../adr/0039-read-only-operations-console-and-local-rbac.md),
-[ADR 0040](../adr/0040-alert-templates-outbox-and-qr-confirmation.md), and
-[ADR 0041](../adr/0041-panel-alert-confirmation-endpoint.md). The admission
-server remains the lease and identity authority.
+[ADR 0040](../adr/0040-alert-templates-outbox-and-qr-confirmation.md),
+[ADR 0041](../adr/0041-panel-alert-confirmation-endpoint.md), and
+[ADR 0042](../adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md).
+The admission server remains the lease and identity authority.
 
 ## Pages
 
@@ -93,6 +94,7 @@ upstream request with `-timeout` and the request context.
 | `-timeout` | `5s` | Upstream request timeout; must be greater than zero. |
 | `-rbac-file` | empty | Optional local RBAC JSON file with named users, roles, and per-user salted PBKDF2-HMAC-SHA256 verifiers (`password_salt`, `password_hash`, optional `password_iterations`); enables HTTP Basic authentication and server-side role visibility. |
 | `-operations-log` | empty | Append-only JSONL operation and audit log read by the Operations page; required when alert confirmation is enabled so preview/confirm/denied attempts are audited. |
+| `-access-audit-log` | empty | Optional append-only JSONL audit log for authenticated page/API accesses and denied authentication or authorization attempts; must be distinct from the confirmation store, alert outbox, and operations log when configured. |
 | `-confirmation-file` | empty | Optional short-lived single-use alert confirmation store; requires `-alert-outbox` and `-operations-log` with distinct paths. |
 | `-alert-outbox` | empty | Optional local alert outbox path flushed after confirmation; requires `-confirmation-file` and `-operations-log`. The panel CLI has no webhook URL flag and uses the dry-run sender. |
 
@@ -125,6 +127,20 @@ OIDC, multi-tenancy, or an internet-facing authentication gateway. Keep the
 panel on loopback or behind an external authenticating proxy; the admission
 bearer token is configured separately and never reaches the browser.
 
+## Access audit
+
+When `-access-audit-log` is configured, the panel appends a bounded JSONL
+operations record for each authenticated page/API access and each
+unauthenticated or forbidden request. Records carry `scope=panel-access`,
+`action=panel.access`, actor, role, method, HTTP status, and the request path
+only; query strings, alert action handles, request bodies, passwords, admission
+tokens, and response bodies are never recorded. Static assets and `/healthz`
+are skipped. Access records are best-effort diagnostics appended after the
+response; the sensitive alert preview/confirm audit in the operations log
+remains required and fail-closed. Browser regression verifies viewer, operator,
+and admin accesses, denied viewer requests, and confirmation accesses without
+token, password, or handle disclosure.
+
 ## Alert confirmation flow
 
 1. An operator generates a handle with `gpu-reconcile-scheduler alerts request
@@ -147,6 +163,7 @@ Enable it explicitly:
 ```bash
 gpu-reconcile-scheduler panel -admission-url http://127.0.0.1:8080 \
   -rbac-file rbac.json -operations-log operations.jsonl \
+  -access-audit-log access-audit.jsonl \
   -confirmation-file confirmations.json -alert-outbox alert-outbox.json
 ```
 
@@ -225,7 +242,9 @@ template preview, disabled-before-consent confirmation, explicit operator
 confirm, dry-run outbox message, audit records, replay rejection,
 expired-handle rejection, mobile preview semantics, CSRF-bound POST form
 shape, and token non-disclosure in pages, requests, outbox, confirmation store,
-and audit log.
+and audit log. The RBAC checks also verify the separate access audit log
+records viewer, operator, and admin accesses and denied requests without
+passwords, tokens, query strings, or action handles.
 
 Local acceptance on 2027-01-01 passed all desktop, mobile, state,
 unauthorized, stale-response, catalog, Operations, RBAC, and

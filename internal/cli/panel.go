@@ -88,6 +88,7 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	caFile := fs.String("ca", "", "optional PEM CA bundle for an https admission or component URL")
 	rbacFile := fs.String("rbac-file", "", "optional local RBAC JSON file with PBKDF2-HMAC-SHA256 password verifiers; enables Basic auth and role visibility")
 	operationsLog := fs.String("operations-log", "", "append-only JSONL operation and audit log used by Operations and alert confirmation")
+	accessAuditLog := fs.String("access-audit-log", "", "optional append-only JSONL audit log for authenticated panel access and denied authorization attempts")
 	confirmationFile := fs.String("confirmation-file", "", "optional alert confirmation store; requires -alert-outbox and -operations-log")
 	alertOutbox := fs.String("alert-outbox", "", "optional local alert outbox path; requires -confirmation-file and -operations-log")
 	var componentArgs panelComponentFlags
@@ -150,6 +151,7 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	*tokenFile = cleanCLIPath(*tokenFile)
 	*rbacFile = cleanCLIPath(*rbacFile)
 	*operationsLog = cleanCLIPath(*operationsLog)
+	*accessAuditLog = cleanCLIPath(*accessAuditLog)
 	*confirmationFile = cleanCLIPath(*confirmationFile)
 	*alertOutbox = cleanCLIPath(*alertOutbox)
 	if *caFile != "" && !hasHTTPS {
@@ -162,15 +164,16 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	server, err := panel.New(panel.Config{
-		AdmissionURL:      admissionValue,
-		Token:             token,
-		CAFile:            *caFile,
-		Components:        components,
-		Timeout:           *timeout,
-		RBACFile:          *rbacFile,
-		OperationsLogPath: *operationsLog,
-		ConfirmationFile:  *confirmationFile,
-		AlertOutboxPath:   *alertOutbox,
+		AdmissionURL:       admissionValue,
+		Token:              token,
+		CAFile:             *caFile,
+		Components:         components,
+		Timeout:            *timeout,
+		RBACFile:           *rbacFile,
+		OperationsLogPath:  *operationsLog,
+		AccessAuditLogPath: *accessAuditLog,
+		ConfirmationFile:   *confirmationFile,
+		AlertOutboxPath:    *alertOutbox,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "panel: %v\n", err)
