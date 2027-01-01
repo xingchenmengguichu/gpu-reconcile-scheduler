@@ -24,7 +24,8 @@ notes, and the rules for adding a package are in
 | `dra` | DRA allocation core, pool generations, partition metadata, lease protector, and fake node driver; wrapped by `plugins/dra-driver` |
 | `placement` | Deterministic placement composing gate, feasibility, scoring, topology constraints/links, and exact device availability |
 | `reservation` | Estimated start/wait, hold-window, backfill planner, and single-host reservation queue |
-| `notify` | Bounded notification outbox, reservation templates, and STARTTLS-capable SMTP sender |
+| `notify` | Bounded notification outbox, reservation templates, alert templates/policy/dispatch, Feishu dry-run/fake sender, confirmation handles, and STARTTLS-capable SMTP sender |
+| `qr` | Dependency-free deterministic byte-mode QR encoder with SVG/PNG rendering and matrix digest |
 | `flow` | Deterministic local closure scenario over the real packages (synthetic devices, loopback HTTP) |
 | `cardownership` | Shared strict card ownership manifest and compiled static `dra`/`lease` policy for DRA, admission, extender, and kube-scheduler adapter |
 | `partitionlayout` | Pure planner-only GPU slice layout/repartition model with explicit in-use protection |

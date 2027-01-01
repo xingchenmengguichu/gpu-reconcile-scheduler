@@ -54,8 +54,14 @@ handle. Success consumes the handle, queues one alert under its effective
 dedupe key, flushes the local outbox (dry-run by default), appends an audit
 record, and returns the alert ID, idempotency key, outbox state, and delivered
 and failed attempt counts. `GET` never consumes a handle, queues an alert, or
-sends network traffic. Error responses use `400`, `401`, `403`, `404`, `409`
-(already used), `410` (expired), `413`, `415`, `500`, or `503`.
+sends network traffic.
+
+POST attempts are limited per actor and client address
+(default 10 per minute, configurable); `429` includes `Retry-After` and is
+audited. Error responses use `400`, `401`, `403`, `404`, `409` (already used),
+`410` (expired), `413`, `415`, `429`, `500`, or `503`. The full contract and
+error-code table is in
+[alert confirmation integration](alert-confirmation-integration.md).
 
 | Endpoint | Behavior |
 |---|---|
@@ -92,11 +98,14 @@ upstream request with `-timeout` and the request context.
 | `-ca` | empty | Optional PEM CA bundle for an https admission or component URL. |
 | `-component` | repeatable | Readiness target as `name=url`; the panel polls `<url>/readyz` without credentials. |
 | `-timeout` | `5s` | Upstream request timeout; must be greater than zero. |
-| `-rbac-file` | empty | Optional local RBAC JSON file with named users, roles, and per-user salted PBKDF2-HMAC-SHA256 verifiers (`password_salt`, `password_hash`, optional `password_iterations`); enables HTTP Basic authentication and server-side role visibility. |
+| `-rbac-file` | empty | Local RBAC JSON file with named users, roles, and per-user salted PBKDF2-HMAC-SHA256 verifiers (`password_salt`, `password_hash`, optional `password_iterations`); required when alert confirmation is enabled unless an explicit loopback mode is selected. Enables HTTP Basic authentication and server-side role visibility. |
 | `-operations-log` | empty | Append-only JSONL operation and audit log read by the Operations page; required when alert confirmation is enabled so preview/confirm/denied attempts are audited. |
 | `-access-audit-log` | empty | Optional append-only JSONL audit log for authenticated page/API accesses and denied authentication or authorization attempts; must be distinct from the confirmation store, alert outbox, and operations log when configured. |
 | `-confirmation-file` | empty | Optional short-lived single-use alert confirmation store; requires `-alert-outbox` and `-operations-log` with distinct paths. |
 | `-alert-outbox` | empty | Optional local alert outbox path flushed after confirmation; requires `-confirmation-file` and `-operations-log`. The panel CLI has no webhook URL flag and uses the dry-run sender. |
+| `-confirmation-auth-mode` | `rbac` | Alert confirmation authentication boundary: `rbac` (default, requires `-rbac-file`), `loopback-dev` (explicit local development identity; loopback `-listen` only; cannot combine with RBAC), or `proxy` (loopback trusted `X-Panel-User`/`X-Panel-Role` headers; loopback `-listen` and loopback peer only; cannot combine with RBAC). |
+| `-confirm-rate-limit` | `10` | Maximum `POST /alerts/confirm` attempts per actor and client address per window; must be positive. |
+| `-confirm-rate-window` | `1m` | Fixed rate-limit window for confirmation POST attempts; must be positive. |
 
 The panel accepts no token flag. Prefer a token file with mode `0600` or an
 environment variable over process arguments. The token value is held by the
@@ -105,11 +114,14 @@ URL, returned to the browser, or sent to a component readiness probe.
 
 ## Local role visibility
 
-Without `-rbac-file`, the existing single read-only token mode remains and
-behaves as the `operator` role for read-only routes. With `-rbac-file`, browser
-requests use HTTP Basic credentials verified against PBKDF2-HMAC-SHA256
-verifiers in a mode-restricted file; usernames, roles, salts, hashes, and
-iteration counts are validated at startup.
+Without `-rbac-file`, the single read-only token mode remains available when
+alert confirmation is disabled and behaves as the `operator` role for read-only
+routes. With `-rbac-file`, browser requests use HTTP Basic credentials verified
+against PBKDF2-HMAC-SHA256 verifiers in a mode-restricted file; usernames,
+roles, salts, hashes, and iteration counts are validated at startup. Enabling
+confirmation requires `-rbac-file` unless `-confirmation-auth-mode=loopback-dev`
+or `proxy` is explicitly selected; both explicit modes require a loopback
+listener, and `proxy` also requires a loopback immediate peer.
 The role is enforced before response serialization:
 
 | Role | Read visibility |
@@ -120,8 +132,10 @@ The role is enforced before response serialization:
 
 Alert confirmation uses the same identity/role boundary: preview and confirm
 require role rank at least the handle's `required_role` (`viewer < operator <
-admin`), and the legacy mode without `-rbac-file` behaves as `operator` for
-read routes and confirmation. A viewer cannot preview or confirm an
+admin`). In explicit `loopback-dev` mode the legacy identity behaves as
+`operator` for confirmation on a loopback listener; in `proxy` mode the
+loopback reverse proxy supplies `X-Panel-User` and `X-Panel-Role` and must strip
+client-supplied values. A viewer cannot preview or confirm an
 operator-required alert. RBAC is a local single-host visibility control, not
 OIDC, multi-tenancy, or an internet-facing authentication gateway. Keep the
 panel on loopback or behind an external authenticating proxy; the admission
@@ -143,11 +157,13 @@ token, password, or handle disclosure.
 
 ## Alert confirmation flow
 
-1. An operator generates a handle with `gpu-reconcile-scheduler alerts request
-   -file alert.json -confirmation-file <path> -confirm-base <panel-url>` and
-   renders the returned `confirmation_url` as a QR code. The URL contains only
-   `/alerts/confirm?action=<opaque-handle>`; no admission token, webhook
-   secret, session cookie, or long-lived credential is present.
+1. An operator generates a handle and deterministic QR image with
+   `gpu-reconcile-scheduler alerts request -file alert.json
+   -confirmation-file <path> -confirm-base <panel-url> -qr-out <file.svg|png>`.
+   The encoded URL contains only `/alerts/confirm?action=<opaque-handle>`; no
+   admission token, webhook secret, session cookie, or long-lived credential is
+   present. The SVG/PNG output uses fixed scale 8, quiet zone 4, level M, and
+   reports `qr_sha256` and geometry metadata.
 2. The authenticated user opens the URL. The panel fetches the stored preview
    and rendered card, shows target scope, alert fields, expiry, required role,
    idempotency key, and template JSON, and keeps the confirm button disabled
@@ -155,8 +171,10 @@ token, password, or handle disclosure.
 3. Submitting the form consumes the handle once, queues one alert in the local
    outbox under its dedupe key, flushes with the configured sender (nil
    dry-run by default), and appends an audit record. Replay, expiry, wrong
-   role, cross-origin requests, invalid CSRF, and missing confirmation are
-   rejected and audited.
+   role, cross-origin requests, invalid CSRF, missing confirmation, and
+   rate-limit denials are rejected and audited. Explicit confirmation bypasses
+   automatic alert cooldown/silence policy; single-use handle state and outbox
+   dedupe still prevent duplicate effects.
 
 Enable it explicitly:
 
@@ -169,8 +187,12 @@ gpu-reconcile-scheduler panel -admission-url http://127.0.0.1:8080 \
 
 The confirmation store, outbox, and operations log must be distinct paths;
 combined with `-rbac-file` and loopback binding this keeps the default
-read-only posture. Real Feishu delivery still requires an owner-approved
-deployment and Secret configuration, not a panel flag.
+read-only posture. CLI and panel processes sharing these files coordinate
+through same-host advisory locks (`<path>.lock`) with atomic `0600` writes; this
+is not a multi-replica or distributed lock. Real Feishu delivery still requires
+an owner-approved deployment and Secret configuration, not a panel flag. See
+[alert confirmation integration](alert-confirmation-integration.md) and the
+[deployment examples](../../deploy/examples/alert-panel/README.md).
 
 ## CLI operation log
 

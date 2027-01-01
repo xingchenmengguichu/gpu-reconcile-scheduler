@@ -1,0 +1,176 @@
+# Single-instance panel sketch with shared state and TLS Ingress.
+# Placeholders only: replace the image digest/tag after owner-approved release,
+# create Secrets out of band, and review namespace and NetworkPolicy labels.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: panel-state
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: panel
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: panel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: panel
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: panel
+          # Unpublished candidate tag; replace with a verified published digest
+          # after the owner-approved release workflow runs.
+          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.9
+          imagePullPolicy: IfNotPresent
+          args:
+            - panel
+            - -listen
+            - 0.0.0.0:8090
+            - -admission-url
+            - http://admission.admission.svc.cluster.local:8080
+            - -token-env
+            - ADMISSION_TOKEN
+            - -rbac-file
+            - /etc/panel/rbac/rbac.json
+            - -operations-log
+            - /var/lib/panel/operations.jsonl
+            - -access-audit-log
+            - /var/lib/panel/access-audit.jsonl
+            - -confirmation-file
+            - /var/lib/panel/confirmations.json
+            - -alert-outbox
+            - /var/lib/panel/outbox.json
+            - -confirm-rate-limit
+            - "10"
+            - -confirm-rate-window
+            - 1m
+          env:
+            - name: ADMISSION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-read-token
+                  key: token
+          ports:
+            - name: http
+              containerPort: 8090
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: panel-state
+              mountPath: /var/lib/panel
+            - name: panel-rbac
+              mountPath: /etc/panel/rbac
+              readOnly: true
+      volumes:
+        - name: panel-state
+          persistentVolumeClaim:
+            claimName: panel-state
+        - name: panel-rbac
+          secret:
+            secretName: panel-rbac
+            defaultMode: 0400
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: panel
+spec:
+  selector:
+    app.kubernetes.io/name: panel
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: panel
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "16k"
+spec:
+  tls:
+    - hosts:
+        - panel.example
+      secretName: panel-tls
+  rules:
+    - host: panel.example
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: panel
+                port:
+                  name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: panel
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: panel
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8090
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: admission
+      ports:
+        - protocol: TCP
+          port: 8080

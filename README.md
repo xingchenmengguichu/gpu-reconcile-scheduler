@@ -9,6 +9,17 @@
 
 [中文](README.zh-CN.md)
 
+## Five-minute path
+
+Read the problem and contract in [Current scope](#current-scope) and the
+[formal contract](docs/architecture/formal-contract.md). Then follow the
+[contributions and evidence map](docs/architecture/contributions-and-evidence.md)
+for the six mechanisms, invariants, and pinned evidence. The
+[artifact evaluation guide](docs/artifact-evaluation.md) lists the exact
+`make verify`, demo, QR decode, and cross-process commands with expected
+results. Local alert and panel boundaries are in [alerts](docs/operations/alerts.md)
+and [open boundaries](docs/architecture/open-boundaries.md).
+
 ## Current scope
 
 The active claim is a binding-time measured gate plus an evidence-gated terminal lease on one node with one GPU. The contract is C1-C3 in the [formal contract](docs/architecture/formal-contract.md). [Project scope](docs/scope.md) and its [evidence matrix](docs/scope.md#evidence-boundary) define the validation surface and the evidence classes. Policy, reservation, production control-plane, and production DRA/MIG areas are frozen history; the default-off ADR 0031/0032 synthetic experiments and deterministic core libraries remain active engineering scope.
@@ -26,7 +37,7 @@ The active claim is a binding-time measured gate plus an evidence-gated terminal
 | Local operations panel | Default-off `panel` subcommand and optional chart component with server-side `read_only` token; GET pages/APIs show overview, leases, cards, filterable catalog reconciliation, nodes/zones topology, components, audit events, and Operations (API audit plus bounded CLI logs), with optional local Basic RBAC (`viewer`/`operator`/`admin`) visibility. ADR 0041 adds one narrow authenticated alert-confirmation POST (`/alerts/confirm`) with role/CSRF/origin checks, target/template preview, explicit confirmation, idempotent dry-run outbox flush, and audit; ADR 0042 adds optional separate access audit, sender-local window/concurrency rate limits, and bounded alert cooldown/silence policy; no GPU/lease/config writes, no live Feishu delivery, and no cluster owner validation. | [Local panel](docs/operations/panel.md), [ADR 0039](docs/adr/0039-read-only-operations-console-and-local-rbac.md), [ADR 0041](docs/adr/0041-panel-alert-confirmation-endpoint.md), [alert templates](docs/operations/alerts.md); legacy `extender` console stays frozen and separate |
 | Lease lifecycle deterministic experiment | Fixed-hash `active-lifecycle` matrix covers the five lease states, evidence gate, replay/restart/compaction, concurrent terminal completion, multi-card/node/zone occupancy, DRA claim failure rollback, role-group hold/compensate, and ledger settle/release/compensate conservation (`claim_grade=false`). | [Lifecycle experiment](experiments/active-lifecycle/README.md), [requirements traceability](docs/architecture/requirements-traceability.md) |
 | Deterministic optimization experiment | Fixed-hash `active-optimization` compares naive scans with indexed lookup structures for catalog duplicate identities, operation filtering, and ledger idempotency using counted work units, production-result equivalence, property tests, and optional local benchmarks (`claim_grade=false`). | [Optimization experiment](experiments/active-optimization/README.md), [requirements traceability](docs/architecture/requirements-traceability.md) |
-| Packaged active loop and release | Helm `activeLoop` is the supported installer. `v0.0.8` was published on 2026-12-30 with five GHCR images: four active-loop images and frozen compatibility `dra-driver`. `VERSION` is `0.0.8`. | [Install](docs/getting-started/install.md#active-loop-profile-activeloop), [v0.0.8 release record](docs/operations/releases/v0.0.8.md), [ADR 0029](docs/adr/0029-deployable-active-loop.md), [ADR 0030](docs/adr/0030-release-assurance-and-active-loop-hardening.md) |
+| Packaged active loop and release | Helm `activeLoop` is the supported installer. `v0.0.8` was published on 2026-12-30 with five GHCR images: four active-loop images and frozen compatibility `dra-driver`. `VERSION` is `0.0.9` (unpublished candidate); publication requires owner approval. | [Install](docs/getting-started/install.md#active-loop-profile-activeloop), [v0.0.8 release record](docs/operations/releases/v0.0.8.md), [v0.0.9 draft](docs/operations/releases/v0.0.9.md), [ADR 0029](docs/adr/0029-deployable-active-loop.md), [ADR 0030](docs/adr/0030-release-assurance-and-active-loop-hardening.md) |
 | Claim-grade single-node evidence | Not yet shown. The first collect run on Windows/WDDM and the page-touch probes on Windows/WDDM and WSL2 were negative platform results. The native Linux phases are owner-gated and unrun. | [Single-node results](experiments/single-node/RESULTS.md); [evidence matrix](docs/scope.md#evidence-boundary) |
 | Platform-limited functional run | A WSL2 lease-only run passed with `claim_grade=false`; its raw preflight and k3s smoke logs were not archived, so those stages are not independently auditable. | [Platform-limited archive](experiments/single-node/platform-limited/README.md) |
 | Required CI | Runs active package tests, active loopback smoke, single-node protocol and runner tests, observability and dashboard checks, provenance locks, nested module tests, chart and image checks, and repository guards. | [Project scope](docs/scope.md); non-required historical checks reproduce frozen experiments |
@@ -171,7 +182,7 @@ The seven-stage split is this project's structure; the contribution is the forma
 | Admission service (`serve`) | Beta; single-writer journal API, strict telemetry, named callers, and evidence-gated active lease terminalization |
 | Active single-node closed loop | Opt-in; Helm `activeLoop` is supported; kind functional wiring passed; native Linux deployment phase is owner-gated and unrun |
 | Telemetry collector | Beta; nvidia-smi CSV and bounded Prometheus/DCGM pull; v0.0.8 image published on `ghcr.io` |
-| Release and images | `VERSION` is `0.0.8`; v0.0.8 GitHub Release and five GHCR images published on 2026-12-30; later releases stay owner-gated |
+| Release and images | `VERSION` is `0.0.9` (unpublished release candidate); v0.0.8 GitHub Release and five GHCR images published on 2026-12-30; 0.0.9 tag, release, and image publication require owner approval |
 | Operator console, reservation controller, DRA driver, partition planner, and policy libraries | Frozen historical or opt-in library surfaces; not active claims |
 | Real GPU cluster and claim-grade startup failure | Unrun; the single-node collect run is a negative platform result; a native Linux host is required |
 

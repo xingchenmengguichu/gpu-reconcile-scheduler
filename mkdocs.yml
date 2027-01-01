@@ -49,6 +49,7 @@ nav:
   - Home: README.md
   - Project scope: docs/scope.md
   - Documentation index: docs/DOCS_INDEX.md
+  - Artifact evaluation: docs/artifact-evaluation.md
   - Getting started:
       - "Install on Kubernetes": docs/getting-started/install.md
       - "Quickstart": docs/getting-started/quickstart.md
@@ -58,6 +59,7 @@ nav:
       - "Catalog reconciliation": docs/architecture/catalog-reconciliation.md
       - "Closed-loop trace": docs/architecture/closed-loop-trace.md
       - "Contribution and closure": docs/architecture/contribution-and-closure.md
+      - "Contributions, invariants, and evidence map": docs/architecture/contributions-and-evidence.md
       - "Design implementation and evidence": docs/architecture/design-implementation-and-evidence.md
       - "Design interrogation: December 2026": docs/architecture/design-interrogation-2026-12.md
       - "Design review": docs/architecture/design-review.md
@@ -98,6 +100,7 @@ nav:
       - "Upstream comparison": docs/comparisons/upstream.md
   - Operations:
       - "Alert templates and QR confirmation": docs/operations/alerts.md
+      - "Alert confirmation integration contract": docs/operations/alert-confirmation-integration.md
       - "Cluster go-live readiness": docs/operations/cluster-readiness.md
       - "Alerting": docs/operations/alerting.md
       - "API stability policy": docs/operations/api-stability.md
@@ -109,6 +112,7 @@ nav:
       - "Completion roadmap and gates": docs/operations/completion-roadmap.md
       - "Operator console": docs/operations/control-panel.md
       - "Gap register": docs/operations/gap-register.md
+      - "Local GPU and Feishu validation": docs/operations/local-gpu-and-feishu-validation.md
       - "Local testing packs": docs/operations/local-testing.md
       - "Read-only operations panel": docs/operations/panel.md
       - "Maintenance": docs/operations/maintenance.md
@@ -120,6 +124,7 @@ nav:
       - "Real-GPU DRA and MIG conformance protocol (owner-gated)": docs/operations/real-gpu-dra-mig.md
       - "Registry and release readiness checklist (owner-gated)": docs/operations/registry-readiness.md
       - "v0.0.8 release record": docs/operations/releases/v0.0.8.md
+      - "v0.0.9 release record (draft, unpublished)": docs/operations/releases/v0.0.9.md
       - "Runbook": docs/operations/runbook.md
       - "Single-node live validation (owner-gated)": docs/operations/single-node-live-validation.md
       - "Real telemetry adapter plan (owner-gated)": docs/operations/telemetry-adapter-plan.md
@@ -185,6 +190,7 @@ nav:
           - "0040: Alert templates, outbox, and QR confirmation contract": docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md
           - "0041: Narrow panel alert-confirmation endpoint": docs/adr/0041-panel-alert-confirmation-endpoint.md
           - "0042: Feishu rate limits, alert cooldown, and panel access audit": docs/adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md
+          - "0043: Local QR, CLI, and panel integration with cross-process state locks": docs/adr/0043-local-qr-cli-panel-integration-and-state-locks.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

@@ -286,6 +286,14 @@ func (s *Server) handleAlertConfirmationPost(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, r, http.StatusServiceUnavailable, "confirmation_unavailable", "alert confirmation is not enabled on this panel")
 		return
 	}
+	if s.confirmationLimiter != nil {
+		allowed, retryAfter := s.confirmationLimiter.allow(confirmationRateLimitKey(identity, r), s.now())
+		if !allowed {
+			w.Header().Set("Retry-After", formatRetryAfter(retryAfter))
+			s.rejectAlertConfirmation(w, r, identity, "alert.confirm", http.StatusTooManyRequests, "rate_limited", "too many alert confirmation requests; retry later")
+			return
+		}
+	}
 	if !requestSameOrigin(r) {
 		s.rejectAlertConfirmation(w, r, identity, "alert.confirm", http.StatusForbidden, "cross_origin_rejected", "cross-origin confirmation requests are rejected")
 		return

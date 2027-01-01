@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/filelock"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/fsutil"
 )
 
@@ -74,34 +75,68 @@ func NewOutbox(path string, sender Sender) (*Outbox, error) {
 		retryBase: time.Second, retryMax: time.Minute,
 	}
 	if path != "" {
-		data, err := os.ReadFile(path)
+		messages, order, err := readOutboxFile(path)
 		if err != nil {
-			if !os.IsNotExist(err) {
-				return nil, fmt.Errorf("notify: read outbox: %w", err)
-			}
-		} else {
-			if len(data) > maxOutboxBytes {
-				return nil, fmt.Errorf("notify: outbox exceeds %d bytes", maxOutboxBytes)
-			}
-			var file struct {
-				Messages []Message `json:"messages"`
-			}
-			if err := json.Unmarshal(data, &file); err != nil {
-				return nil, fmt.Errorf("notify: decode outbox: %w", err)
-			}
-			for _, msg := range file.Messages {
-				if msg.ID == "" {
-					continue
-				}
-				if _, duplicate := o.messages[msg.ID]; duplicate {
-					continue
-				}
-				o.messages[msg.ID] = msg
-				o.order = append(o.order, msg.ID)
-			}
+			return nil, err
 		}
+		o.messages = messages
+		o.order = order
 	}
 	return o, nil
+}
+
+func readOutboxFile(path string) (map[string]Message, []string, error) {
+	messages := make(map[string]Message)
+	order := make([]string, 0)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return messages, order, nil
+		}
+		return nil, nil, fmt.Errorf("notify: read outbox: %w", err)
+	}
+	if len(data) > maxOutboxBytes {
+		return nil, nil, fmt.Errorf("notify: outbox exceeds %d bytes", maxOutboxBytes)
+	}
+	var file struct {
+		Messages []Message `json:"messages"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, nil, fmt.Errorf("notify: decode outbox: %w", err)
+	}
+	for _, msg := range file.Messages {
+		if msg.ID == "" {
+			continue
+		}
+		if _, duplicate := messages[msg.ID]; duplicate {
+			continue
+		}
+		messages[msg.ID] = msg
+		order = append(order, msg.ID)
+	}
+	return messages, order, nil
+}
+
+// lockFileStateLocked serializes file-backed state changes across processes
+// and reloads the authoritative on-disk replacement before mutation. The
+// caller must hold o.mu. A nil path keeps in-memory behavior and returns a nil
+// lock.
+func (o *Outbox) lockFileStateLocked() (*filelock.Lock, error) {
+	if o.path == "" {
+		return nil, nil
+	}
+	lock, err := filelock.Acquire(o.path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("notify: lock outbox: %w", err)
+	}
+	messages, order, err := readOutboxFile(o.path)
+	if err != nil {
+		_ = lock.Release()
+		return nil, err
+	}
+	o.messages = messages
+	o.order = order
+	return lock, nil
 }
 
 // SetClock overrides the clock for tests.
@@ -137,6 +172,13 @@ func (o *Outbox) Enqueue(msg Message) (bool, error) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	lock, err := o.lockFileStateLocked()
+	if err != nil {
+		return false, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
 	if _, exists := o.messages[msg.ID]; exists {
 		return false, nil
 	}
@@ -174,6 +216,13 @@ func (o *Outbox) FlushSafe(ctx context.Context) (delivered int, failed int, err 
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	lock, err := o.lockFileStateLocked()
+	if err != nil {
+		return 0, 0, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
 	now := o.now()
 	for _, id := range append([]string(nil), o.order...) {
 		if ctx.Err() != nil {
@@ -245,6 +294,13 @@ func (o *Outbox) CancelMatching(match func(Message) bool) (int, error) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	lock, err := o.lockFileStateLocked()
+	if err != nil {
+		return 0, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
 	cancelled := 0
 	previous := make(map[string]Message, len(o.messages))
 	for id, msg := range o.messages {
@@ -278,6 +334,13 @@ func (o *Outbox) FailMatching(match func(Message) bool, reason string) (int, err
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	lock, err := o.lockFileStateLocked()
+	if err != nil {
+		return 0, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
 	failed := 0
 	previous := make(map[string]Message, len(o.messages))
 	for id, msg := range o.messages {
@@ -310,6 +373,13 @@ func (o *Outbox) FailMatching(match func(Message) bool, reason string) (int, err
 func (o *Outbox) RequeueFailed() (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	lock, err := o.lockFileStateLocked()
+	if err != nil {
+		return 0, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
 	requeued := 0
 	previous := make(map[string]Message, len(o.messages))
 	for id, msg := range o.messages {
@@ -345,6 +415,13 @@ func (o *Outbox) Prune(keepTerminal int) (int, error) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	lock, err := o.lockFileStateLocked()
+	if err != nil {
+		return 0, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
 	terminal := 0
 	for _, id := range o.order {
 		if msg, ok := o.messages[id]; ok && msg.State != "queued" {

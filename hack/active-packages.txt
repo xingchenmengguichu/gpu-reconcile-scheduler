@@ -44,6 +44,7 @@
 ./pkg/metrics
 ./pkg/model
 ./pkg/notify
+./pkg/qr
 ./pkg/reconcile
 ./pkg/regionalplan
 ./pkg/roleplacement

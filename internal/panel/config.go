@@ -46,6 +46,16 @@ type Config struct {
 	AccessAuditLogPath string
 	ConfirmationFile   string
 	AlertOutboxPath    string
+	// ConfirmationAuthMode selects the confirmation authentication boundary:
+	// "rbac" (default, requires RBACFile), "loopback-dev" (explicit local
+	// development mode with legacy operator identity), or "proxy" (loopback
+	// trusted proxy headers X-Panel-User and X-Panel-Role).
+	ConfirmationAuthMode string
+	// ConfirmationRateLimit and ConfirmationRateWindow bound POST
+	// /alerts/confirm attempts per actor and client address. Zero values use
+	// the conservative defaults of 10 requests per minute.
+	ConfirmationRateLimit  int
+	ConfirmationRateWindow time.Duration
 	// AlertSender is an optional local outbox sender. Nil records dry-run
 	// delivery without network access. CLI wiring always leaves it nil; tests
 	// inject fake senders to verify idempotent delivery without external calls.

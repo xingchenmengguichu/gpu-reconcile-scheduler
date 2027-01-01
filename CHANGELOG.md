@@ -6,8 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.0.9] - 2027-01-02
+
+> Unpublished release candidate prepared for owner review. Tag, GitHub
+> Release, and registry image publication remain pending separate owner
+> approval; v0.0.8 remains the latest published release.
+
 ### Added
 
+- Alert confirmation integration hardening (ADR 0043): deterministic dependency-free QR SVG/PNG output (`alerts request -qr-out`) with fixed matrix/render digests and local decode verification; cross-process advisory file locks for confirmation, outbox, operations, and suppression state; CLI alert audit and role checks plus dry-run event dispatch; panel confirmation requires RBAC by default with explicit loopback-dev or loopback-proxy modes and per-actor/address POST rate limiting; added integration contract, deployment examples, and local cross-process verification scripts. No new write route or remote handle-creation API is added.
 - Lease transition history: each lease now persists an ordered `transition_history` of sequence, previous/resulting state, operation, timestamp, and request id; replay does not append, restore validates the chain, `/status` exposes it, and `/live-leases` stays minimal. Exhaustive real Store/Manager transition matrices cover all five states, strict/legacy evidence, restart, compaction, and concurrency.
 - Active-loop deployment path: optional out-of-chart kube-scheduler profile, Deployment, and RBAC templates plus `deploy/active-loop/bootstrap.sh` (named callers, tokens, webhook CA/certificate, Secret/values/scheduler manifests) and a read-only `preflight.sh`; added read-only `gpu-reconcile-scheduler status`, which queries admission `/readyz` and `/status` without mutation.
 - Documentation and CI hardening: current-document readability guard, rewrite of stale README/architecture/operations prose, closed-loop trace and open-boundaries pages, and required guards for ruleset, layout, Actionlint, markdownlint, documentation style, and pinned Buildx in active-loop jobs.
@@ -30,6 +37,10 @@ All notable changes to this project are documented here. The format follows
 - Deterministic optimization comparison (ADR 0041 context): added hash-pinned `experiments/active-optimization` comparing naive scans with indexed lookup for catalog duplicate identities, operation filtering, and ledger idempotency using counted work units, production-result equivalence, property tests, and optional benchmarks, plus `hack/verify-active-experiments.sh` for runner/README/pin/summary/column/negative-arm/evidence-class checks (`claim_grade=false`).
 - Operations documentation: added `docs/operations/alerts.md`, `docs/operations/cluster-readiness.md`, and `docs/architecture/innovation-and-algorithms.md`, with updated ADR index, traceability, and upstream comparison notes.
 - Alert sender and audit hardening (ADR 0042): `FeishuSender` now supports configurable request-window and concurrency limits with context-aware waiting and redacted errors; `pkg/notify` adds bounded persisted alert cooldown, severity escalation, resolved reset, silence rules, and `QueueFeishuAlertWithPolicy`; the panel adds an optional separate access audit log for authenticated page/API accesses and denied authorization attempts without query strings, handles, tokens, or passwords. Unit and browser regression tests cover rate waits/concurrency, cooldown/silence/persistence, and role/denial access audit.
+
+### Changed
+
+- Version surfaces advanced to the unpublished `0.0.9` candidate (`VERSION`, `internal/version`, chart version/appVersion, root image tag, `CITATION.cff`, Kustomize tags, changelog, and release draft); the published `0.0.8` release record and digests are unchanged.
 
 ### Fixed
 

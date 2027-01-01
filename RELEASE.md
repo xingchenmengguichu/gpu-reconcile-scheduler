@@ -57,16 +57,18 @@ One version string appears in several places. They move together in the same rel
 
 | Artifact | Value |
 |---|---|
-| `VERSION` | `0.0.8` |
-| Git tag | `v0.0.8` |
-| Container image tag | `0.0.8` |
-| Helm chart `version` | `0.0.8` |
-| Helm chart `appVersion` | `0.0.8` |
-| `CITATION.cff` `version` | `0.0.8` |
-| Kustomize base image tag | `0.0.8` |
-| Kustomize admission image tag | `0.0.8` |
+| `VERSION` | `0.0.9` |
+| Git tag | `v0.0.9` (candidate; not created until owner approval) |
+| Container image tag | `0.0.9` (candidate; not published until owner approval) |
+| Helm chart `version` | `0.0.9` |
+| Helm chart `appVersion` | `0.0.9` |
+| `CITATION.cff` `version` | `0.0.9` |
+| Kustomize base image tag | `0.0.9` |
+| Kustomize admission image tag | `0.0.9` |
 
-Compare the values before tagging. `bash hack/verify-chart-version.sh` checks `VERSION`, the chart, `values.yaml`, `CITATION.cff`, and the Kustomize base. A mismatch blocks the release. The chart already accepts digest-pinned image references (`image.digest` and the component `image.digest` fields); `activeLoop` requires every component image to be digest-pinned. The chart defaults remain tag-based; the verified v0.0.8 digests for the four active-loop images are recorded in [the v0.0.8 active-loop values](docs/operations/releases/v0.0.8-active-loop-values.yaml). A deployment must set the image fields for a registry it can pull.
+`0.0.9` is the prepared unpublished candidate. Publication requires separate
+owner approval; the v0.0.8 release record, tag, and digests remain the latest
+published artifacts. Compare the values before tagging. `bash hack/verify-chart-version.sh` checks `VERSION`, the chart, `values.yaml`, `CITATION.cff`, and the Kustomize base. A mismatch blocks the release. The chart already accepts digest-pinned image references (`image.digest` and the component `image.digest` fields); `activeLoop` requires every component image to be digest-pinned. The chart defaults remain tag-based; the verified v0.0.8 digests for the four active-loop images are recorded in [the v0.0.8 active-loop values](docs/operations/releases/v0.0.8-active-loop-values.yaml). A deployment must set the image fields for a registry it can pull.
 
 ## Release checklist
 

@@ -4,12 +4,14 @@ This page compares mechanisms, not scores. It describes what each upstream proje
 
 No same-workload benchmark exists in this repository. A feature list is not a benchmark, and a mechanism difference is not a win. For verified nearest-work definitions and contract differences (including DRA allocation non-reinterpretation and queue-admission work), see [related-work.md](related-work.md).
 
-## Build-vs-adopt snapshot (2027-01-01)
+## Build-vs-adopt snapshot (2027-01-02)
 
-The versions, commits, and dates below were read from the public GitHub
-releases and tag commits on 2027-01-01. They are reference boundaries, not
-installed dependencies: adopting any of them requires an RFC that pins the
-version, upgrade policy, compatibility matrix, and fallback boundary.
+The versions, commits, and dates below were verified on 2027-01-02 through
+the public GitHub release and tag-commit API endpoints (all seven tag commits
+and commit dates matched the 2027-01-01 snapshot). They are reference
+boundaries, not installed dependencies: adopting any of them requires an RFC
+that pins the version, upgrade policy, compatibility matrix, and fallback
+boundary.
 
 | Project | Release | Commit | Date (UTC) |
 |---|---|---|---|
@@ -29,23 +31,49 @@ version, upgrade policy, compatibility matrix, and fallback boundary.
 | llm-d and Dynamo | Inference runtime, PD disaggregation sidecars/coordinators, KV-aware routing, planning, and operator | Paired prefill/decode placement and group failure/release policy modeling | An inference engine, KV router, request scheduler, or throughput/latency claim |
 | HAMi | GPU virtualization, sharing, device plugin, and scheduler extender | Whole-card multi-GPU reconciliation and occupancy contracts first | Fractional/vGPU virtualization, MIG, or HAMi compatibility |
 | Volcano | Batch scheduler, gang scheduling, queues, preemption, and DRA-claim-aware gang behavior | PD paired placement/lifecycle model and reconciliation/lease contract | A batch scheduler, queue replacement, or same-workload win |
+| Kubernetes RBAC and audit | Namespace Roles/RoleBindings, least-privilege guidance, structured audit events, and audit policy stages/backends | Local file-backed `viewer`/`operator`/`admin` visibility, bounded operations/access JSONL audit, local confirmation CSRF/origin/role checks, and explicit loopback-dev/proxy local modes | Kubernetes authorization/webhooks, OIDC, multi-tenancy, or a distributed audit backend; our local RBAC is not Kubernetes RBAC |
+| Alertmanager webhook practice | Webhook receivers, grouping routes, inhibition rules, and silences | Local bounded outbox dedupe/retry, deterministic cooldown/escalation/resolved/silence state, and same-host file locks | A replacement Alertmanager or distributed notification queue; no claim of Alertmanager config compatibility |
+| Feishu custom bot and message card | Custom-bot webhook, interactive message cards, documented per-bot rate limits, and optional signature/keyword/IP security | Versioned credential-free card template, strict HTTPS/allowlist/public-address sender, local rate window/concurrency limit, dry-run/fake transports, and narrow QR confirmation | A Feishu SDK, bot signature implementation, tenant app, or guarantee against Feishu platform changes; live send remains owner-gated |
 
-## Operator, RBAC, and alerting design notes (2027-01-01)
+## Operator, RBAC, and alerting design notes (2027-01-02)
 
 Local operator design borrows conventions without claiming compatibility:
 Kubernetes RBAC and audit records separate authenticated identity from object
 access; this repository implements a local file-backed `viewer`/`operator`/
 `admin` visibility matrix and read-only audit/operation views, while leaving
 OIDC, multi-tenancy, and Kubernetes object authorization to an owner-approved
-external integration. Alertmanager-style webhook ingestion and outbox retries
-inform the local notification contract; the Feishu adapter uses a versioned
-message-card template, explicit allowed-host validation, dry-run/fake
-transports, and no real send by default. The QR flow follows a capability-link
-pattern: the code contains only a short-lived single-use action handle; an
-authenticated confirmation view and explicit confirmation remain required
-before any future write endpoint can enqueue delivery. These are local
-engineering contracts, not claims of parity with Kubernetes, Alertmanager, or
-Feishu production deployments.
+external integration. Kubernetes good-practice guidance reviewed on 2027-01-02
+emphasizes least privilege, namespace-scoped bindings, avoiding wildcard and
+`system:masters` access, and disabling default service-account token
+automounting; Kubernetes audit guidance describes policy levels, stages, log
+or webhook backends, and who/what/when/where structured records. This
+repository implements only a local single-host visibility and diagnostic audit
+boundary and does not claim Kubernetes RBAC or audit parity.
+
+Alertmanager-style webhook ingestion and outbox retries inform the local
+notification contract; the reviewed Alertmanager configuration documents
+generic webhook receivers, grouping, inhibition, and silences. The Feishu
+adapter follows the documented custom-bot webhook and `interactive` message
+card surface, with a versioned card template, explicit allowed-host
+validation, dry-run/fake transports, and no real send by default. The reviewed
+Feishu custom-bot guide documents a 20 KB request body limit and per-bot limits
+of 100 requests/minute and 5/second; this repository uses a much smaller body
+limit and conservative local rate limits (20/minute, 4 concurrent sender
+requests; confirmation POST 10/minute per actor/address) and does not implement
+Feishu HMAC signature validation or tenant apps. The QR flow follows a
+capability-link pattern: the code contains only a short-lived single-use action
+handle; an authenticated confirmation view and explicit confirmation remain
+required before the narrow confirmation endpoint enqueues delivery. These are
+local engineering contracts, not claims of parity with Kubernetes,
+Alertmanager, or Feishu production deployments.
+
+Sources verified on 2027-01-02:
+<https://kubernetes.io/docs/concepts/security/rbac-good-practices/>,
+<https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/>,
+<https://prometheus.io/docs/alerting/latest/configuration/>,
+<https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot>, and
+<https://kubernetes.io/docs/concepts/scheduling-eviction/dynamic-resource-allocation/>
+(DRA stable since v1.35; alpha DRA preemption in v1.38; CEL device filtering).
 
 ## Same-workload status
 
