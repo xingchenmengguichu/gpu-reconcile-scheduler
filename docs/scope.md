@@ -271,8 +271,10 @@ Only these files define current claims and status:
   `docs/adr/0036-virtual-catalog-reconciliation.md`, and
   `docs/adr/0037-read-only-catalog-projection.md`,
   `docs/adr/0039-read-only-operations-console-and-local-rbac.md`,
-  `docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md`, and
-  `docs/adr/0041-panel-alert-confirmation-endpoint.md`: opt-in closed-loop
+  `docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md`,
+  `docs/adr/0041-panel-alert-confirmation-endpoint.md`, and
+  `docs/adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md`:
+  opt-in closed-loop
   architecture, ordered evidence, recovery, strict-path boundary, deployable
   active-loop packaging and verification scope, release assurance boundaries,
   the default-off multi-card DRA exact-claim experiment, the default-off

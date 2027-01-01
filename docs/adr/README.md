@@ -47,6 +47,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0039](0039-read-only-operations-console-and-local-rbac.md) | Read-only operations console and local role visibility | Accepted |
 | [0040](0040-alert-templates-outbox-and-qr-confirmation.md) | Alert templates, outbox, and QR confirmation contract | Accepted |
 | [0041](0041-panel-alert-confirmation-endpoint.md) | Narrow panel alert-confirmation endpoint | Accepted |
+| [0042](0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md) | Feishu rate limits, alert cooldown, and panel access audit | Accepted |
 
 ## Format
 

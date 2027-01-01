@@ -103,6 +103,7 @@ class PanelStack:
         alert_confirmation_handle: str,
         alert_confirmation_url: str,
         alert_expired_handle: str,
+        access_audit_path: str,
     ):
         self.panel_url = panel_url
         self.wrong_panel_url = wrong_panel_url
@@ -116,6 +117,7 @@ class PanelStack:
         self.alert_confirmation_handle = alert_confirmation_handle
         self.alert_confirmation_url = alert_confirmation_url
         self.alert_expired_handle = alert_expired_handle
+        self.access_audit_path = access_audit_path
 
 
 def check(condition: bool, message: str) -> None:
@@ -473,6 +475,7 @@ def local_panel_stack():
             )
         rbac_path = temp_path / "rbac.json"
         write_private_file(rbac_path, json.dumps({"users": rbac_entries}))
+        rbac_access_audit_path = temp_path / "rbac-access-audit.jsonl"
         rbac_operations_path = temp_path / "rbac-operations.jsonl"
         rbac_operations_path.write_text(
             "\n".join(
@@ -739,6 +742,8 @@ def local_panel_stack():
                     str(rbac_path),
                     "-operations-log",
                     str(rbac_operations_path),
+                    "-access-audit-log",
+                    str(rbac_access_audit_path),
                     "-confirmation-file",
                     str(confirmation_path),
                     "-alert-outbox",
@@ -776,6 +781,7 @@ def local_panel_stack():
                 alert_confirmation_handle=alert_handle,
                 alert_confirmation_url=alert_url,
                 alert_expired_handle=alert_expired_handle,
+                access_audit_path=str(rbac_access_audit_path),
             )
         finally:
             for process in reversed(processes):
@@ -1834,6 +1840,37 @@ async def scenario_rbac_visibility(browser, stack: PanelStack) -> None:
             await monitor.assert_clean(page, f"rbac {role} operations")
         finally:
             await context.close()
+    access_raw = Path(stack.access_audit_path).read_text(encoding="utf-8")
+    access_records = [json.loads(line) for line in access_raw.splitlines() if line.strip()]
+    check(len(access_records) >= 6, f"access audit records = {len(access_records)}, want >= 6")
+    roles_seen = {record.get("role") for record in access_records}
+    check({"viewer", "operator", "admin"} <= roles_seen, f"access audit roles = {roles_seen!r}")
+    check(
+        any(
+            record.get("actor") == "anonymous"
+            and record.get("target") == "/api/operations"
+            and record.get("status") == "denied"
+            for record in access_records
+        ),
+        "access audit did not record the unauthenticated denial",
+    )
+    check(
+        any(
+            record.get("actor") == stack.rbac_users["viewer"]["username"]
+            and record.get("target") == "/api/events"
+            and record.get("status") == "denied"
+            for record in access_records
+        ),
+        "access audit did not record viewer role denial",
+    )
+    for record in access_records:
+        check(record.get("action") == "panel.access", f"unexpected access audit action {record!r}")
+        check(record.get("scope") == "panel-access", f"unexpected access audit scope {record!r}")
+        check(record.get("source") == "api", f"unexpected access audit source {record!r}")
+    assert_token_absent(access_raw, stack.reader_token, "access audit log")
+    for role in ("viewer", "operator", "admin"):
+        password = stack.rbac_users[role]["password"]
+        check(password not in access_raw, f"access audit log leaked {role} password")
     print("panel-browser-check: RBAC visibility passed")
 
 
@@ -2058,6 +2095,35 @@ async def scenario_alert_confirmation(browser, stack: PanelStack) -> None:
     audit_raw = "\n".join(json.dumps(entry) for entry in audit_lines)
     check(handle not in audit_raw, "operations audit persisted the action handle")
     assert_token_absent(audit_raw, stack.reader_token, "operations audit")
+
+    access_raw = Path(stack.access_audit_path).read_text(encoding="utf-8")
+    access_records = [json.loads(line) for line in access_raw.splitlines() if line.strip()]
+    check(
+        any(
+            record.get("actor") == operator["username"]
+            and record.get("role") == "operator"
+            and record.get("target") == "/alerts/confirm"
+            and record.get("status") == "ok"
+            for record in access_records
+        ),
+        "access audit did not record operator confirmation page access",
+    )
+    check(
+        any(
+            record.get("actor") == viewer["username"]
+            and record.get("role") == "viewer"
+            and record.get("target") == "/api/alerts/confirmation"
+            and record.get("status") == "denied"
+            for record in access_records
+        ),
+        "access audit did not record viewer denied confirmation preview",
+    )
+    check(handle not in access_raw, "access audit persisted the action handle")
+    check(stack.alert_expired_handle not in access_raw, "access audit persisted the expired action handle")
+    assert_token_absent(access_raw, stack.reader_token, "access audit log")
+    for role in ("viewer", "operator", "admin"):
+        password = stack.rbac_users[role]["password"]
+        check(password not in access_raw, f"access audit log leaked {role} password")
 
     # Replaying the scan URL must show a used-handle error and add no message.
     context, page, monitor = await open_page(

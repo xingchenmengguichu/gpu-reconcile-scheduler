@@ -184,6 +184,7 @@ nav:
           - "0039: Read-only operations console and local role visibility": docs/adr/0039-read-only-operations-console-and-local-rbac.md
           - "0040: Alert templates, outbox, and QR confirmation contract": docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md
           - "0041: Narrow panel alert-confirmation endpoint": docs/adr/0041-panel-alert-confirmation-endpoint.md
+          - "0042: Feishu rate limits, alert cooldown, and panel access audit": docs/adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

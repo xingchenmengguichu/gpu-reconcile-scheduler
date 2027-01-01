@@ -58,6 +58,7 @@
 - [`docs/adr/0039-read-only-operations-console-and-local-rbac.md`](adr/0039-read-only-operations-console-and-local-rbac.md)
 - [`docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md`](adr/0040-alert-templates-outbox-and-qr-confirmation.md)
 - [`docs/adr/0041-panel-alert-confirmation-endpoint.md`](adr/0041-panel-alert-confirmation-endpoint.md)
+- [`docs/adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md`](adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 

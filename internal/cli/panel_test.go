@@ -85,7 +85,7 @@ func TestPanelHelpAndUsage(t *testing.T) {
 	if code := Run([]string{"panel", "-h"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("panel -h code = %d, stderr = %s", code, stderr.String())
 	}
-	for _, flagName := range []string{"-listen", "-admission-url", "-token-env", "-token-file", "-ca", "-component", "-timeout", "-rbac-file", "-operations-log", "-confirmation-file", "-alert-outbox"} {
+	for _, flagName := range []string{"-listen", "-admission-url", "-token-env", "-token-file", "-ca", "-component", "-timeout", "-rbac-file", "-operations-log", "-access-audit-log", "-confirmation-file", "-alert-outbox"} {
 		if !strings.Contains(stderr.String(), flagName) {
 			t.Errorf("panel -h is missing %s: %s", flagName, stderr.String())
 		}
