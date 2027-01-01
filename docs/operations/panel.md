@@ -94,6 +94,36 @@ The script supplies a synthetic node-to-zone catalog with `-node-zones-file`,
 checks the topology view's node and zone counts, and exits with a clear error
 when the configured admission build does not expose these endpoints.
 
+## Browser regression
+
+`hack/panel-browser-check.py` drives the real panel in headless Chromium. It
+builds the binary, starts loopback admission and panel processes with a
+synthetic three-card, two-node, two-zone snapshot, seeds active, pending, and
+released leases, and checks every page on desktop and 390x844 dark mobile
+viewports. It requires Python Playwright with Chromium and a Go toolchain:
+
+```bash
+python hack/panel-browser-check.py
+```
+
+The check covers empty, degraded, unavailable, and unauthorized states; CSP
+and security headers; static asset loading; token non-disclosure in pages,
+assets, APIs, browser storage, and requests; and semantic landmarks,
+headings, labels, navigation state, live regions, table headers, skip-link
+focus, and horizontal overflow. It also delays an older card response and an
+older lease-detail response to confirm that a newer request wins and the
+delayed result is discarded.
+
+The script is an optional local check, not a required CI context. When Python
+Playwright is unavailable it prints a skip message and exits successfully. It
+uses loopback only, generates tokens in memory, removes temporary files and
+processes on exit, and redacts error output.
+
+Local acceptance on 2027-01-01 passed the desktop, mobile, state, unauthorized,
+and stale-response checks against synthetic loopback data. This records
+browser behavior for the read-only panel only; it is not a security
+certification, claim-grade evidence, or cluster validation.
+
 ## Chart deployment
 
 The panel is an optional active-loop component owned by the Helm chart. The

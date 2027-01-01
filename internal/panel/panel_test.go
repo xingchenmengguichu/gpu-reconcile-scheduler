@@ -388,6 +388,86 @@ func TestPagesAssetsAndSecurityHeaders(t *testing.T) {
 	}
 }
 
+func TestPagesIncludeAccessibleLandmarksAndControls(t *testing.T) {
+	admission := newFakeAdmission(t, standardHandlers(testBearer))
+	server := newTestServer(t, admission.server.URL)
+	handler := server.Handler()
+
+	pages := []struct {
+		path    string
+		heading string
+		current string
+	}{
+		{"/overview", "<h1>Overview</h1>", `href="/overview" class="active" aria-current="page"`},
+		{"/leases", "<h1>Leases</h1>", `href="/leases" class="active" aria-current="page"`},
+		{"/cards", "<h1>Cards</h1>", `href="/cards" class="active" aria-current="page"`},
+		{"/catalog", "<h1>Catalog reconciliation</h1>", `href="/catalog" class="active" aria-current="page"`},
+		{"/topology", "<h1>Nodes and zones</h1>", `href="/topology" class="active" aria-current="page"`},
+		{"/components", "<h1>Components</h1>", `href="/components" class="active" aria-current="page"`},
+		{"/events", "<h1>Events / Audit</h1>", `href="/events" class="active" aria-current="page"`},
+	}
+	buttonTag := regexp.MustCompile(`(?s)<button[^>]*>`)
+	for _, page := range pages {
+		rec := serve(handler, http.MethodGet, page.path)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d", page.path, rec.Code)
+		}
+		body := rec.Body.String()
+		for _, required := range []string{
+			`<html lang="en">`,
+			`<meta name="viewport" content="width=device-width, initial-scale=1">`,
+			`<a class="skip-link" href="#main">Skip to content</a>`,
+			`<header class="site-header">`,
+			`<span class="brand-mark" aria-hidden="true">GR</span>`,
+			`<nav class="site-nav" aria-label="Panel pages">`,
+			`<main id="main" class="page">`,
+			`<footer class="site-footer">`,
+			`id="page-status" class="status-region" role="status" aria-live="polite"`,
+			`<label class="toggle"><input type="checkbox" id="auto-refresh"> Auto-refresh (15 s)</label>`,
+			`<button type="button" id="refresh-button" class="button">Refresh</button>`,
+			page.heading,
+			page.current,
+		} {
+			if !strings.Contains(body, required) {
+				t.Errorf("GET %s is missing accessibility hook %q", page.path, required)
+			}
+		}
+		if got := strings.Count(body, "<h1>"); got != 1 {
+			t.Errorf("GET %s has %d h1 headings, want 1", page.path, got)
+		}
+		if got := strings.Count(body, `aria-current="page"`); got != 1 {
+			t.Errorf("GET %s has %d current navigation markers, want 1", page.path, got)
+		}
+		if got := strings.Count(body, `<nav class="site-nav"`); got != 1 {
+			t.Errorf("GET %s has %d navigation landmarks, want 1", page.path, got)
+		}
+		labels := strings.Count(body, "<label")
+		controls := strings.Count(body, "<input") + strings.Count(body, "<select") + strings.Count(body, "<textarea")
+		if labels < controls {
+			t.Errorf("GET %s has %d labels for %d form controls", page.path, labels, controls)
+		}
+		for _, tag := range buttonTag.FindAllString(body, -1) {
+			if !strings.Contains(tag, `type="button"`) && !strings.Contains(tag, `type="submit"`) {
+				t.Errorf("GET %s has a button without an explicit type: %s", page.path, tag)
+			}
+		}
+		for _, forbidden := range []string{"<iframe", "<object", "<embed", `target="_blank"`, " tabindex=\"1"} {
+			if strings.Contains(strings.ToLower(body), forbidden) {
+				t.Errorf("GET %s contains forbidden markup %q", page.path, forbidden)
+			}
+		}
+	}
+	for path, required := range map[string]string{
+		"/leases": "<label>State",
+		"/events": "<label>Page size",
+	} {
+		rec := serve(handler, http.MethodGet, path)
+		if !strings.Contains(rec.Body.String(), required) {
+			t.Errorf("GET %s is missing labeled control %q", path, required)
+		}
+	}
+}
+
 func TestUnknownPathsAndReadOnlyMethods(t *testing.T) {
 	admission := newFakeAdmission(t, standardHandlers(testBearer))
 	server := newTestServer(t, admission.server.URL)
@@ -465,7 +545,10 @@ func TestEmbeddedAssetsAvoidHTMLInjection(t *testing.T) {
 			t.Errorf("app.js contains forbidden pattern %q", forbidden)
 		}
 	}
-	for _, required := range []string{"textContent", "method: 'GET'", "fetchJSON", "URLSearchParams"} {
+	for _, required := range []string{
+		"textContent", "method: 'GET'", "fetchJSON", "URLSearchParams",
+		"AbortController", "isCurrent", "setAttribute('role', 'alert')",
+	} {
 		if !strings.Contains(js, required) {
 			t.Errorf("app.js is missing %q", required)
 		}
