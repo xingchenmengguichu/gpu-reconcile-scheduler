@@ -9,7 +9,9 @@ and the matching page under `evidence/`.
 > defined by the matrix in [`docs/scope.md`](../docs/scope.md#evidence-boundary).
 > `single-node/` is the only real-GPU protocol; `active-contract-model` and
 > `active-loop` are deterministic active checks; `active-faults` is a
-> deterministic active failure matrix; `active-multicard` is a deterministic
+> deterministic active failure matrix; `active-lifecycle` is the deterministic
+> five-state lease lifecycle state-machine model with `claim_grade=false`;
+> `active-multicard` is a deterministic
 > two-card model and functional experiment with `claim_grade=false`;
 > `active-catalog`, `active-capacity-ledger`, `active-regional-plan`, and
 > `active-role-placement` are deterministic core-library model experiments with
@@ -73,6 +75,13 @@ timing and host metadata per run,
 verifies structural invariants in its package test, and is excluded from byte
 reproduction.
 
+`active-lifecycle/` pins the five-state lease transition matrix, evidence gate,
+replay/restart/compaction, concurrent terminal transition, and role-group/ledger
+interaction in its package test and README: `active-lifecycle.csv` SHA-256
+`942a2db23d12f9ad1faebd1190e21ea8861714b3502e6fcae030fdf14af1b6a4`,
+`summary.txt` SHA-256
+`e7b39cffffdf44ad87b882bef7a62d1b584d810589dcbb986d7c38a20a0b3adf`.
+
 The four core-library model experiments are hash-pinned in their package tests,
 READMEs, and the provenance lock:
 
@@ -94,6 +103,7 @@ deployment, transport, runtime, or claim-grade behavior.
 | [active-capacity-ledger](active-capacity-ledger/README.md) | `go run ./experiments/active-capacity-ledger` | CSV + summary | `go test ./experiments/active-capacity-ledger` | [README](active-capacity-ledger/README.md) | active-model |
 | [active-contract-model](active-contract-model/README.md) | `go run ./experiments/active-contract-model --output <dir>` | CSV + repeat | pre-registered active check | [README](active-contract-model/README.md) | active |
 | [active-faults](active-faults/README.md) | `go run ./experiments/active-faults` | CSV + summary | `go test ./experiments/active-faults` | [README](active-faults/README.md) | active-fault |
+| [active-lifecycle](active-lifecycle/README.md) | `go run ./experiments/active-lifecycle` | CSV + summary | `go test ./experiments/active-lifecycle` | [README](active-lifecycle/README.md) | active-model |
 | [active-load](active-load/README.md) | `go run ./experiments/active-load` | CSV + summary per run | `go test ./experiments/active-load` | [README](active-load/README.md) | timing |
 | [active-loop](active-loop/README.md) | `go run ./experiments/active-loop` | CSV + summary | `go test ./experiments/active-loop` | [README](active-loop/README.md) | active-functional |
 | [active-multicard](active-multicard/README.md) | `go run ./experiments/active-multicard` | CSV + summary | `go test ./experiments/active-multicard` | [README](active-multicard/README.md) | active-model |

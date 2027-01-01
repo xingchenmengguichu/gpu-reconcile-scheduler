@@ -2,13 +2,17 @@
   'use strict';
 
   var page = document.body.getAttribute('data-page');
+  var panelRole = document.body.getAttribute('data-role') || 'operator';
   var state = {
     generation: 0,
     controller: null,
     detailController: null,
+    operationDetailController: null,
     autoTimer: null,
     eventsOffset: 0,
-    eventsLimit: 50
+    eventsLimit: 50,
+    operationsOffset: 0,
+    operationsLimit: 50
   };
 
   function byId(id) {
@@ -616,6 +620,29 @@
     });
   }
 
+  function catalogFilters() {
+    return {
+      node: byId('catalog-node-filter') ? byId('catalog-node-filter').value.trim() : '',
+      zone: byId('catalog-zone-filter') ? byId('catalog-zone-filter').value.trim() : '',
+      status: byId('catalog-status-filter') ? byId('catalog-status-filter').value : ''
+    };
+  }
+
+  function catalogQuery(filters) {
+    var params = new URLSearchParams();
+    if (filters.node) {
+      params.set('node', filters.node);
+    }
+    if (filters.zone) {
+      params.set('zone', filters.zone);
+    }
+    if (filters.status) {
+      params.set('status', filters.status);
+    }
+    var encoded = params.toString();
+    return encoded ? '?' + encoded : '';
+  }
+
   function loadCatalog() {
     var statusNode = byId('page-status');
     var summaryNode = byId('catalog-summary');
@@ -623,7 +650,8 @@
     var differencesNode = byId('catalog-differences');
     var request = beginRequest();
     setLoading(statusNode, 'Loading catalog reconciliation…');
-    fetchJSON('/api/catalog', request.signal).then(function (data) {
+    var query = catalogQuery(catalogFilters());
+    fetchJSON('/api/catalog' + query, request.signal).then(function (data) {
       if (!isCurrent(request)) {
         return;
       }
@@ -638,6 +666,9 @@
       var entries = data.entries || [];
       var differences = data.differences || [];
       var summary = data.summary || {};
+      var totalEntries = typeof data.total_entries === 'number' ? data.total_entries : entries.length;
+      var matchedEntries = typeof data.matched_entries === 'number' ? data.matched_entries : entries.length;
+      var matchedDifferences = typeof data.matched_differences === 'number' ? data.matched_differences : differences.length;
       summaryNode.textContent = formatNumber(summary.total) + ' cards · ' +
         formatNumber(summary.ok) + ' ok · ' + formatNumber(summary.stale) + ' stale · ' +
         formatNumber(summary.missing_declared) + ' missing declared · ' +
@@ -645,9 +676,15 @@
         formatNumber(summary.conflicts) + ' conflicts · ' +
         formatNumber(summary.available_free_mib) + ' MiB available · ' +
         formatNumber(summary.positive_gap_entries) + ' positive gaps · ' +
-        formatNumber(differences.length) + ' differences';
+        formatNumber(matchedDifferences) + ' differences · ' +
+        'showing ' + formatNumber(entries.length) + ' of ' + formatNumber(matchedEntries) +
+        ' matched entries (' + formatNumber(totalEntries) + ' total)';
       if (entries.length === 0) {
-        setStatus(statusNode, 'empty', 'Admission reported no catalog entries.');
+        if (totalEntries > 0 && matchedEntries === 0) {
+          setStatus(statusNode, 'empty', 'No catalog entries match the current filters.');
+        } else {
+          setStatus(statusNode, 'empty', 'Admission reported no catalog entries.');
+        }
         return;
       }
       setStatus(statusNode, 'ok', '');
@@ -878,6 +915,266 @@
     });
   }
 
+  function initCatalog() {
+    var form = byId('catalog-filters');
+    if (form) {
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        loadCatalog();
+      });
+    }
+    var clearButton = byId('catalog-clear-filters');
+    if (clearButton) {
+      clearButton.addEventListener('click', function () {
+        if (byId('catalog-node-filter')) {
+          byId('catalog-node-filter').value = '';
+        }
+        if (byId('catalog-zone-filter')) {
+          byId('catalog-zone-filter').value = '';
+        }
+        if (byId('catalog-status-filter')) {
+          byId('catalog-status-filter').value = '';
+        }
+        loadCatalog();
+      });
+    }
+    setupControls(loadCatalog);
+    loadCatalog();
+  }
+
+  function operationFilterQuery() {
+    var params = new URLSearchParams();
+    var source = byId('operations-source-filter') ? byId('operations-source-filter').value : '';
+    var status = byId('operations-status-filter') ? byId('operations-status-filter').value : '';
+    if (source) {
+      params.set('source', source);
+    }
+    if (status) {
+      params.set('status', status);
+    }
+    params.set('limit', String(state.operationsLimit));
+    params.set('offset', String(state.operationsOffset));
+    return params.toString();
+  }
+
+  function formatExitStatus(value) {
+    if (value === null || value === undefined) {
+      return '—';
+    }
+    return String(value);
+  }
+
+  function loadOperations() {
+    var statusNode = byId('page-status');
+    var tableNode = byId('operations-table');
+    var infoNode = byId('operations-page-info');
+    var prevButton = byId('operations-prev');
+    var nextButton = byId('operations-next');
+    var request = beginRequest();
+    setLoading(statusNode, 'Loading operation records…');
+    fetchJSON('/api/operations?' + operationFilterQuery(), request.signal).then(function (data) {
+      if (!isCurrent(request)) {
+        return;
+      }
+      setUpdated(byId('last-updated'));
+      clearNode(tableNode);
+      if (!data.available) {
+        infoNode.textContent = '';
+        if (prevButton) {
+          prevButton.disabled = true;
+        }
+        if (nextButton) {
+          nextButton.disabled = true;
+        }
+        setStatus(statusNode, 'unavailable', data.message || 'Operation records are not available.');
+        return;
+      }
+      state.operationsOffset = Number(data.offset) || 0;
+      state.operationsLimit = Number(data.limit) || state.operationsLimit;
+      var records = data.records || [];
+      var total = Number(data.total) || 0;
+      var matched = typeof data.matched === 'number' ? data.matched : total;
+      if (prevButton) {
+        prevButton.disabled = state.operationsOffset <= 0;
+      }
+      if (nextButton) {
+        nextButton.disabled = state.operationsOffset + records.length >= matched;
+      }
+      if (records.length === 0) {
+        infoNode.textContent = 'No operation records shown';
+        setStatus(statusNode, 'empty', state.operationsOffset === 0 ? 'No operation records recorded yet.' : 'No operation records on this page.');
+        return;
+      }
+      infoNode.textContent = 'Showing ' + formatNumber(state.operationsOffset + 1) + '–' +
+        formatNumber(state.operationsOffset + records.length) + ' of ' + formatNumber(matched) + ' (newest first)';
+      setStatus(statusNode, 'ok', '');
+      var rows = records.map(function (record) {
+        var detailCell;
+        if (panelRole === 'viewer') {
+          detailCell = '—';
+        } else {
+          var detailButton = create('button', 'button button-small button-secondary', 'Details');
+          detailButton.type = 'button';
+          detailButton.addEventListener('click', function () {
+            showOperationDetail(record.id);
+          });
+          detailCell = detailButton;
+        }
+        var outputPreview = (record.output || []).slice(-1)[0] || record.error || '—';
+        return [
+          detailCell,
+          formatTimestamp(record.started_at_millis),
+          textValue(record.source),
+          textValue(record.id),
+          textValue(record.role),
+          textValue(record.actor),
+          textValue(record.action),
+          textValue(record.target),
+          textValue(record.status),
+          formatExitStatus(record.exit_status),
+          outputPreview
+        ];
+      });
+      tableNode.appendChild(buildTable(
+        ['', 'Started (UTC)', 'Source', 'ID', 'Role', 'Actor', 'Action', 'Target', 'Status', 'Exit', 'Latest output'],
+        rows
+      ));
+    }).catch(function (error) {
+      handleRequestError(request, statusNode, error);
+    });
+  }
+
+  function showOperationDetail(id) {
+    var panel = byId('operation-detail');
+    var content = byId('operation-detail-content');
+    if (!panel || !content) {
+      return;
+    }
+    panel.hidden = false;
+    clearNode(content);
+    content.appendChild(create('p', 'notice notice-loading', 'Loading operation details…'));
+    if (state.operationDetailController) {
+      state.operationDetailController.abort();
+    }
+    state.operationDetailController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var controller = state.operationDetailController;
+    fetchJSON('/api/operations/' + encodeURIComponent(id), controller ? controller.signal : undefined).then(function (data) {
+      if (controller && state.operationDetailController !== controller) {
+        return;
+      }
+      renderOperationDetail(data.record);
+    }).catch(function (error) {
+      if (controller && state.operationDetailController !== controller) {
+        return;
+      }
+      if (error && error.name === 'AbortError') {
+        return;
+      }
+      clearNode(content);
+      content.appendChild(create('p', 'notice notice-error', 'Could not load operation details: ' + (error && error.message ? error.message : 'request failed')));
+    });
+  }
+
+  function renderOperationDetail(record) {
+    var content = byId('operation-detail-content');
+    if (!content) {
+      return;
+    }
+    clearNode(content);
+    if (!record) {
+      content.appendChild(create('p', 'notice notice-empty', 'Operation record was not returned.'));
+      return;
+    }
+    content.appendChild(create('p', 'detail-id', 'Operation ' + textValue(record.id)));
+    var details = create('dl', 'detail-grid');
+    appendDefinition(details, 'ID', record.id);
+    appendDefinition(details, 'Source', record.source);
+    appendDefinition(details, 'Action', record.action);
+    appendDefinition(details, 'Command', record.command || '—');
+    appendDefinition(details, 'Request ID', record.request_id || '—');
+    appendDefinition(details, 'Idempotency key', record.idempotency_key || '—');
+    appendDefinition(details, 'Actor', record.actor || '—');
+    appendDefinition(details, 'Role', record.role || '—');
+    appendDefinition(details, 'Scope', record.scope || '—');
+    appendDefinition(details, 'Target', record.target || '—');
+    appendDefinition(details, 'Started (UTC)', formatTimestamp(record.started_at_millis));
+    appendDefinition(details, 'Ended (UTC)', formatTimestamp(record.ended_at_millis));
+    appendDefinition(details, 'Status', record.status);
+    appendDefinition(details, 'Exit status', formatExitStatus(record.exit_status));
+    appendDefinition(details, 'Audit sequence', record.audit_sequence ? formatNumber(record.audit_sequence) : '—');
+    appendDefinition(details, 'Error', record.error || '—');
+    content.appendChild(details);
+    var output = record.output || [];
+    content.appendChild(create('h3', null, 'Output log'));
+    if (output.length === 0) {
+      content.appendChild(create('p', 'notice notice-empty', 'No output log lines recorded.'));
+      return;
+    }
+    var pre = create('pre', 'log-output', output.join('\n'));
+    content.appendChild(pre);
+  }
+
+  function initOperations() {
+    var form = byId('operations-filters');
+    if (form) {
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        state.operationsOffset = 0;
+        loadOperations();
+      });
+    }
+    var clearButton = byId('operations-clear-filters');
+    if (clearButton) {
+      clearButton.addEventListener('click', function () {
+        if (byId('operations-source-filter')) {
+          byId('operations-source-filter').value = '';
+        }
+        if (byId('operations-status-filter')) {
+          byId('operations-status-filter').value = '';
+        }
+        state.operationsOffset = 0;
+        loadOperations();
+      });
+    }
+    var limitSelect = byId('operations-limit');
+    if (limitSelect) {
+      state.operationsLimit = parseInt(limitSelect.value, 10) || 50;
+      limitSelect.addEventListener('change', function () {
+        state.operationsLimit = parseInt(limitSelect.value, 10) || 50;
+        state.operationsOffset = 0;
+        loadOperations();
+      });
+    }
+    var prevButton = byId('operations-prev');
+    if (prevButton) {
+      prevButton.addEventListener('click', function () {
+        state.operationsOffset = Math.max(0, state.operationsOffset - state.operationsLimit);
+        loadOperations();
+      });
+    }
+    var nextButton = byId('operations-next');
+    if (nextButton) {
+      nextButton.addEventListener('click', function () {
+        state.operationsOffset = state.operationsOffset + state.operationsLimit;
+        loadOperations();
+      });
+    }
+    var closeButton = byId('close-operation-detail');
+    if (closeButton) {
+      closeButton.addEventListener('click', function () {
+        if (state.operationDetailController) {
+          state.operationDetailController.abort();
+        }
+        var panel = byId('operation-detail');
+        if (panel) {
+          panel.hidden = true;
+        }
+      });
+    }
+    setupControls(loadOperations);
+    loadOperations();
+  }
+
   function initLeases() {
     var form = byId('lease-filters');
     if (form) {
@@ -955,8 +1252,7 @@
       setupControls(loadCards);
       loadCards();
     } else if (page === 'catalog') {
-      setupControls(loadCatalog);
-      loadCatalog();
+      initCatalog();
     } else if (page === 'topology') {
       setupControls(loadTopology);
       loadTopology();
@@ -965,6 +1261,8 @@
       loadComponents();
     } else if (page === 'events') {
       initEvents();
+    } else if (page === 'operations') {
+      initOperations();
     }
   }
 

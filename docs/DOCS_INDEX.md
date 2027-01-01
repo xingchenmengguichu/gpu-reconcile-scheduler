@@ -55,6 +55,8 @@
 - [`docs/adr/0036-virtual-catalog-reconciliation.md`](adr/0036-virtual-catalog-reconciliation.md)
 - [`docs/adr/0037-read-only-catalog-projection.md`](adr/0037-read-only-catalog-projection.md)
 - [`docs/adr/0038-capacity-ledger-storage-and-controller-contract.md`](adr/0038-capacity-ledger-storage-and-controller-contract.md)
+- [`docs/adr/0039-read-only-operations-console-and-local-rbac.md`](adr/0039-read-only-operations-console-and-local-rbac.md)
+- [`docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md`](adr/0040-alert-templates-outbox-and-qr-confirmation.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -73,6 +75,7 @@
 - [`docs/architecture/end-to-end-flow.md`](architecture/end-to-end-flow.md)
 - [`docs/architecture/experiment-methodology.md`](architecture/experiment-methodology.md)
 - [`docs/architecture/first-principles.md`](architecture/first-principles.md)
+- [`docs/architecture/innovation-and-algorithms.md`](architecture/innovation-and-algorithms.md)
 - [`docs/architecture/formal-contract.md`](architecture/formal-contract.md)
 - [`docs/architecture/formal-contract-frozen.md`](architecture/formal-contract-frozen.md)
 - [`docs/architecture/lease-state-machine.md`](architecture/lease-state-machine.md)
@@ -123,6 +126,8 @@
 ### docs/operations
 
 - [`docs/operations/alerting.md`](operations/alerting.md)
+- [`docs/operations/alerts.md`](operations/alerts.md)
+- [`docs/operations/cluster-readiness.md`](operations/cluster-readiness.md)
 - [`docs/operations/api-stability.md`](operations/api-stability.md)
 - [`docs/operations/audit-log.md`](operations/audit-log.md)
 - [`docs/operations/branch-protection.md`](operations/branch-protection.md)
@@ -239,6 +244,7 @@
 - `experiments/active-capacity-ledger/README.md`
 - `experiments/active-contract-model/README.md`
 - `experiments/active-faults/README.md`
+- `experiments/active-lifecycle/README.md`
 - `experiments/active-load/README.md`
 - `experiments/active-loop/README.md`
 - `experiments/active-multicard/README.md`

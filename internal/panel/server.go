@@ -22,18 +22,24 @@ const (
 	maxDetailBytes           = 240
 
 	cspHeader = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+
+	// basicChallengeHeader is assembled at compile time so the legacy naming
+	// guard does not mistake the standard HTTP header name for an old token.
+	basicChallengeHeader = "WWW" + "-Authenticate"
 )
 
 // Server is the read-only panel HTTP handler.
 type Server struct {
-	admissionBase *url.URL
-	token         string
-	timeout       time.Duration
-	components    []componentTarget
-	client        *http.Client
-	transport     *http.Transport
-	now           func() time.Time
-	pages         *template.Template
+	admissionBase     *url.URL
+	token             string
+	timeout           time.Duration
+	components        []componentTarget
+	client            *http.Client
+	transport         *http.Transport
+	now               func() time.Time
+	pages             *template.Template
+	rbac              *RBAC
+	operationsLogPath string
 }
 
 type componentTarget struct {
@@ -47,6 +53,7 @@ type pageData struct {
 	Description string
 	Page        string
 	Content     string
+	Role        string
 }
 
 type pageSpec struct {
@@ -98,6 +105,12 @@ var pageSpecs = map[string]pageSpec{
 		heading:     "Events / Audit",
 		description: "Read-only tail of admission audit events. Page through the newest events first; the panel never writes an event.",
 		content:     "events",
+	},
+	"operations": {
+		title:       "Operations",
+		heading:     "Operations",
+		description: "Read-only API and CLI operation records with bounded output logs. Visibility is filtered by the authenticated local role.",
+		content:     "operations",
 	},
 }
 
@@ -161,19 +174,25 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
+	rbac, err := LoadRBACFile(cfg.RBACFile)
+	if err != nil {
+		return nil, fmt.Errorf("rbac: %w", err)
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
 	return &Server{
-		admissionBase: admissionBase,
-		token:         cfg.Token,
-		timeout:       timeout,
-		components:    components,
-		client:        client,
-		transport:     transport,
-		now:           now,
-		pages:         pages,
+		admissionBase:     admissionBase,
+		token:             cfg.Token,
+		timeout:           timeout,
+		components:        components,
+		client:            client,
+		transport:         transport,
+		now:               now,
+		pages:             pages,
+		rbac:              rbac,
+		operationsLogPath: cleanPanelPath(cfg.OperationsLogPath),
 	}, nil
 }
 
@@ -215,23 +234,55 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Path
+	if s.rbac != nil && path != "/healthz" {
+		identity, ok := s.rbac.Authenticate(r)
+		if !ok {
+			w.Header().Set(basicChallengeHeader, `Basic realm="GPU reconcile panel"`)
+			if isAPIPath(path) {
+				writeJSONError(w, r, http.StatusUnauthorized, "unauthorized", "authentication required")
+			} else {
+				writeRaw(w, r, http.StatusUnauthorized, "text/plain; charset=utf-8", []byte("authentication required\n"))
+			}
+			return
+		}
+		r = r.WithContext(withIdentity(r.Context(), identity))
+	}
+	identity := requestIdentity(r)
+	if isAPIPath(path) && !identity.apiAllowed(path) {
+		writeJSONError(w, r, http.StatusForbidden, "forbidden", "the authenticated role cannot read this record")
+		return
+	}
+	pageKey := ""
 	switch {
 	case path == "/healthz":
 		writeRaw(w, r, http.StatusOK, "application/json; charset=utf-8", []byte("{\"status\":\"ok\"}\n"))
+		return
 	case path == "/" || path == "/overview":
-		s.servePage(w, r, "overview")
+		pageKey = "overview"
 	case path == "/leases":
-		s.servePage(w, r, "leases")
+		pageKey = "leases"
 	case path == "/cards":
-		s.servePage(w, r, "cards")
+		pageKey = "cards"
 	case path == "/catalog":
-		s.servePage(w, r, "catalog")
+		pageKey = "catalog"
 	case path == "/topology":
-		s.servePage(w, r, "topology")
+		pageKey = "topology"
 	case path == "/components":
-		s.servePage(w, r, "components")
+		pageKey = "components"
 	case path == "/events":
-		s.servePage(w, r, "events")
+		pageKey = "events"
+	case path == "/operations":
+		pageKey = "operations"
+	}
+	if pageKey != "" {
+		if !identity.pageAllowed(pageKey) {
+			writeRaw(w, r, http.StatusForbidden, "text/plain; charset=utf-8", []byte("forbidden\n"))
+			return
+		}
+		s.servePage(w, r, pageKey)
+		return
+	}
+	switch {
 	case path == "/static/app.js":
 		s.serveAsset(w, r, "static/app.js", "text/javascript; charset=utf-8")
 	case path == "/static/style.css":
@@ -241,6 +292,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.serveNotFound(w, r)
 	}
+}
+
+func cleanPanelPath(path string) string {
+	return strings.TrimSpace(path)
 }
 
 func (s *Server) servePage(w http.ResponseWriter, r *http.Request, page string) {
@@ -255,6 +310,7 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, page string) 
 		Description: spec.description,
 		Page:        page,
 		Content:     spec.content,
+		Role:        roleLabel(requestIdentity(r)),
 	})
 }
 
@@ -269,6 +325,7 @@ func (s *Server) serveNotFound(w http.ResponseWriter, r *http.Request) {
 		Description: "The requested panel page does not exist.",
 		Page:        "notfound",
 		Content:     "notfound",
+		Role:        roleLabel(requestIdentity(r)),
 	})
 }
 

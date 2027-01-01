@@ -23,6 +23,11 @@ All notable changes to this project are documented here. The format follows
 - Panel topology view: admission `GET /cards` now includes the optional configured node zone, and the read-only panel adds a `/topology` page and `/api/topology` endpoint grouping cards, stale telemetry, gap, free memory, and live leases by node and zone; the loopback demo checks the view.
 - Read-only panel browser regression: added optional `hack/panel-browser-check.py` covering desktop and mobile pages, semantic accessibility, CSP and security headers, token non-disclosure, empty/degraded/unauthorized states, and stale-response discard, plus Go accessibility-hook and catalog token-redaction checks; documented the local acceptance record and boundary.
 - Local testing packs: added `docs/operations/local-testing.md` separating no-GPU/no-Docker checks, Docker/kind runs with cleanup and ownership rules, and owner-gated GPU/WSL2/native runs.
+- Virtual catalog read path: added read-only `gpu-reconcile-scheduler catalog` with filters/pagination/JSON, panel catalog filters and provenance/difference metadata, and optional operation-log recording; no admission decision or write path changed.
+- Lease lifecycle experiment: added hash-pinned `experiments/active-lifecycle` covering the five-state transition matrix, evidence gate, replay/restart/compaction, concurrent terminal completion, role-group hold/compensate, and ledger conservation (`claim_grade=false`).
+- Read-only Operations and local RBAC (ADR 0039): added `internal/operations` bounded redacted JSONL logs, CLI `operations` queries, a panel `/operations` page and GET APIs merging API audit and CLI records, optional local Basic RBAC (`viewer`/`operator`/`admin`) with server-side record filtering, and expanded browser regression; no panel write routes were added.
+- Alert templates and QR confirmation contract (ADR 0040): added bounded alert model/card rendering, outbox integration, HTTPS/allowlist/public-address-validation Feishu sender with dry-run/fake tests, and single-use expiring role-checked QR handles; real send and panel confirmation POST route remain disabled.
+- Operations documentation: added `docs/operations/alerts.md`, `docs/operations/cluster-readiness.md`, and `docs/architecture/innovation-and-algorithms.md`, with updated ADR index, traceability, and upstream comparison notes.
 
 ### Fixed
 

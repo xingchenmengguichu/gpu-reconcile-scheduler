@@ -148,9 +148,16 @@ component readiness probes for admission, extender, lease-gate controller, and
 observer. Override `activeLoop.panel.components` with a map of component name
 to `http://` or `https://` URL to change the probes. The panel only issues GET
 requests and sends its bearer token to the admission URL. Pages cover overview,
-leases with transition history, cards, nodes/zones topology, component
-readiness, and audit events; the topology page groups cards by node and the
-optional zone returned by admission from `activeLoop.multiNode.nodeZones`.
+leases with transition history, cards, filterable catalog reconciliation,
+nodes/zones topology, component readiness, audit events, and read-only
+Operations; the topology page groups cards by node and the optional zone
+returned by admission from `activeLoop.multiNode.nodeZones`.
+
+The local image also supports `-operations-log` and `-rbac-file` for the
+read-only Operations view and local Basic role visibility. This chart does not
+yet render an operations-log volume, RBAC credential Secret, or Feishu/alert
+Secret; those additions remain default-off local engineering until an
+owner-approved cluster deployment and write-operation contract exist.
 
 Port-forward the panel after install:
 
