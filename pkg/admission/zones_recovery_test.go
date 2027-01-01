@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
 func TestReserveSelectionDirectoryZoneStaleMissingAndRecovery(t *testing.T) {
@@ -96,5 +98,69 @@ func TestReserveSelectionDirectoryZoneStaleMissingAndRecovery(t *testing.T) {
 	}
 	if liveOnA != 2 {
 		t.Fatalf("node-a pending leases = %d, want 2", liveOnA)
+	}
+}
+
+func TestReserveSelectionDirectoryZoneRestartReplay(t *testing.T) {
+	dir := t.TempDir()
+	writeSnapshot(t, filepath.Join(dir, "node-a.json"), 1900, snapshotCard("node-a/card-a", "node-a"))
+	writeSnapshot(t, filepath.Join(dir, "node-b.json"), 1900, snapshotCard("node-b/card-b", "node-b"))
+	devices := StaticDeviceSource{
+		selectionDevice("node-a", "gpu-0", "node-a/card-a"),
+		selectionDevice("node-b", "gpu-1", "node-b/card-b"),
+	}
+	zones := map[string]string{"node-a": "zone-a", "node-b": "zone-b"}
+	callers := []Caller{
+		{Name: "controller", Token: "controller-token"},
+		{Name: "other", Token: "other-token"},
+	}
+	now := int64(2000)
+	setOptions := func(cfg *Config) {
+		cfg.Cards = SnapshotCardSource{Dir: dir}
+		cfg.NodeZones = zones
+		cfg.Callers = callers
+		cfg.Now = func() int64 { return now }
+	}
+	handler, _, path := newSelectionHandler(t, nil, devices, setOptions)
+	request := selectionRequest("ns/pod-replay-zone", "ns/claim-replay-zone", "allocation-replay-zone", "request-replay-zone")
+	request.Zone = "zone-b"
+	first := decodeLeaseResponse(t, doJSON(t, handler.Mux(), http.MethodPost, "/reserve-selection", request, "controller-token"))
+	if first.Lease.Node != "node-b" || first.Lease.CardID != "node-b/card-b" {
+		t.Fatalf("first zone-b lease = %+v, want node-b/card-b", first.Lease)
+	}
+
+	reopened, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewHandler(Config{
+		Store:                reopened,
+		Gate:                 reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		Cards:                SnapshotCardSource{Dir: dir},
+		Devices:              devices,
+		NodeZones:            zones,
+		MaxLiveLeasesPerCard: 1,
+		Callers:              callers,
+		Now:                  func() int64 { return now },
+	})
+	if err != nil {
+		t.Fatalf("restart handler: %v", err)
+	}
+	replayed := decodeLeaseResponse(t, doJSON(t, restarted.Mux(), http.MethodPost, "/reserve-selection", request, "controller-token"))
+	if !replayed.Replayed || replayed.Lease.ID != first.Lease.ID {
+		t.Fatalf("restarted replay = %+v, want original %q", replayed, first.Lease.ID)
+	}
+	fresh := selectionRequest("ns/pod-fresh-zone", "ns/claim-fresh-zone", "allocation-fresh-zone", "request-fresh-zone")
+	fresh.Zone = "zone-a"
+	next := decodeLeaseResponse(t, doJSON(t, restarted.Mux(), http.MethodPost, "/reserve-selection", fresh, "controller-token"))
+	if next.Lease.Node != "node-a" || next.Lease.CardID != "node-a/card-a" {
+		t.Fatalf("fresh zone-a lease = %+v, want node-a/card-a", next.Lease)
+	}
+	snapshot, err := reopened.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Leases) != 2 {
+		t.Fatalf("restarted lease count = %d, want 2", len(snapshot.Leases))
 	}
 }
