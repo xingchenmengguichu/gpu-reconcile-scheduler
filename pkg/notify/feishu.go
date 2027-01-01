@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -377,9 +378,31 @@ type FeishuSender struct {
 	WebhookURL   string
 	AllowedHosts []string
 	Timeout      time.Duration
+	// RateLimit bounds in-flight requests and requests per time window. Zero
+	// fields use the bounded defaults; configure it before the first Send.
+	RateLimit FeishuRateLimit
 	// Transport and ResolveIP are optional injection points for tests.
 	Transport http.RoundTripper
 	ResolveIP func(ctx context.Context, host string) ([]net.IPAddr, error)
+
+	rateMu   sync.Mutex
+	limiter  *feishuRateLimiter
+	rateNow  func() time.Time
+	rateWait func(context.Context, time.Duration) error
+}
+
+func (s *FeishuSender) rateLimiter() (*feishuRateLimiter, error) {
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	if s.limiter != nil {
+		return s.limiter, nil
+	}
+	limiter, err := newFeishuRateLimiter(s.RateLimit, s.rateNow, s.rateWait)
+	if err != nil {
+		return nil, err
+	}
+	s.limiter = limiter
+	return limiter, nil
 }
 
 // Send posts one JSON message body to the configured webhook. It never includes
@@ -420,6 +443,15 @@ func (s *FeishuSender) Send(ctx context.Context, msg Message) error {
 	}
 	request.Header.Set("Content-Type", "application/json; charset=utf-8")
 	request.Header.Set("User-Agent", "gpu-reconcile-alert")
+	limiter, err := s.rateLimiter()
+	if err != nil {
+		return err
+	}
+	release, err := limiter.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	response, err := client.Do(request)
 	if err != nil {
 		return errors.New("notify: feishu delivery failed")

@@ -33,20 +33,21 @@ const (
 
 // Server is the local operations panel HTTP handler.
 type Server struct {
-	admissionBase     *url.URL
-	token             string
-	timeout           time.Duration
-	components        []componentTarget
-	client            *http.Client
-	transport         *http.Transport
-	now               func() time.Time
-	pages             *template.Template
-	rbac              *RBAC
-	operationsLogPath string
-	confirmationFile  string
-	alertOutbox       *notify.Outbox
-	alertCSRFKey      []byte
-	auditSequence     uint64
+	admissionBase      *url.URL
+	token              string
+	timeout            time.Duration
+	components         []componentTarget
+	client             *http.Client
+	transport          *http.Transport
+	now                func() time.Time
+	pages              *template.Template
+	rbac               *RBAC
+	operationsLogPath  string
+	accessAuditLogPath string
+	confirmationFile   string
+	alertOutbox        *notify.Outbox
+	alertCSRFKey       []byte
+	auditSequence      uint64
 }
 
 type componentTarget struct {
@@ -196,6 +197,7 @@ func New(cfg Config) (*Server, error) {
 		now = time.Now
 	}
 	operationsLogPath := cleanPanelPath(cfg.OperationsLogPath)
+	accessAuditLogPath := cleanPanelPath(cfg.AccessAuditLogPath)
 	confirmationFile := cleanPanelPath(cfg.ConfirmationFile)
 	alertOutboxPath := cleanPanelPath(cfg.AlertOutboxPath)
 	if confirmationFile != "" || alertOutboxPath != "" {
@@ -204,6 +206,12 @@ func New(cfg Config) (*Server, error) {
 		}
 		if confirmationFile == alertOutboxPath || confirmationFile == operationsLogPath || alertOutboxPath == operationsLogPath {
 			return nil, fmt.Errorf("alert confirmation file, alert outbox, and operations log must be distinct paths")
+		}
+	}
+	if accessAuditLogPath != "" {
+		if accessAuditLogPath == confirmationFile || accessAuditLogPath == alertOutboxPath ||
+			(operationsLogPath != "" && accessAuditLogPath == operationsLogPath) {
+			return nil, fmt.Errorf("access audit log must be distinct from the confirmation file, alert outbox, and operations log")
 		}
 	}
 	var alertOutbox *notify.Outbox
@@ -219,19 +227,20 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	return &Server{
-		admissionBase:     admissionBase,
-		token:             cfg.Token,
-		timeout:           timeout,
-		components:        components,
-		client:            client,
-		transport:         transport,
-		now:               now,
-		pages:             pages,
-		rbac:              rbac,
-		operationsLogPath: operationsLogPath,
-		confirmationFile:  confirmationFile,
-		alertOutbox:       alertOutbox,
-		alertCSRFKey:      alertCSRFKey,
+		admissionBase:      admissionBase,
+		token:              cfg.Token,
+		timeout:            timeout,
+		components:         components,
+		client:             client,
+		transport:          transport,
+		now:                now,
+		pages:              pages,
+		rbac:               rbac,
+		operationsLogPath:  operationsLogPath,
+		accessAuditLogPath: accessAuditLogPath,
+		confirmationFile:   confirmationFile,
+		alertOutbox:        alertOutbox,
+		alertCSRFKey:       alertCSRFKey,
 	}, nil
 }
 
@@ -254,17 +263,23 @@ func (s *Server) nowMillis() int64 {
 // ServeHTTP serves pages, embedded assets, read-only JSON endpoints, and the
 // narrow alert confirmation POST endpoint.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	w = recorder
 	setSecurityHeaders(w, r)
+	path := r.URL.Path
+	auditIdentity := Identity{Name: "anonymous", Role: Role("anonymous")}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if isAPIPath(r.URL.Path) {
+			if isAPIPath(path) {
 				writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "the panel failed to render this response")
-				return
+			} else {
+				writeRaw(w, r, http.StatusInternalServerError, "text/plain; charset=utf-8", []byte("internal server error\n"))
 			}
-			writeRaw(w, r, http.StatusInternalServerError, "text/plain; charset=utf-8", []byte("internal server error\n"))
+		}
+		if s.accessAuditLogPath != "" && shouldAuditPanelAccess(path) {
+			s.appendAccessAudit(r, auditIdentity, path, recorder.status)
 		}
 	}()
-	path := r.URL.Path
 	confirmationPath := path == "/alerts/confirm"
 	confirmationPost := confirmationPath && r.Method == http.MethodPost
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && !confirmationPost {
@@ -294,6 +309,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(withIdentity(r.Context(), identity))
 	}
 	identity := requestIdentity(r)
+	auditIdentity = identity
 	if confirmationPath {
 		if confirmationPost {
 			s.handleAlertConfirmationPost(w, r, identity)
