@@ -22,6 +22,7 @@ operator kubeconfig.
 ```bash
 go test -count=1 ./experiments/active-multicard
 go test -count=1 ./experiments/active-loop ./experiments/active-faults
+go test -count=1 ./experiments/active-catalog ./experiments/active-capacity-ledger ./experiments/active-regional-plan ./experiments/active-role-placement
 go test -count=1 ./pkg/...
 make demo
 bash test/e2e/local/run.sh
@@ -30,15 +31,18 @@ bash experiments/single-node/env/test_preflight.sh
 
 - The package tests replay the deterministic experiments and check their
   frozen digests. The active-multicard test is a deterministic model only; it
-  is not a DRA or real multi-card result. `pkg/capacityledger` tests are a
-  deterministic capacity/quota ledger model only; they do not prove a deployed
-  regional or multi-cluster planner. `pkg/roleplacement` tests are a
-  deterministic placement/lifecycle model only; they do not prove an inference
-  runtime, KV router, or PD performance result. `pkg/regionalplan` tests are a
-  deterministic regional plan delivery model only; they do not prove a
-  deployed global controller, transport, storage backend, or multi-cluster
-  deployment. `pkg/catalog` tests are a deterministic declared/measured catalog
-  reconciliation model only; they do not read telemetry or change admission.
+  is not a DRA or real multi-card result. The active-catalog,
+  active-capacity-ledger, active-regional-plan, and active-role-placement
+  experiments are fixed-hash model checks over the corresponding packages.
+- `pkg/capacityledger` is a deterministic capacity/quota ledger model only and
+  does not prove a deployed regional or multi-cluster planner;
+  `pkg/roleplacement` is a deterministic placement/lifecycle model only and
+  does not prove an inference runtime, KV router, or PD performance result.
+- `pkg/regionalplan` is a deterministic regional plan delivery model only and
+  does not prove a deployed global controller, transport, storage backend, or
+  multi-cluster deployment; `pkg/catalog` is a deterministic declared/measured
+  catalog reconciliation model only and does not read telemetry or change
+  admission.
 - `make demo` runs the small deterministic simulator scenarios and the
   hardware-anchor arithmetic replay.
 - `test/e2e/local/run.sh` builds the CLI, starts loopback extender and

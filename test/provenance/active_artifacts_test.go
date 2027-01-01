@@ -8,10 +8,10 @@ import (
 )
 
 // TestActiveRunnerArtifactsAreHashPinnedWithoutSidecars keeps the runner-local
-// active-loop, active-faults, and active-multicard outputs tied to their
-// documented digests and to the explicit no-sidecar classification. These
-// directories remain verified by their package tests and required guards
-// rather than claim-grade or sidecar records.
+// active-loop, active-faults, active-multicard, and active core-library
+// experiment outputs tied to their documented digests and to the explicit
+// no-sidecar classification. These directories remain verified by their
+// package tests and required guards rather than claim-grade or sidecar records.
 func TestActiveRunnerArtifactsAreHashPinnedWithoutSidecars(t *testing.T) {
 	root := repoRoot(t)
 	cases := []struct {
@@ -49,6 +49,50 @@ func TestActiveRunnerArtifactsAreHashPinnedWithoutSidecars(t *testing.T) {
 			summary: "summary.txt",
 			docs: []string{
 				"experiments/active-multicard/README.md",
+				"experiments/README.md",
+				"docs/scope.md",
+			},
+		},
+		{
+			name:    "active-catalog",
+			dir:     "experiments/active-catalog",
+			csv:     "active-catalog.csv",
+			summary: "summary.txt",
+			docs: []string{
+				"experiments/active-catalog/README.md",
+				"experiments/README.md",
+				"docs/scope.md",
+			},
+		},
+		{
+			name:    "active-capacity-ledger",
+			dir:     "experiments/active-capacity-ledger",
+			csv:     "active-capacity-ledger.csv",
+			summary: "summary.txt",
+			docs: []string{
+				"experiments/active-capacity-ledger/README.md",
+				"experiments/README.md",
+				"docs/scope.md",
+			},
+		},
+		{
+			name:    "active-regional-plan",
+			dir:     "experiments/active-regional-plan",
+			csv:     "active-regional-plan.csv",
+			summary: "summary.txt",
+			docs: []string{
+				"experiments/active-regional-plan/README.md",
+				"experiments/README.md",
+				"docs/scope.md",
+			},
+		},
+		{
+			name:    "active-role-placement",
+			dir:     "experiments/active-role-placement",
+			csv:     "active-role-placement.csv",
+			summary: "summary.txt",
+			docs: []string{
+				"experiments/active-role-placement/README.md",
 				"experiments/README.md",
 				"docs/scope.md",
 			},
