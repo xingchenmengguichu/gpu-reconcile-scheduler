@@ -89,6 +89,8 @@ multi-node hardware, NVIDIA DRA, or claim-grade behavior.
 
 The default-off read-only panel is an operator view over admission read
 endpoints and does not change this contract or add a device enforcement claim.
+Its optional browser regression is a local loopback check recorded in the
+[panel guide](operations/panel.md#browser-regression).
 
 A deterministic capacity/quota ledger library in
 [pkg/capacityledger](../pkg/capacityledger) and

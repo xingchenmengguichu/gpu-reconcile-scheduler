@@ -1,0 +1,1532 @@
+#!/usr/bin/env python3
+"""Run browser, mobile, accessibility, and stale-response checks for the panel.
+
+This is an optional local check. It requires Python Playwright with Chromium
+and a Go toolchain. It starts a loopback admission server and the read-only
+panel with a synthetic multi-card snapshot and seeded leases, then verifies:
+
+- all panel pages on desktop and 390x844 mobile viewports;
+- empty, degraded, unavailable, and unauthorized states;
+- a delayed older response cannot overwrite a newer refresh or lease detail;
+- the reader token never appears in the browser, assets, or API responses;
+- CSP and security headers are present on the real panel process;
+- landmarks, headings, labels, navigation state, skip link, live regions,
+  table headers, focus, dark mode, reduced motion, and no overflow.
+
+The script prints only check results and never prints or stores token values.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+CSP_REQUIRED = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "connect-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+]
+
+SECURITY_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+    "cache-control": "no-store",
+    "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "cross-origin-resource-policy": "same-origin",
+}
+
+PAGES = [
+    ("overview", "/overview", "Overview", "Overview"),
+    ("leases", "/leases", "Leases", "Leases"),
+    ("cards", "/cards", "Cards", "Cards"),
+    ("catalog", "/catalog", "Catalog", "Catalog reconciliation"),
+    ("topology", "/topology", "Topology", "Nodes and zones"),
+    ("components", "/components", "Components", "Components"),
+    ("events", "/events", "Events / Audit", "Events / Audit"),
+]
+
+class BrowserUnavailable(RuntimeError):
+    """Raised when the optional local browser runtime is not installed."""
+
+
+NAV_LABELS = {
+    "overview": "Overview",
+    "leases": "Leases",
+    "cards": "Cards",
+    "catalog": "Catalog",
+    "topology": "Topology",
+    "components": "Components",
+    "events": "Events / Audit",
+}
+
+
+class PanelStack:
+    """Loopback admission and panel processes for one browser check run."""
+
+    def __init__(self, panel_url: str, wrong_panel_url: str, reader_token: str, lease_details: dict):
+        self.panel_url = panel_url
+        self.wrong_panel_url = wrong_panel_url
+        self.reader_token = reader_token
+        self.lease_details = lease_details
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+def redact(text: str, token: str) -> str:
+    if token:
+        text = text.replace(token, "<token>")
+    return text
+
+
+def require_loopback_http_url(url: str, label: str) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port is None:
+        raise RuntimeError(f"{label}: local check only permits http://127.0.0.1:<port>")
+
+
+def http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict | None = None,
+    body: bytes | None = None,
+    timeout: float = 5.0,
+) -> tuple[int, dict[str, str], str]:
+    require_loopback_http_url(url, "request")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            response_headers = {key.lower(): value for key, value in response.headers.items()}
+            return response.status, response_headers, response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as error:
+        response_headers = {key.lower(): value for key, value in error.headers.items()}
+        return error.code, response_headers, error.read().decode("utf-8", "replace")
+
+
+def http_json(
+    url: str,
+    *,
+    token: str | None = None,
+    method: str = "GET",
+    payload: dict | None = None,
+    expected_status: int = 200,
+) -> dict:
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    body = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(payload).encode("utf-8")
+    status, _, response_body = http_request(url, method=method, headers=headers, body=body)
+    path = urllib.parse.urlsplit(url).path
+    if status != expected_status:
+        raise RuntimeError(f"{method} {path} returned HTTP {status}: {redact(response_body, token or '')}")
+    if not response_body.strip():
+        return {}
+    return json.loads(response_body)
+
+
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def find_go_binary() -> str:
+    go_binary = os.environ.get("GO") or shutil.which("go")
+    if not go_binary:
+        raise RuntimeError("Go toolchain not found; set GO or add go to PATH")
+    return go_binary
+
+
+def write_private_file(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+
+
+def process_log_tail(log_path: Path, token: str) -> str:
+    if not log_path.exists():
+        return ""
+    detail = log_path.read_text(encoding="utf-8", errors="replace")
+    return redact(detail[-1200:], token)
+
+
+def wait_for_health(
+    url: str,
+    process: subprocess.Popen,
+    log_path: Path,
+    token: str,
+    label: str,
+    timeout: float = 20.0,
+) -> None:
+    deadline = time.monotonic() + timeout
+    last_response = "no response"
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"{label} exited before readiness: {process_log_tail(log_path, token)}")
+        try:
+            status, _, body = http_request(url, timeout=2)
+            if status == 200:
+                return
+            last_response = f"HTTP {status}: {redact(body[:240], token)}"
+        except Exception as error:
+            last_response = redact(str(error), token)
+        time.sleep(0.1)
+    raise RuntimeError(
+        f"timed out waiting for {label} ({last_response}): {process_log_tail(log_path, token)}"
+    )
+
+
+def terminate_process(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def build_snapshot(now_millis: int) -> dict:
+    sampled_at = now_millis - 1000
+    future_sampled_at = now_millis + 60000
+    declared_at = now_millis - 1000
+    cards = [
+        {
+            "id": "node-a/card-gpu0",
+            "node": "node-a",
+            "uuid": "panel-gpu-0001",
+            "pci_address": "0000:01:00.0",
+            "form": "timeslice",
+            "slice_count": 4,
+            "used_slices": 0,
+            "measured_used_slices": 1,
+            "measured_slice_known": True,
+            "memory_mib": 16384,
+            "free_mib": 12288,
+            "used_mib": 4096,
+            "declared_free_mib": 14336,
+            "declared_sampled_at_millis": declared_at,
+            "declared_source": "allocator",
+            "allocator_id": "panel-allocator",
+            "allocator_epoch": 1,
+            "allocator_sequence": 1,
+        },
+        {
+            "id": "node-a/card-gpu1",
+            "node": "node-a",
+            "uuid": "panel-gpu-0002",
+            "pci_address": "0000:02:00.0",
+            "form": "timeslice",
+            "slice_count": 4,
+            "used_slices": 0,
+            "measured_used_slices": 0,
+            "measured_slice_known": True,
+            "memory_mib": 16384,
+            "free_mib": 16384,
+            "used_mib": 0,
+            "declared_free_mib": 16384,
+            "declared_sampled_at_millis": declared_at,
+            "declared_source": "allocator",
+            "allocator_id": "panel-allocator",
+            "allocator_epoch": 1,
+            "allocator_sequence": 2,
+        },
+        {
+            "id": "node-b/card-gpu0",
+            "node": "node-b",
+            "uuid": "panel-gpu-0003",
+            "pci_address": "0000:03:00.0",
+            "form": "timeslice",
+            "slice_count": 2,
+            "used_slices": 0,
+            "measured_used_slices": 1,
+            "measured_slice_known": True,
+            "memory_mib": 8192,
+            "free_mib": 6144,
+            "used_mib": 2048,
+            "declared_free_mib": 6144,
+            "declared_sampled_at_millis": declared_at,
+            "declared_source": "allocator",
+            "allocator_id": "panel-allocator",
+            "allocator_epoch": 1,
+            "allocator_sequence": 3,
+        },
+    ]
+    for card in cards:
+        card["sampled_at_millis"] = sampled_at
+    cards[2]["sampled_at_millis"] = future_sampled_at
+    return {"sampled_at_millis": now_millis, "cards": cards}
+
+
+def seed_lease(
+    admission_url: str,
+    owner_token: str,
+    observer_token: str | None,
+    *,
+    pod_id: str,
+    pod_uid: str,
+    card_id: str,
+    node: str,
+    slices: int,
+    memory_mib: int,
+    prefix: str,
+    activate: bool,
+    complete: bool = False,
+) -> str:
+    reserve_response = http_json(
+        admission_url + "/reserve",
+        token=owner_token,
+        method="POST",
+        payload={
+            "pod": {
+                "id": pod_id,
+                "pod_uid": pod_uid,
+                "slices": slices,
+                "memory_mib": memory_mib,
+                "tenant": "demo",
+            },
+            "card_id": card_id,
+            "node": node,
+            "request_id": prefix + "-reserve",
+        },
+    )
+    lease_id = reserve_response["lease"]["id"]
+    if activate:
+        activate_response = http_json(
+            admission_url + "/activate",
+            token=owner_token,
+            method="POST",
+            payload={"lease_id": lease_id, "request_id": prefix + "-activate"},
+        )
+        check(activate_response["lease"]["state"] == "active", f"{prefix} lease did not activate")
+    if complete:
+        check(observer_token is not None, "observer token is required to complete a lease")
+        observed_at = int(time.time() * 1000)
+        complete_response = http_json(
+            admission_url + "/complete",
+            token=observer_token,
+            method="POST",
+            payload={
+                "lease_id": lease_id,
+                "request_id": prefix + "-complete",
+                "terminal_evidence": {
+                    "pod_gone": True,
+                    "device_released": True,
+                    "observed_at_millis": observed_at,
+                    "pod_gone_at_millis": observed_at,
+                    "device_released_at_millis": observed_at,
+                    "lease_id": lease_id,
+                    "pod_uid": pod_uid,
+                    "card_id": card_id,
+                    "node": node,
+                },
+            },
+        )
+        check(complete_response["lease"]["state"] == "released", f"{prefix} lease did not release")
+    return lease_id
+
+
+@contextlib.contextmanager
+def local_panel_stack():
+    go_binary = find_go_binary()
+    owner_token = secrets.token_hex(16)
+    observer_token = secrets.token_hex(16)
+    reader_token = secrets.token_hex(16)
+    wrong_token = secrets.token_hex(16)
+    processes: list[subprocess.Popen] = []
+    log_files = []
+
+    with tempfile.TemporaryDirectory(prefix="panel-browser-check-") as temp_dir:
+        temp_path = Path(temp_dir)
+        with contextlib.suppress(OSError):
+            os.chmod(temp_path, 0o700)
+        binary_name = "gpu-reconcile-scheduler.exe" if os.name == "nt" else "gpu-reconcile-scheduler"
+        binary = temp_path / binary_name
+        build = subprocess.run(
+            [go_binary, "build", "-o", str(binary), "./cmd/gpu-reconcile-scheduler"],
+            cwd=REPO_ROOT,
+            env=os.environ.copy(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if build.returncode != 0:
+            detail = (build.stderr or build.stdout or "").strip()
+            detail = redact(detail, reader_token)[-1200:]
+            raise RuntimeError("go build failed: " + detail)
+
+        admission_port = find_free_port()
+        panel_port = find_free_port()
+        while panel_port == admission_port:
+            panel_port = find_free_port()
+        wrong_panel_port = find_free_port()
+        while wrong_panel_port in (admission_port, panel_port):
+            wrong_panel_port = find_free_port()
+        admission_url = f"http://127.0.0.1:{admission_port}"
+        panel_url = f"http://127.0.0.1:{panel_port}"
+        wrong_panel_url = f"http://127.0.0.1:{wrong_panel_port}"
+
+        now_millis = int(time.time() * 1000)
+        snapshot_path = temp_path / "snapshot.json"
+        snapshot_path.write_text(json.dumps(build_snapshot(now_millis), indent=2), encoding="utf-8")
+        callers_path = temp_path / "callers.json"
+        callers_path.write_text(
+            json.dumps(
+                {
+                    "callers": [
+                        {"name": "demo-owner", "token": owner_token},
+                        {"name": "demo-observer", "token": observer_token, "evidence_observer": True},
+                        {"name": "demo-reader", "token": reader_token, "read_only": True},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        with contextlib.suppress(OSError):
+            os.chmod(callers_path, 0o600)
+        zones_path = temp_path / "node-zones.json"
+        zones_path.write_text(json.dumps({"zones": {"node-a": "zone-a", "node-b": "zone-b"}}), encoding="utf-8")
+        reader_token_path = temp_path / "panel-token"
+        write_private_file(reader_token_path, reader_token + "\n")
+        wrong_token_path = temp_path / "wrong-panel-token"
+        write_private_file(wrong_token_path, wrong_token + "\n")
+
+        admission_log = temp_path / "admission.log"
+        panel_log = temp_path / "panel.log"
+        wrong_panel_log = temp_path / "wrong-panel.log"
+        admission_log_file = admission_log.open("wb")
+        panel_log_file = panel_log.open("wb")
+        wrong_panel_log_file = wrong_panel_log.open("wb")
+        log_files.extend([admission_log_file, panel_log_file, wrong_panel_log_file])
+
+        try:
+            admission_process = subprocess.Popen(
+                [
+                    str(binary),
+                    "serve",
+                    "-addr",
+                    f"127.0.0.1:{admission_port}",
+                    "-journal",
+                    str(temp_path / "journal.json"),
+                    "-telemetry-snapshot",
+                    str(snapshot_path),
+                    "-node-zones-file",
+                    str(zones_path),
+                    "-auth-config",
+                    str(callers_path),
+                    "-audit-log",
+                    str(temp_path / "audit.jsonl"),
+                    "-max-age",
+                    "1h",
+                    "-evidence-max-age",
+                    "300s",
+                    "-max-live-leases-per-card",
+                    "1",
+                    "-idle-after",
+                    "0",
+                    "-interval",
+                    "1s",
+                    "-margin-mib",
+                    "512",
+                ],
+                cwd=REPO_ROOT,
+                stdout=admission_log_file,
+                stderr=subprocess.STDOUT,
+            )
+            processes.append(admission_process)
+            wait_for_health(admission_url + "/readyz", admission_process, admission_log, reader_token, "admission readiness")
+
+            active_id = seed_lease(
+                admission_url,
+                owner_token,
+                None,
+                pod_id="demo-pod-active",
+                pod_uid="demo-uid-active",
+                card_id="node-a/card-gpu0",
+                node="node-a",
+                slices=1,
+                memory_mib=1024,
+                prefix="demo-active",
+                activate=True,
+            )
+            released_id = seed_lease(
+                admission_url,
+                owner_token,
+                observer_token,
+                pod_id="demo-pod-released",
+                pod_uid="demo-uid-released",
+                card_id="node-a/card-gpu1",
+                node="node-a",
+                slices=1,
+                memory_mib=1024,
+                prefix="demo-released",
+                activate=True,
+                complete=True,
+            )
+            pending_id = seed_lease(
+                admission_url,
+                owner_token,
+                None,
+                pod_id="demo-pod-pending",
+                pod_uid="demo-uid-pending",
+                card_id="node-a/card-gpu1",
+                node="node-a",
+                slices=1,
+                memory_mib=512,
+                prefix="demo-pending",
+                activate=False,
+            )
+            check(len({active_id, released_id, pending_id}) == 3, "seeded lease IDs are not distinct")
+
+            panel_process = subprocess.Popen(
+                [
+                    str(binary),
+                    "panel",
+                    "-listen",
+                    f"127.0.0.1:{panel_port}",
+                    "-admission-url",
+                    admission_url,
+                    "-token-file",
+                    str(reader_token_path),
+                    "-component",
+                    f"admission={admission_url}",
+                    "-timeout",
+                    "5s",
+                ],
+                cwd=REPO_ROOT,
+                stdout=panel_log_file,
+                stderr=subprocess.STDOUT,
+            )
+            processes.append(panel_process)
+            wait_for_health(panel_url + "/healthz", panel_process, panel_log, reader_token, "panel readiness")
+
+            wrong_panel_process = subprocess.Popen(
+                [
+                    str(binary),
+                    "panel",
+                    "-listen",
+                    f"127.0.0.1:{wrong_panel_port}",
+                    "-admission-url",
+                    admission_url,
+                    "-token-file",
+                    str(wrong_token_path),
+                    "-timeout",
+                    "5s",
+                ],
+                cwd=REPO_ROOT,
+                stdout=wrong_panel_log_file,
+                stderr=subprocess.STDOUT,
+            )
+            processes.append(wrong_panel_process)
+            wait_for_health(
+                wrong_panel_url + "/healthz",
+                wrong_panel_process,
+                wrong_panel_log,
+                wrong_token,
+                "wrong-token panel readiness",
+            )
+
+            lease_details = {
+                active_id: http_json(panel_url + "/api/leases/" + urllib.parse.quote(active_id, safe="")),
+                pending_id: http_json(panel_url + "/api/leases/" + urllib.parse.quote(pending_id, safe="")),
+            }
+            yield PanelStack(
+                panel_url=panel_url,
+                wrong_panel_url=wrong_panel_url,
+                reader_token=reader_token,
+                lease_details=lease_details,
+            )
+        finally:
+            for process in reversed(processes):
+                terminate_process(process)
+            for log_file in log_files:
+                log_file.close()
+
+
+def assert_token_absent(text: str, token: str, label: str) -> None:
+    if token in text:
+        raise AssertionError(f"{label} leaked the admission token")
+
+
+def check_http_surface(panel_url: str, reader_token: str, lease_id: str) -> None:
+    paths = [
+        "/overview",
+        "/leases",
+        "/cards",
+        "/catalog",
+        "/topology",
+        "/components",
+        "/events",
+        "/static/app.js",
+        "/static/style.css",
+        "/healthz",
+        "/api/overview",
+        "/api/leases",
+        "/api/leases/" + urllib.parse.quote(lease_id, safe=""),
+        "/api/cards",
+        "/api/catalog",
+        "/api/topology",
+        "/api/components",
+        "/api/events",
+    ]
+    page_paths = {"/overview", "/leases", "/cards", "/catalog", "/topology", "/components", "/events"}
+    for path in paths:
+        status, headers, body = http_request(panel_url + path)
+        check(status == 200, f"GET {path} status = {status}")
+        assert_token_absent(body, reader_token, f"GET {path} response body")
+        for header, value in headers.items():
+            assert_token_absent(value, reader_token, f"GET {path} header {header}")
+        check("authorization" not in headers, f"GET {path} returned an Authorization header")
+        check("set-cookie" not in headers, f"GET {path} returned a Set-Cookie header")
+        csp = headers.get("content-security-policy", "")
+        for directive in CSP_REQUIRED:
+            check(directive in csp, f"GET {path} CSP is missing {directive}")
+        for header, expected in SECURITY_HEADERS.items():
+            check(headers.get(header) == expected, f"GET {path} {header} = {headers.get(header)!r}")
+        check("strict-transport-security" not in headers, f"GET {path} plain HTTP response set HSTS")
+        if path in page_paths:
+            check("text/html" in headers.get("content-type", ""), f"GET {path} is not HTML")
+            for expected_fragment in [
+                '<html lang="en">',
+                'class="skip-link" href="#main"',
+                'nav class="site-nav" aria-label="Panel pages"',
+                '<main id="main"',
+                'role="status" aria-live="polite"',
+                'aria-current="page"',
+            ]:
+                check(expected_fragment in body, f"GET {path} HTML is missing {expected_fragment}")
+        if path == "/static/app.js":
+            check("javascript" in headers.get("content-type", ""), "app.js content type is not JavaScript")
+            for required in ["textContent", "AbortController", "isCurrent", "method: 'GET'"]:
+                check(required in body, f"app.js is missing {required}")
+        if path == "/static/style.css":
+            check("text/css" in headers.get("content-type", ""), "style.css content type is not CSS")
+            for required in ["prefers-color-scheme", "prefers-reduced-motion", "@media (max-width: 680px)"]:
+                check(required in body, f"style.css is missing {required}")
+            check("url(http" not in body and "@import" not in body, "style.css references an external resource")
+
+    catalog = http_json(panel_url + "/api/catalog")
+    check(catalog.get("available") is True, "catalog API is not available")
+    check(len(catalog.get("entries", [])) == 3, "catalog API did not report three entries")
+    cards = http_json(panel_url + "/api/cards")
+    check(cards.get("available") is True, "cards API is not available")
+    check(cards.get("summary", {}).get("stale") == 1, "cards summary did not report one stale card")
+    overview = http_json(panel_url + "/api/overview")
+    check(overview.get("lease_counts", {}).get("live") == 2, "overview did not report two live leases")
+    check(overview.get("lease_counts", {}).get("terminal") == 1, "overview did not report one terminal lease")
+
+    read_only_methods = [
+        ("POST", "/api/cards"),
+        ("PUT", "/api/catalog"),
+        ("DELETE", "/api/leases/" + urllib.parse.quote(lease_id, safe="")),
+        ("POST", "/overview"),
+    ]
+    for method, path in read_only_methods:
+        status, headers, body = http_request(panel_url + path, method=method, body=b"")
+        check(status == 405, f"{method} {path} status = {status}, want 405")
+        check(headers.get("allow") == "GET, HEAD", f"{method} {path} Allow = {headers.get('allow')!r}")
+        assert_token_absent(body, reader_token, f"{method} {path} response body")
+
+
+class PageMonitor:
+    """Collect browser errors, requests, responses, and token-disclosure checks."""
+
+    def __init__(self, allowed_base: str, token: str):
+        self.allowed_base = allowed_base
+        self.token = token
+        self.errors: list[str] = []
+        self.requests: list[dict] = []
+        self.responses: list[dict] = []
+        self.allow_resource_errors = False
+
+    def attach(self, page) -> None:
+        page.on("pageerror", self._on_page_error)
+        page.on("console", self._on_console)
+        page.on("request", self._on_request)
+        page.on("response", self._on_response)
+
+    def _on_page_error(self, error) -> None:
+        self.errors.append("pageerror: " + redact(str(error), self.token))
+
+    def _on_console(self, message) -> None:
+        if message.type != "error":
+            return
+        if self.allow_resource_errors and message.text.startswith("Failed to load resource:"):
+            return
+        self.errors.append("console: " + redact(message.text, self.token))
+
+    def _on_request(self, request) -> None:
+        headers = {key.lower(): value for key, value in request.headers.items()}
+        self.requests.append(
+            {
+                "method": request.method,
+                "url": request.url,
+                "headers": headers,
+                "post_data": request.post_data or "",
+            }
+        )
+
+    def _on_response(self, response) -> None:
+        self.responses.append({"url": response.url, "status": response.status})
+
+    async def assert_clean(self, page, scenario: str) -> None:
+        check(not self.errors, f"{scenario} browser errors: {'; '.join(self.errors)}")
+        html = await page.content()
+        assert_token_absent(html, self.token, scenario + " document")
+        browser_state = await page.evaluate(
+            """() => ({
+                href: window.location.href,
+                cookie: document.cookie,
+                localStorageValues: Object.values(localStorage),
+                sessionStorageValues: Object.values(sessionStorage),
+                inlineScripts: document.querySelectorAll('script:not([src])').length,
+                inlineStyles: document.querySelectorAll('style').length,
+                externalResources: document.querySelectorAll('[src^="http"], [href^="http"]').length,
+                frames: document.querySelectorAll('iframe, object, embed').length,
+                unsafeForms: Array.from(document.forms).filter(
+                    (form) => ((form.getAttribute('method') || 'get').toLowerCase() !== 'get')
+                ).length,
+                writeControls: Array.from(document.querySelectorAll('button, a, input')).filter((element) => {
+                    const text = ((element.innerText || element.value || element.getAttribute('aria-label') || '')).toLowerCase();
+                    return /delete|remove|save|apply config|mutate|terminate lease/.test(text);
+                }).length,
+            })"""
+        )
+        for key, value in browser_state.items():
+            assert_token_absent(str(value), self.token, f"{scenario} browser {key}")
+        check(browser_state["inlineScripts"] == 0, f"{scenario} has inline scripts")
+        check(browser_state["inlineStyles"] == 0, f"{scenario} has inline styles")
+        check(browser_state["externalResources"] == 0, f"{scenario} references an external resource")
+        check(browser_state["frames"] == 0, f"{scenario} contains frames or embedded objects")
+        check(browser_state["unsafeForms"] == 0, f"{scenario} contains a non-GET form")
+        check(browser_state["writeControls"] == 0, f"{scenario} contains a write-like control")
+
+        asset_status = {}
+        for request in self.requests:
+            path = urllib.parse.urlsplit(request["url"]).path
+            check(
+                request["url"].startswith(self.allowed_base + "/") or request["url"] == self.allowed_base,
+                f"{scenario} made an external request to {request['url']}",
+            )
+            check(request["method"] == "GET", f"{scenario} made non-GET browser request {request['method']} {path}")
+            headers = request["headers"]
+            check("authorization" not in headers, f"{scenario} sent an Authorization header")
+            for header, value in headers.items():
+                assert_token_absent(value, self.token, f"{scenario} request header {header}")
+            assert_token_absent(request["post_data"], self.token, f"{scenario} request body")
+        for response in self.responses:
+            path = urllib.parse.urlsplit(response["url"]).path
+            if path in ("/static/app.js", "/static/style.css"):
+                asset_status[path] = response["status"]
+        check(asset_status.get("/static/app.js") == 200, f"{scenario} did not load app.js successfully")
+        check(asset_status.get("/static/style.css") == 200, f"{scenario} did not load style.css successfully")
+
+
+async def open_page(browser, base_url: str, token: str, *, viewport: dict, color_scheme: str):
+    context = await browser.new_context(
+        viewport=viewport,
+        color_scheme=color_scheme,
+        timezone_id="UTC",
+        locale="en-US",
+        reduced_motion="reduce",
+    )
+    page = await context.new_page()
+    monitor = PageMonitor(base_url, token)
+    monitor.attach(page)
+    return context, page, monitor
+
+
+async def wait_for_selector_text(page, selector: str, expected: str) -> None:
+    await page.wait_for_function(
+        """([selector, expected]) => {
+            const node = document.querySelector(selector);
+            return node !== null && node.textContent.includes(expected);
+        }""",
+        arg=[selector, expected],
+    )
+
+
+async def wait_for_selector_ready(page, selector: str) -> None:
+    await page.wait_for_selector(selector, state="visible")
+
+
+async def assert_status(page, expected_text: str, expected_class: str | None, scenario: str) -> None:
+    if expected_class is None:
+        await page.wait_for_function(
+            """() => {
+                const node = document.querySelector('#page-status');
+                return node !== null && node.textContent.trim() === '';
+            }"""
+        )
+        content = await page.locator("#page-status").inner_text()
+        check(content.strip() == "", f"{scenario} status is not empty: {content!r}")
+        return
+    await wait_for_selector_text(page, "#page-status", expected_text)
+    content = await page.locator("#page-status").inner_text()
+    check(expected_text in content, f"{scenario} status does not contain {expected_text!r}")
+    notice = page.locator("#page-status .notice")
+    check(await notice.count() == 1, f"{scenario} status has no single notice")
+    check(
+        await notice.evaluate("(node, className) => node.classList.contains(className)", expected_class),
+        f"{scenario} status notice is missing {expected_class}",
+    )
+    if expected_class == "notice-error":
+        check(await notice.get_attribute("role") == "alert", f"{scenario} error notice is missing role=alert")
+
+
+async def check_page_semantics(
+    page,
+    page_key: str,
+    path: str,
+    title: str,
+    heading: str,
+    scenario: str,
+    *,
+    requires_table: bool = True,
+) -> dict:
+    information = await page.evaluate(
+        """() => {
+            const ids = new Set();
+            const duplicateIds = [];
+            document.querySelectorAll('[id]').forEach((element) => {
+                if (ids.has(element.id)) {
+                    duplicateIds.push(element.id);
+                }
+                ids.add(element.id);
+            });
+            const controls = Array.from(document.querySelectorAll('input, select, textarea'));
+            const unlabeledControls = controls.filter((element) => {
+                const hasLabel = element.labels && element.labels.length > 0;
+                return !hasLabel && !element.getAttribute('aria-label') && !element.getAttribute('aria-labelledby');
+            }).map((element) => element.id || element.tagName);
+            const buttons = Array.from(document.querySelectorAll('button')).map((element) => ({
+                name: (element.innerText || element.getAttribute('aria-label') || '').trim(),
+                type: element.getAttribute('type'),
+            }));
+            const links = Array.from(document.querySelectorAll('a[href]')).map((element) => ({
+                name: (element.innerText || element.getAttribute('aria-label') || '').trim(),
+                href: element.getAttribute('href'),
+            }));
+            const currentLinks = Array.from(document.querySelectorAll('[aria-current="page"]')).map((element) => ({
+                href: element.getAttribute('href'),
+                text: element.innerText.trim(),
+            }));
+            const skip = document.querySelector('a.skip-link');
+            const status = document.querySelector('#page-status');
+            const refresh = document.querySelector('#refresh-button');
+            const pageHead = document.querySelector('.page-head');
+            return {
+                lang: document.documentElement.lang,
+                title: document.title,
+                h1: Array.from(document.querySelectorAll('h1')).map((element) => element.innerText.trim()),
+                skipHref: skip ? skip.getAttribute('href') : null,
+                skipName: skip ? skip.innerText.trim() : null,
+                mainId: document.querySelector('main') ? document.querySelector('main').id : null,
+                navLabel: document.querySelector('nav') ? document.querySelector('nav').getAttribute('aria-label') : null,
+                navLinks: document.querySelectorAll('nav a[href]').length,
+                headerCount: document.querySelectorAll('body > header').length,
+                footerCount: document.querySelectorAll('body > footer').length,
+                currentLinks,
+                statusRole: status ? status.getAttribute('role') : null,
+                statusLive: status ? status.getAttribute('aria-live') : null,
+                duplicateIds,
+                unlabeledControls,
+                buttons,
+                links,
+                positiveTabindex: Array.from(document.querySelectorAll('[tabindex]')).filter(
+                    (element) => Number(element.getAttribute('tabindex')) > 0
+                ).length,
+                viewport: document.querySelector('meta[name="viewport"]')
+                    ? document.querySelector('meta[name="viewport"]').getAttribute('content')
+                    : null,
+                scrollWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+                innerWidth: window.innerWidth,
+                bodyBackground: getComputedStyle(document.body).backgroundColor,
+                refreshTransition: refresh ? getComputedStyle(refresh).transitionDuration : 'missing',
+                pageHeadDirection: pageHead ? getComputedStyle(pageHead).flexDirection : null,
+                tableHeaders: Array.from(document.querySelectorAll('table th')).map((element) => element.getAttribute('scope')),
+            };
+        }"""
+    )
+    check(information["lang"] == "en", f"{scenario} html lang = {information['lang']!r}")
+    check(information["title"] == title + " · Read-only panel", f"{scenario} title = {information['title']!r}")
+    check(information["h1"] == [heading], f"{scenario} h1 = {information['h1']!r}")
+    check(information["skipHref"] == "#main", f"{scenario} skip link target = {information['skipHref']!r}")
+    check(information["skipName"] == "Skip to content", f"{scenario} skip link name is missing")
+    check(information["mainId"] == "main", f"{scenario} main target is missing")
+    check(information["navLabel"] == "Panel pages", f"{scenario} nav label = {information['navLabel']!r}")
+    check(information["navLinks"] == 7, f"{scenario} nav link count = {information['navLinks']}")
+    check(information["headerCount"] == 1, f"{scenario} top-level header count = {information['headerCount']}")
+    check(information["footerCount"] == 1, f"{scenario} top-level footer count = {information['footerCount']}")
+    check(
+        information["currentLinks"] == [{"href": path, "text": NAV_LABELS[page_key]}],
+        f"{scenario} current nav link = {information['currentLinks']!r}",
+    )
+    check(information["statusRole"] == "status", f"{scenario} status role is missing")
+    check(information["statusLive"] == "polite", f"{scenario} status live region is missing")
+    check(not information["duplicateIds"], f"{scenario} has duplicate IDs: {information['duplicateIds']}")
+    check(not information["unlabeledControls"], f"{scenario} has unlabeled controls: {information['unlabeledControls']}")
+    for button in information["buttons"]:
+        check(button["name"] != "", f"{scenario} button has no accessible name")
+        check(button["type"] in ("button", "submit"), f"{scenario} button type = {button['type']!r}")
+    for link in information["links"]:
+        check(link["name"] != "", f"{scenario} link has no accessible name")
+        check(
+            link["href"] == "#main" or link["href"].startswith("/"),
+            f"{scenario} link href is not local: {link['href']!r}",
+        )
+    check(information["positiveTabindex"] == 0, f"{scenario} has a positive tabindex")
+    check(
+        "width=device-width" in (information["viewport"] or ""),
+        f"{scenario} viewport meta = {information['viewport']!r}",
+    )
+    check(
+        information["scrollWidth"] <= information["innerWidth"] + 1,
+        f"{scenario} horizontal overflow: {information['scrollWidth']} > {information['innerWidth']}",
+    )
+    for scope in information["tableHeaders"]:
+        check(scope == "col", f"{scenario} table header scope = {scope!r}")
+
+    if requires_table and page_key in ("cards", "catalog", "leases", "events", "components", "topology"):
+        check(len(information["tableHeaders"]) > 0, f"{scenario} has no table headers")
+
+    await page.evaluate(
+        """() => {
+            if (document.activeElement && typeof document.activeElement.blur === 'function') {
+                document.activeElement.blur();
+            }
+        }"""
+    )
+    await page.keyboard.press("Tab")
+    focused = await page.evaluate(
+        """() => {
+            const element = document.activeElement;
+            return {
+                className: element && typeof element.className === 'string' ? element.className : '',
+                href: element ? element.getAttribute('href') : null,
+                text: element ? (element.innerText || '').trim() : '',
+            };
+        }"""
+    )
+    check("skip-link" in focused["className"], f"{scenario} first Tab focus is not the skip link: {focused!r}")
+    check(focused["href"] == "#main", f"{scenario} focused skip link target = {focused['href']!r}")
+    skip_box = await page.locator("a.skip-link").bounding_box()
+    check(
+        skip_box is not None and skip_box["x"] >= 0 and skip_box["y"] >= 0 and skip_box["width"] > 0 and skip_box["height"] > 0,
+        f"{scenario} skip link is not visible when focused",
+    )
+
+    client = await page.context.new_cdp_session(page)
+    try:
+        tree = await client.send("Accessibility.getFullAXTree")
+    finally:
+        await client.detach()
+    nodes = [node for node in tree.get("nodes", []) if not node.get("ignored")]
+    role_counts = Counter(node.get("role", {}).get("value") for node in nodes)
+    for required_role in ("banner", "navigation", "main", "contentinfo"):
+        check(role_counts.get(required_role, 0) >= 1, f"{scenario} accessibility tree lacks role {required_role}")
+    for interactive_role in ("button", "link", "checkbox", "combobox", "textbox", "heading"):
+        for node in nodes:
+            if node.get("role", {}).get("value") == interactive_role:
+                check(bool(node.get("name", {}).get("value")), f"{scenario} {interactive_role} has an empty accessible name")
+    level_one_headings = []
+    for node in nodes:
+        if node.get("role", {}).get("value") != "heading":
+            continue
+        for prop in node.get("properties", []):
+            if prop.get("name") == "level" and prop.get("value", {}).get("value") == 1:
+                level_one_headings.append(node.get("name", {}).get("value"))
+    check(level_one_headings == [heading], f"{scenario} accessibility level-1 headings = {level_one_headings!r}")
+    root_areas = [node for node in nodes if node.get("role", {}).get("value") == "RootWebArea"]
+    check(len(root_areas) == 1 and title in root_areas[0].get("name", {}).get("value", ""), f"{scenario} missing root web area")
+    return information
+
+
+async def scenario_pages_desktop(browser, stack: PanelStack) -> None:
+    context, page, monitor = await open_page(
+        browser,
+        stack.panel_url,
+        stack.reader_token,
+        viewport={"width": 1280, "height": 920},
+        color_scheme="light",
+    )
+    try:
+        await page.goto(stack.panel_url + "/overview", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#overview-content .kpi-grid")
+        await assert_status(page, "Degraded: 1 of 3 cards report stale telemetry", "notice-warning", "desktop overview")
+        overview_text = await page.locator("#overview-content").text_content()
+        for fragment in ["Admission", "Ready", "Live leases", "Terminal leases", "1 stale", "Degraded signals", "Card capacity summary"]:
+            check(fragment in overview_text, f"desktop overview is missing {fragment!r}")
+        information = await check_page_semantics(
+            page, "overview", "/overview", "Overview", "Overview", "desktop overview"
+        )
+        check(
+            information["bodyBackground"] == "rgb(244, 246, 249)",
+            f"desktop light background = {information['bodyBackground']}",
+        )
+
+        await page.goto(stack.panel_url + "/leases", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#leases-table table")
+        await assert_status(page, "", None, "desktop leases")
+        await wait_for_selector_text(page, "#leases-summary", "Showing 3 of 3 leases")
+        check(await page.locator("#leases-table tbody tr").count() == 3, "desktop leases does not show three rows")
+        await check_page_semantics(page, "leases", "/leases", "Leases", "Leases", "desktop leases")
+        active_row = page.locator("#leases-table tbody tr", has_text="demo-pod-active")
+        await active_row.locator("button").click()
+        await page.locator("#lease-detail").wait_for(state="visible")
+        await wait_for_selector_text(page, "#lease-detail-content", "demo-pod-active")
+        detail_text = await page.locator("#lease-detail-content").inner_text()
+        for fragment in ["Lease ", "Transition history", "Request ID"]:
+            check(fragment in detail_text, f"lease detail is missing {fragment!r}")
+        await page.locator("#close-detail").click()
+        await page.locator("#lease-detail").wait_for(state="hidden")
+        await page.select_option("#lease-state-filter", "active")
+        await page.locator("#lease-filters button[type=submit]").click()
+        await wait_for_selector_text(page, "#leases-summary", "Showing 1 of 3 leases")
+        await page.locator("#clear-filters").click()
+        await wait_for_selector_text(page, "#leases-summary", "Showing 3 of 3 leases")
+
+        await page.goto(stack.panel_url + "/cards", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#cards-table table")
+        await assert_status(page, "", None, "desktop cards")
+        cards_text = await page.locator("#cards-table").inner_text()
+        check("node-b/card-gpu0" in cards_text, "desktop cards is missing the stale card")
+        check("yes" in cards_text and "no" in cards_text, "desktop cards is missing stale flags")
+        await wait_for_selector_text(page, "#cards-summary", "3 cards")
+        await wait_for_selector_text(page, "#cards-summary", "1 stale")
+        await wait_for_selector_text(page, "#cards-summary", "1 with positive gap")
+        await check_page_semantics(page, "cards", "/cards", "Cards", "Cards", "desktop cards")
+
+        await page.goto(stack.panel_url + "/catalog", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#catalog-entries table")
+        await assert_status(page, "", None, "desktop catalog")
+        catalog_text = await page.locator("#catalog-entries").inner_text()
+        check("node-a/card-gpu0" in catalog_text and "node-b/card-gpu0" in catalog_text, "desktop catalog missing cards")
+        differences_text = await page.locator("#catalog-differences").inner_text()
+        check(differences_text != "", "desktop catalog differences section is empty")
+        await wait_for_selector_text(page, "#catalog-summary", "3 cards")
+        await wait_for_selector_text(page, "#catalog-summary", "1 stale")
+        check("stale" in catalog_text, "desktop catalog is missing stale status")
+        await check_page_semantics(page, "catalog", "/catalog", "Catalog", "Catalog reconciliation", "desktop catalog")
+
+        await page.goto(stack.panel_url + "/topology", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#topology-zones table")
+        await wait_for_selector_ready(page, "#topology-nodes table")
+        await assert_status(page, "", None, "desktop topology")
+        await wait_for_selector_text(page, "#topology-summary", "2 nodes · 2 zones")
+        topology_text = await page.locator("#topology-zones").inner_text()
+        check("zone-a" in topology_text and "zone-b" in topology_text, "desktop topology is missing zones")
+        await check_page_semantics(page, "topology", "/topology", "Topology", "Nodes and zones", "desktop topology")
+
+        await page.goto(stack.panel_url + "/components", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#components-table table")
+        await assert_status(page, "All configured components are ready.", "notice-ok", "desktop components")
+        await wait_for_selector_text(page, "#components-summary", "1 of 1 components ready")
+        components_text = await page.locator("#components-table").inner_text()
+        check("admission" in components_text and "ready" in components_text, "desktop components missing admission")
+        await check_page_semantics(page, "components", "/components", "Components", "Components", "desktop components")
+
+        await page.goto(stack.panel_url + "/events", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#events-table table")
+        await assert_status(page, "", None, "desktop events")
+        await wait_for_selector_text(page, "#events-page-info", "Showing")
+        check(await page.locator("#events-table tbody tr").count() >= 3, "desktop events has fewer than three rows")
+        await check_page_semantics(page, "events", "/events", "Events / Audit", "Events / Audit", "desktop events")
+        await monitor.assert_clean(page, "desktop pages")
+    finally:
+        await context.close()
+    print("panel-browser-check: desktop pages passed")
+
+
+async def scenario_pages_mobile(browser, stack: PanelStack) -> None:
+    context, page, monitor = await open_page(
+        browser,
+        stack.panel_url,
+        stack.reader_token,
+        viewport={"width": 390, "height": 844},
+        color_scheme="dark",
+    )
+    try:
+        selectors = {
+            "overview": "#overview-content .kpi-grid",
+            "leases": "#leases-table table",
+            "cards": "#cards-table table",
+            "catalog": "#catalog-entries table",
+            "topology": "#topology-zones table",
+            "components": "#components-table table",
+            "events": "#events-table table",
+        }
+        for page_key, path, title, heading in PAGES:
+            await page.goto(stack.panel_url + path, wait_until="domcontentloaded")
+            await wait_for_selector_ready(page, selectors[page_key])
+            information = await check_page_semantics(page, page_key, path, title, heading, "mobile " + page_key)
+            check(
+                information["bodyBackground"] == "rgb(14, 19, 26)",
+                f"mobile dark background = {information['bodyBackground']}",
+            )
+            check(information["pageHeadDirection"] == "column", f"mobile {page_key} page header did not stack")
+            check(
+                all(part.strip() == "0s" for part in information["refreshTransition"].split(",")),
+                f"mobile {page_key} reduced motion transition = {information['refreshTransition']}",
+            )
+            nav_visible = await page.locator("nav.site-nav a").evaluate_all(
+                "(links) => links.every((link) => link.getBoundingClientRect().width > 0)"
+            )
+            check(nav_visible, f"mobile {page_key} nav links are not all visible")
+            check(
+                await page.locator("#refresh-button").is_visible(),
+                f"mobile {page_key} refresh button is not visible",
+            )
+        await monitor.assert_clean(page, "mobile pages")
+    finally:
+        await context.close()
+    print("panel-browser-check: mobile pages passed")
+
+
+async def mock_json_route(page, pattern: str, status: int, payload: dict) -> None:
+    async def handler(route) -> None:
+        await route.fulfill(
+            status=status,
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+            },
+            body=json.dumps(payload),
+        )
+
+    await page.route(pattern, handler)
+
+
+async def scenario_states(browser, stack: PanelStack) -> None:
+    empty_cards = {
+        "available": True,
+        "generated_at_millis": 1000,
+        "cards": [],
+        "summary": {"total": 0, "nodes": 0, "zones": 0, "stale": 0, "gap_positive": 0, "gap_total_mib": 0, "live_leases": 0},
+    }
+    degraded_cards = {
+        "available": False,
+        "state": "unavailable",
+        "message": "admission does not expose GET /cards (404 Not Found); this view is not enabled on the configured admission server",
+        "generated_at_millis": 1000,
+        "cards": None,
+        "summary": None,
+    }
+    empty_catalog = {
+        "available": True,
+        "generated_at_millis": 1000,
+        "entries": [],
+        "differences": [],
+        "summary": {"total": 0},
+    }
+    empty_leases = {
+        "leases": [],
+        "total": 0,
+        "matched": 0,
+        "counts": {"total": 0, "live": 0, "terminal": 0, "pending": 0, "active": 0, "released": 0, "expired": 0, "failed": 0},
+        "filters": {"state": "", "card": "", "node": ""},
+    }
+    empty_events = {
+        "available": True,
+        "generated_at_millis": 1000,
+        "events": [],
+        "limit": 50,
+        "offset": 0,
+        "has_more": False,
+    }
+    empty_components = {"components": [], "total": 0, "ready": 0, "all_ready": False, "generated_at_millis": 1000}
+    degraded_components = {
+        "components": [
+            {"name": "admission", "ready": False, "status_code": 503, "latency_millis": 12, "error": "probe failed"}
+        ],
+        "total": 1,
+        "ready": 0,
+        "all_ready": False,
+        "generated_at_millis": 1000,
+    }
+    degraded_overview = {
+        "generated_at_millis": 1000,
+        "degraded": True,
+        "degraded_reasons": ["admission is not ready (503 Service Unavailable): synthetic outage"],
+        "admission": {"ready": False, "status_code": 503, "detail": "synthetic outage", "epoch": 1, "revision": 1},
+        "lease_counts": {"total": 0, "live": 0, "terminal": 0, "pending": 0, "active": 0, "released": 0, "expired": 0, "failed": 0},
+        "cards": {"available": False, "state": "unavailable", "message": "admission GET /cards is not enabled"},
+    }
+
+    cases = [
+        (
+            "/cards",
+            "**/api/cards",
+            200,
+            empty_cards,
+            "Admission reported no cards.",
+            "notice-empty",
+            "empty cards",
+        ),
+        (
+            "/cards",
+            "**/api/cards",
+            200,
+            degraded_cards,
+            "this view is not enabled",
+            "notice-unavailable",
+            "degraded cards",
+        ),
+        (
+            "/catalog",
+            "**/api/catalog",
+            200,
+            empty_catalog,
+            "Admission reported no catalog entries.",
+            "notice-empty",
+            "empty catalog",
+        ),
+        (
+            "/leases",
+            "**/api/leases*",
+            200,
+            empty_leases,
+            "No leases recorded.",
+            "notice-empty",
+            "empty leases",
+        ),
+        (
+            "/events",
+            "**/api/events*",
+            200,
+            empty_events,
+            "No audit events recorded yet.",
+            "notice-empty",
+            "empty events",
+        ),
+        (
+            "/components",
+            "**/api/components",
+            200,
+            empty_components,
+            "No components are configured.",
+            "notice-empty",
+            "empty components",
+        ),
+        (
+            "/components",
+            "**/api/components",
+            200,
+            degraded_components,
+            "1 component(s) are not ready.",
+            "notice-warning",
+            "degraded components",
+        ),
+        (
+            "/overview",
+            "**/api/overview",
+            200,
+            degraded_overview,
+            "Degraded:",
+            "notice-warning",
+            "degraded overview",
+        ),
+    ]
+    for path, pattern, status, payload, expected_text, expected_class, label in cases:
+        context, page, monitor = await open_page(
+            browser,
+            stack.panel_url,
+            stack.reader_token,
+            viewport={"width": 1280, "height": 920},
+            color_scheme="light",
+        )
+        try:
+            await mock_json_route(page, pattern, status, payload)
+            await page.goto(stack.panel_url + path, wait_until="domcontentloaded")
+            await wait_for_selector_text(page, "#page-status", expected_text)
+            await assert_status(page, expected_text, expected_class, label)
+            if label == "empty events":
+                check(await page.locator("#events-prev").is_disabled(), "empty events newer button is enabled")
+                check(await page.locator("#events-next").is_disabled(), "empty events older button is enabled")
+                check(await page.locator("#events-table table").count() == 0, "empty events rendered a table")
+            if label in ("empty cards", "degraded cards", "empty catalog", "empty leases"):
+                check(await page.locator("main table").count() == 0, f"{label} rendered a table")
+            await monitor.assert_clean(page, label)
+        finally:
+            await context.close()
+    print("panel-browser-check: empty and degraded states passed")
+
+    context, page, monitor = await open_page(
+        browser,
+        stack.wrong_panel_url,
+        stack.reader_token,
+        viewport={"width": 1280, "height": 920},
+        color_scheme="light",
+    )
+    try:
+        monitor.allow_resource_errors = True
+        await page.goto(stack.wrong_panel_url + "/cards", wait_until="domcontentloaded")
+        await wait_for_selector_text(page, "#page-status", "Could not load data:")
+        await assert_status(page, "admission rejected the panel credential", "notice-error", "unauthorized cards")
+        status_text = await page.locator("#page-status").inner_text()
+        check("read_only" in status_text, "unauthorized cards status does not explain the read_only caller requirement")
+        check(await page.locator("main table").count() == 0, "unauthorized cards rendered a table")
+        await check_page_semantics(
+            page,
+            "cards",
+            "/cards",
+            "Cards",
+            "Cards",
+            "unauthorized cards",
+            requires_table=False,
+        )
+        await monitor.assert_clean(page, "unauthorized cards")
+    finally:
+        await context.close()
+    print("panel-browser-check: unauthorized state passed")
+
+
+async def scenario_stale_responses(browser, stack: PanelStack) -> None:
+    stale_card = {
+        "id": "node-a/card-stale-response",
+        "node": "node-a",
+        "zone": "zone-a",
+        "uuid": "panel-gpu-stale",
+        "pci_address": "0000:01:00.0",
+        "form": "timeslice",
+        "slice_count": 4,
+        "used_slices": 0,
+        "memory_mib": 8192,
+        "declared_free_mib": 4096,
+        "measured_free_mib": 4096,
+        "measured_used_mib": 4096,
+        "measured_at_millis": 999000,
+        "stale": False,
+        "declared_source": "allocator",
+        "declared_sampled_at_millis": 998000,
+        "live_leases": 0,
+        "gap_mib": 0,
+        "freshness_age_millis": 1000,
+    }
+    fresh_card = {
+        "id": "node-a/card-fresh-response",
+        "node": "node-a",
+        "zone": "zone-a",
+        "uuid": "panel-gpu-fresh",
+        "pci_address": "0000:01:00.0",
+        "form": "timeslice",
+        "slice_count": 4,
+        "used_slices": 0,
+        "memory_mib": 8192,
+        "declared_free_mib": 8192,
+        "measured_free_mib": 8192,
+        "measured_used_mib": 0,
+        "measured_at_millis": 999000,
+        "stale": False,
+        "declared_source": "allocator",
+        "declared_sampled_at_millis": 998000,
+        "live_leases": 0,
+        "gap_mib": 0,
+        "freshness_age_millis": 1000,
+    }
+
+    def cards_payload(card: dict) -> dict:
+        return {
+            "available": True,
+            "generated_at_millis": 1000,
+            "cards": [card],
+            "summary": {
+                "total": 1,
+                "nodes": 1,
+                "zones": 1,
+                "stale": 0,
+                "gap_positive": 0,
+                "gap_total_mib": 0,
+                "live_leases": 0,
+            },
+        }
+
+    context, page, monitor = await open_page(
+        browser,
+        stack.panel_url,
+        stack.reader_token,
+        viewport={"width": 1280, "height": 920},
+        color_scheme="light",
+    )
+    try:
+        first_request_started = asyncio.Event()
+        request_count = 0
+
+        async def cards_handler(route) -> None:
+            nonlocal request_count
+            request_count += 1
+            if request_count == 1:
+                first_request_started.set()
+                await asyncio.sleep(0.9)
+                try:
+                    await route.fulfill(
+                        status=200,
+                        headers={"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"},
+                        body=json.dumps(cards_payload(stale_card)),
+                    )
+                except Exception:
+                    pass
+                return
+            await route.fulfill(
+                status=200,
+                headers={"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"},
+                body=json.dumps(cards_payload(fresh_card)),
+            )
+
+        await page.route("**/api/cards", cards_handler)
+        await page.goto(stack.panel_url + "/cards", wait_until="domcontentloaded")
+        await asyncio.wait_for(first_request_started.wait(), timeout=5)
+        await page.locator("#refresh-button").click()
+        await wait_for_selector_text(page, "#cards-table", "node-a/card-fresh-response")
+        await asyncio.sleep(1.2)
+        cards_text = await page.locator("#cards-table").inner_text()
+        check("node-a/card-fresh-response" in cards_text, "newer cards response is not displayed")
+        check("node-a/card-stale-response" not in cards_text, "older cards response overwrote the newer response")
+        check(request_count >= 2, "refresh did not issue a second cards request")
+        await assert_status(page, "", None, "stale cards response")
+        await monitor.assert_clean(page, "stale cards response")
+    finally:
+        await context.close()
+
+    active_id = next(
+        lease_id for lease_id, detail in stack.lease_details.items() if detail["lease"]["pod_id"] == "demo-pod-active"
+    )
+    pending_id = next(
+        lease_id for lease_id, detail in stack.lease_details.items() if detail["lease"]["pod_id"] == "demo-pod-pending"
+    )
+    context, page, monitor = await open_page(
+        browser,
+        stack.panel_url,
+        stack.reader_token,
+        viewport={"width": 1280, "height": 920},
+        color_scheme="light",
+    )
+    try:
+        detail_started = asyncio.Event()
+
+        async def detail_handler(route) -> None:
+            path = urllib.parse.urlsplit(route.request.url).path
+            requested_id = urllib.parse.unquote(path.rsplit("/", 1)[-1])
+            if requested_id == active_id:
+                detail_started.set()
+                await asyncio.sleep(0.9)
+                try:
+                    await route.fulfill(
+                        status=200,
+                        headers={"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"},
+                        body=json.dumps(stack.lease_details[active_id]),
+                    )
+                except Exception:
+                    pass
+                return
+            await route.fulfill(
+                status=200,
+                headers={"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"},
+                body=json.dumps(stack.lease_details[pending_id]),
+            )
+
+        await page.route("**/api/leases/*", detail_handler)
+        await page.goto(stack.panel_url + "/leases", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#leases-table table")
+        await page.locator("#leases-table tbody tr", has_text="demo-pod-active").locator("button").click()
+        await asyncio.wait_for(detail_started.wait(), timeout=5)
+        await page.locator("#leases-table tbody tr", has_text="demo-pod-pending").locator("button").click()
+        await wait_for_selector_text(page, "#lease-detail-content", "demo-pod-pending")
+        await asyncio.sleep(1.2)
+        detail_text = await page.locator("#lease-detail-content").inner_text()
+        check("demo-pod-pending" in detail_text, "newer lease detail is not displayed")
+        check("demo-pod-active" not in detail_text, "older lease detail overwrote the newer lease detail")
+        await monitor.assert_clean(page, "stale lease detail response")
+    finally:
+        await context.close()
+    print("panel-browser-check: stale response checks passed")
+
+
+async def run_browser_checks(browser, stack: PanelStack) -> None:
+    await scenario_pages_desktop(browser, stack)
+    await scenario_pages_mobile(browser, stack)
+    await scenario_states(browser, stack)
+    await scenario_stale_responses(browser, stack)
+
+
+def main() -> int:
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        print(
+            "SKIP: Python Playwright is not installed; the panel browser check is optional "
+            "and is not a required CI check. Install locally with 'python -m pip install playwright' "
+            "and 'python -m playwright install chromium'."
+        )
+        return 0
+
+    known_token = ""
+    try:
+        with local_panel_stack() as stack:
+            known_token = stack.reader_token
+            check_http_surface(stack.panel_url, stack.reader_token, next(iter(stack.lease_details)))
+
+            async def run() -> None:
+                async with async_playwright() as playwright:
+                    try:
+                        browser = await playwright.chromium.launch(headless=True)
+                    except Exception as error:
+                        message = str(error)
+                        if "Executable doesn't exist" in message or "playwright install" in message:
+                            raise BrowserUnavailable(
+                                "Chromium is not installed for Python Playwright; run "
+                                "'python -m playwright install chromium'"
+                            ) from error
+                        raise
+                    try:
+                        await run_browser_checks(browser, stack)
+                    finally:
+                        await browser.close()
+
+            asyncio.run(run())
+    except SystemExit:
+        raise
+    except BrowserUnavailable as error:
+        print(f"SKIP: {error}", file=sys.stderr)
+        return 0
+    except Exception as error:
+        message = redact(str(error), known_token)
+        print(f"FAIL: {message}", file=sys.stderr)
+        return 1
+
+    print("panel-browser-check: all browser checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
