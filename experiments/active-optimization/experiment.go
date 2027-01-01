@@ -56,13 +56,6 @@ func addBool(rows *[]metricRow, scenario, arm string, size int, metric string, v
 	addMetric(rows, scenario, arm, size, metric, observed, 1)
 }
 
-func boolInt(value bool) int64 {
-	if value {
-		return 1
-	}
-	return 0
-}
-
 func failedCheckCount(rows []metricRow) int {
 	failed := 0
 	for _, row := range rows {
@@ -389,12 +382,6 @@ func sameStrings(left, right []string) bool {
 		}
 	}
 	return true
-}
-
-func operationsFilterEqual(left operations.Record, right operations.Record) bool {
-	return left.ID == right.ID && left.Source == right.Source && left.Status == right.Status &&
-		left.Role == right.Role && left.Action == right.Action && left.Target == right.Target &&
-		left.StartedAtMS == right.StartedAtMS
 }
 
 func runOperationsFilterScenario() ([]metricRow, error) {
