@@ -4,6 +4,32 @@ This page compares mechanisms, not scores. It describes what each upstream proje
 
 No same-workload benchmark exists in this repository. A feature list is not a benchmark, and a mechanism difference is not a win. For verified nearest-work definitions and contract differences (including DRA allocation non-reinterpretation and queue-admission work), see [related-work.md](related-work.md).
 
+## Build-vs-adopt snapshot (2027-01-01)
+
+The versions, commits, and dates below were read from the public GitHub
+releases and tag commits on 2027-01-01. They are reference boundaries, not
+installed dependencies: adopting any of them requires an RFC that pins the
+version, upgrade policy, compatibility matrix, and fallback boundary.
+
+| Project | Release | Commit | Date (UTC) |
+|---|---|---|---|
+| Kubernetes (DRA and kube-scheduler) | [`v1.38.0`](https://github.com/kubernetes/kubernetes/releases/tag/v1.38.0) | `bc998a1c03da86cbfa27d4904077a94ac827033f` | 2026-12-16 |
+| Kueue | [`v0.21.2`](https://github.com/kubernetes-sigs/kueue/releases/tag/v0.21.2) | `5e537d62592922a20ca487605f271a0020957c5f` | 2026-12-17 |
+| Gateway API Inference Extension | [`v1.6.2`](https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/tag/v1.6.2) | `50872e0605d89e73a50d0dd6d4137d80440f623d` | 2026-09-15 |
+| llm-d | [`v1.1.0`](https://github.com/llm-d/llm-d/releases/tag/v1.1.0) | `733f17d8e3c8ebaa25ef7cc4fbda199afe420000` | 2026-12-06 |
+| Dynamo | [`v1.8.0`](https://github.com/ai-dynamo/dynamo/releases/tag/v1.8.0) | `96860ccd59476b3531cde661bd4e381aab0fd16f` | 2026-12-18 |
+| HAMi | [`v2.11.1`](https://github.com/Project-HAMi/HAMi/releases/tag/v2.11.1) | `1204f6fcfcc76bd6c4a5940035ab3f78877b1877` | 2026-12-01 |
+| Volcano | [`v1.16.1`](https://github.com/volcano-sh/volcano/releases/tag/v1.16.1) | `a2543678633b4e30fda413f8ad386fc34e10f8ae` | 2026-11-23 |
+
+| Boundary | Adopt upstream | Build in this repository only | Do not rebuild or claim |
+|---|---|---|---|
+| Kubernetes DRA and kube-scheduler | `resource.k8s.io/v1` ResourceClaim, ResourceSlice, DeviceClass, DynamicResources scheduling, kubelet prepare/unprepare, and the standard scheduler | Exact-selector claim construction, gate/webhook sequencing, admission selection, and lease evidence binding | A replacement scheduler, DRA driver, kubelet, or generic device plugin |
+| Kueue | Queue admission, ClusterQueue/Cohort quota, borrowing, preemption/fair-sharing, and MultiKueue | Capacity/quota ledger accounting, regional fencing, settlement/compensation, and reconciliation differences below or beside the quota layer | A replacement queue or generic fairness algorithm |
+| Gateway API Inference Extension | EPP, InferencePool, inference-aware routing, and conformance surface | PD role-group placement constraints and lifecycle boundary only | Gateway/EPP runtime, request routing, or inference performance claims |
+| llm-d and Dynamo | Inference runtime, PD disaggregation sidecars/coordinators, KV-aware routing, planning, and operator | Paired prefill/decode placement and group failure/release policy modeling | An inference engine, KV router, request scheduler, or throughput/latency claim |
+| HAMi | GPU virtualization, sharing, device plugin, and scheduler extender | Whole-card multi-GPU reconciliation and occupancy contracts first | Fractional/vGPU virtualization, MIG, or HAMi compatibility |
+| Volcano | Batch scheduler, gang scheduling, queues, preemption, and DRA-claim-aware gang behavior | PD paired placement/lifecycle model and reconciliation/lease contract | A batch scheduler, queue replacement, or same-workload win |
+
 ## Same-workload status
 
 Not run. The fixed workload, configurations, metrics, and procedure are in [the comparison protocol](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/upstream-comparison/README.md). The result table stays empty until the runs exist; do not cite a win over HAMi or Volcano before then.

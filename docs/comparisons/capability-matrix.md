@@ -5,7 +5,9 @@ KAI, and HAMi. The **This repository** row is checked against the code. The
 upstream rows are a snapshot of public documentation reviewed on 2026-12-12;
 they are not a source-code audit. An absent upstream cell means the reviewed
 public documentation does not describe the capability. It is not proof that the
-project lacks it.
+project lacks it. For the current release and commit snapshot, including
+Gateway API Inference Extension, llm-d, and Dynamo, see the build-vs-adopt
+table in [upstream.md](upstream.md#build-vs-adopt-snapshot-2027-01-01).
 
 This repository is a scheduling stage, not a scheduler replacement. It does not
 own general pod lifecycle, queue admission, or kube-scheduler registration; an
