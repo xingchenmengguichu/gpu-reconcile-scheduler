@@ -73,13 +73,22 @@ converges partitioned or lost reports through explicit retry or compensation.
 Panel data views are GET-only and keep the admission bearer token on the
 server; they serve role-filtered read models and redact bounded diagnostic
 records. Local RBAC is a visibility boundary, not a multi-tenant identity
-provider. Alert templates and QR confirmation handles keep notification content
-credential-free. The narrow authenticated `POST /alerts/confirm` endpoint
-validates role, same-origin form, handle/actor/role-bound CSRF token, target and
-template preview, and explicit confirmation, then consumes one handle into an
-idempotent local outbox (dry-run by default) and appends an audit record. All
-other panel routes remain read-only, and real Feishu delivery remains behind an
-owner-approved activation gate.
+provider; confirmation requires RBAC by default, with explicit loopback-dev
+and loopback-proxy modes and a per-actor POST rate limit. Alert templates and
+QR confirmation handles keep notification content credential-free; the pure-Go
+deterministic QR encoder emits byte-mode SVG/PNG with fixed geometry and
+matrix/render pins.
+
+The narrow authenticated `POST /alerts/confirm` endpoint
+validates role, same-origin form, handle/actor/role-bound CSRF token, target
+and template preview, and explicit confirmation, then consumes one handle into
+an idempotent local outbox (dry-run by default) and appends an audit record.
+Same-host CLI and panel processes coordinate through advisory file locks and
+reload-before-mutate rules; `alerts dispatch` maps bounded events through
+cooldown/silence policy into the dry-run outbox. All other panel routes remain
+read-only, and real Feishu delivery remains behind an owner-approved activation
+gate. The consolidated six-contribution evidence map is in
+[contributions and evidence](contributions-and-evidence.md).
 
 ## Deterministic naive versus indexed model
 

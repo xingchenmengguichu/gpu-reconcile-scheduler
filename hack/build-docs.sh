@@ -21,8 +21,9 @@ cp AGENTS.md SECURITY.md LICENSE NOTICE TRADEMARK.md RELEASE.md PRIVACY.md "$sta
 cp CODE_OF_CONDUCT.md SUPPORT.md GOVERNANCE.md MAINTAINERS.md ROADMAP.md CHANGELOG.md CITATION.cff "$stage"/
 cp .golangci.yml .markdownlint.json "$stage"/
 cp -R docs evidence skills "$stage"/
-mkdir -p "$stage/deploy/dashboards" "$stage/experiments/single-node/platform-limited" "$stage/experiments/active-loop" "$stage/experiments/active-multicard" "$stage/experiments/active-lifecycle" "$stage/experiments/active-optimization"
+mkdir -p "$stage/deploy/dashboards" "$stage/deploy/examples/alert-panel" "$stage/experiments/single-node/platform-limited" "$stage/experiments/active-loop" "$stage/experiments/active-multicard" "$stage/experiments/active-lifecycle" "$stage/experiments/active-optimization"
 cp deploy/dashboards/README.md "$stage/deploy/dashboards/"
+cp deploy/examples/alert-panel/README.md deploy/examples/alert-panel/nginx.conf.example deploy/examples/alert-panel/panel-kubernetes.yaml.example "$stage/deploy/examples/alert-panel/"
 cp experiments/single-node/README.md experiments/single-node/RESULTS.md "$stage/experiments/single-node/"
 cp experiments/single-node/platform-limited/README.md "$stage/experiments/single-node/platform-limited/"
 cp experiments/active-loop/README.md "$stage/experiments/active-loop/"

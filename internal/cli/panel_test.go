@@ -53,6 +53,10 @@ func TestPanelFlagValidation(t *testing.T) {
 		{name: "component bad name", args: []string{"panel", "-admission-url", "http://127.0.0.1:1", "-component", "bad name=http://127.0.0.1:2"}, wantText: "component name"},
 		{name: "duplicate component", args: []string{"panel", "-admission-url", "http://127.0.0.1:1", "-component", "worker=http://127.0.0.1:2", "-component", "worker=http://127.0.0.1:3"}, wantText: "duplicate -component"},
 		{name: "token flag rejected", args: []string{"panel", "-admission-url", "http://127.0.0.1:1", "-token", "secretvalue"}, wantText: "flag provided but not defined"},
+		{name: "invalid confirmation auth mode", args: []string{"panel", "-admission-url", "http://127.0.0.1:1", "-confirmation-auth-mode", "bogus"}, wantText: "-confirmation-auth-mode must be rbac, loopback-dev, or proxy"},
+		{name: "zero confirmation rate limit", args: []string{"panel", "-admission-url", "http://127.0.0.1:1", "-confirm-rate-limit", "0"}, wantText: "-confirm-rate-limit must be > 0"},
+		{name: "negative confirmation rate limit", args: []string{"panel", "-admission-url", "http://127.0.0.1:1", "-confirm-rate-limit", "-1"}, wantText: "-confirm-rate-limit must be > 0"},
+		{name: "zero confirmation rate window", args: []string{"panel", "-admission-url", "http://127.0.0.1:1", "-confirm-rate-window", "0s"}, wantText: "-confirm-rate-window must be > 0"},
 		{name: "unexpected argument", args: []string{"panel", "-admission-url", "http://127.0.0.1:1", "extra"}, wantText: "unexpected argument"},
 	}
 	for _, tc := range cases {
@@ -85,7 +89,7 @@ func TestPanelHelpAndUsage(t *testing.T) {
 	if code := Run([]string{"panel", "-h"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("panel -h code = %d, stderr = %s", code, stderr.String())
 	}
-	for _, flagName := range []string{"-listen", "-admission-url", "-token-env", "-token-file", "-ca", "-component", "-timeout", "-rbac-file", "-operations-log", "-access-audit-log", "-confirmation-file", "-alert-outbox"} {
+	for _, flagName := range []string{"-listen", "-admission-url", "-token-env", "-token-file", "-ca", "-component", "-timeout", "-rbac-file", "-operations-log", "-access-audit-log", "-confirmation-file", "-alert-outbox", "-confirmation-auth-mode", "-confirm-rate-limit", "-confirm-rate-window"} {
 		if !strings.Contains(stderr.String(), flagName) {
 			t.Errorf("panel -h is missing %s: %s", flagName, stderr.String())
 		}
@@ -102,6 +106,37 @@ func TestPanelConfirmationConfigFailsClosed(t *testing.T) {
 	}, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "requires -confirmation-file, -alert-outbox, and -operations-log") {
 		t.Fatalf("partial confirmation config code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestPanelConfirmationRequiresRBACByDefault(t *testing.T) {
+	dir := t.TempDir()
+	args := []string{
+		"-listen", "127.0.0.1:0",
+		"-admission-url", "http://127.0.0.1:1",
+		"-confirmation-file", filepath.Join(dir, "confirmations.json"),
+		"-alert-outbox", filepath.Join(dir, "outbox.json"),
+		"-operations-log", filepath.Join(dir, "operations.jsonl"),
+	}
+	var stderr lockedBuffer
+	if code := runPanelContext(context.Background(), args, &stderr); code != 1 {
+		t.Fatalf("code = %d, want 1; stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "requires -rbac-file") {
+		t.Fatalf("stderr = %q, want rbac requirement", stderr.String())
+	}
+	nonLoopback := append(append([]string(nil), args...), "-listen", "0.0.0.0:0", "-confirmation-auth-mode", "loopback-dev")
+	stderr = lockedBuffer{}
+	if code := runPanelContext(context.Background(), nonLoopback, &stderr); code != 2 {
+		t.Fatalf("non-loopback loopback-dev code = %d, want 2; stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "requires a loopback -listen address") {
+		t.Fatalf("stderr = %q, want loopback requirement", stderr.String())
+	}
+	proxyNonLoopback := append(append([]string(nil), args...), "-listen", ":0", "-confirmation-auth-mode", "proxy")
+	stderr = lockedBuffer{}
+	if code := runPanelContext(context.Background(), proxyNonLoopback, &stderr); code != 2 {
+		t.Fatalf("non-loopback proxy code = %d, want 2; stderr = %s", code, stderr.String())
 	}
 }
 

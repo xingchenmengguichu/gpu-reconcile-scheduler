@@ -7,7 +7,8 @@ they are not a source-code audit. An absent upstream cell means the reviewed
 public documentation does not describe the capability. It is not proof that the
 project lacks it. For the current release and commit snapshot, including
 Gateway API Inference Extension, llm-d, and Dynamo, see the build-vs-adopt
-table in [upstream.md](upstream.md#build-vs-adopt-snapshot-2027-01-01).
+table in [upstream.md](upstream.md#build-vs-adopt-snapshot-2027-01-02)
+(verified 2027-01-02).
 
 This repository is a scheduling stage, not a scheduler replacement. It does not
 own general pod lifecycle, queue admission, or kube-scheduler registration; an
@@ -45,12 +46,32 @@ mechanism comparison is in [upstream.md](upstream.md); a performance claim
 requires the fixed workload and result table in
 [the comparison protocol](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/upstream-comparison/README.md).
 
+## Operator, audit, and notification boundary (2027-01-02)
+
+This matrix covers scheduling capabilities, not operator security. A separate
+2027-01-02 review checked Kubernetes RBAC good practices and audit
+documentation, Alertmanager webhook/group/inhibition/silence configuration,
+the Feishu custom-bot and message-card guide, and Kubernetes DRA status (DRA
+stable since v1.35; alpha DRA preemption in v1.38; CEL device filtering). This
+repository provides only a local file-backed `viewer`/`operator`/`admin`
+visibility boundary, bounded local operation/access JSONL audit, deterministic
+cooldown/silence state, a credential-free Feishu card template, deterministic
+QR output, and owner-gated live delivery. It does not implement Kubernetes
+RBAC, API-server audit backends, Alertmanager routing/inhibition, Feishu HMAC
+signing, or OIDC; adopted boundaries and sources are in
+[upstream.md](upstream.md#operator-rbac-and-alerting-design-notes-2027-01-02).
+
 ## Sources
 
 - Volcano: <https://volcano.sh/> and <https://github.com/volcano-sh/volcano>
 - Kueue: <https://kueue.sigs.k8s.io/> and <https://github.com/kubernetes-sigs/kueue>
 - KAI: <https://github.com/NVIDIA/KAI-Scheduler>
 - HAMi: <https://github.com/Project-HAMi/HAMi>
+- Kubernetes DRA: <https://kubernetes.io/docs/concepts/scheduling-eviction/dynamic-resource-allocation/>
+- Kubernetes RBAC good practices: <https://kubernetes.io/docs/concepts/security/rbac-good-practices/>
+- Kubernetes audit: <https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/>
+- Alertmanager configuration: <https://prometheus.io/docs/alerting/latest/configuration/>
+- Feishu custom bot: <https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot>
 
 Review these sources before editing an upstream cell. If a project changes its
 public description, update the cell and the review date in the same change.

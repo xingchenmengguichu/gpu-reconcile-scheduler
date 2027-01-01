@@ -33,21 +33,23 @@ const (
 
 // Server is the local operations panel HTTP handler.
 type Server struct {
-	admissionBase      *url.URL
-	token              string
-	timeout            time.Duration
-	components         []componentTarget
-	client             *http.Client
-	transport          *http.Transport
-	now                func() time.Time
-	pages              *template.Template
-	rbac               *RBAC
-	operationsLogPath  string
-	accessAuditLogPath string
-	confirmationFile   string
-	alertOutbox        *notify.Outbox
-	alertCSRFKey       []byte
-	auditSequence      uint64
+	admissionBase        *url.URL
+	token                string
+	timeout              time.Duration
+	components           []componentTarget
+	client               *http.Client
+	transport            *http.Transport
+	now                  func() time.Time
+	pages                *template.Template
+	rbac                 *RBAC
+	operationsLogPath    string
+	accessAuditLogPath   string
+	confirmationFile     string
+	confirmationAuthMode string
+	confirmationLimiter  *confirmationRateLimiter
+	alertOutbox          *notify.Outbox
+	alertCSRFKey         []byte
+	auditSequence        uint64
 }
 
 type componentTarget struct {
@@ -214,9 +216,38 @@ func New(cfg Config) (*Server, error) {
 			return nil, fmt.Errorf("access audit log must be distinct from the confirmation file, alert outbox, and operations log")
 		}
 	}
+	confirmationAuthMode, err := normalizeConfirmationAuthMode(cfg.ConfirmationAuthMode)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.ConfirmationRateLimit < 0 {
+		return nil, fmt.Errorf("confirmation rate limit must be >= 0")
+	}
+	if cfg.ConfirmationRateWindow < 0 {
+		return nil, fmt.Errorf("confirmation rate window must be >= 0")
+	}
+	rateLimit := cfg.ConfirmationRateLimit
+	if rateLimit == 0 {
+		rateLimit = defaultConfirmationRateLimit
+	}
+	rateWindow := cfg.ConfirmationRateWindow
+	if rateWindow == 0 {
+		rateWindow = defaultConfirmationRateWindow
+	}
 	var alertOutbox *notify.Outbox
 	var alertCSRFKey []byte
+	var confirmationLimiter *confirmationRateLimiter
 	if confirmationFile != "" {
+		switch confirmationAuthMode {
+		case ConfirmationAuthModeRBAC:
+			if rbac == nil {
+				return nil, fmt.Errorf("alert confirmation requires -rbac-file unless -confirmation-auth-mode=loopback-dev or proxy is selected")
+			}
+		case ConfirmationAuthModeLoopbackDev, ConfirmationAuthModeProxy:
+			if rbac != nil {
+				return nil, fmt.Errorf("alert confirmation auth mode %s cannot be combined with -rbac-file", confirmationAuthMode)
+			}
+		}
 		alertOutbox, err = notify.NewOutbox(alertOutboxPath, cfg.AlertSender)
 		if err != nil {
 			return nil, fmt.Errorf("alert outbox: %w", err)
@@ -225,22 +256,25 @@ func New(cfg Config) (*Server, error) {
 		if _, err := rand.Read(alertCSRFKey); err != nil {
 			return nil, fmt.Errorf("alert confirmation CSRF key: %w", err)
 		}
+		confirmationLimiter = newConfirmationRateLimiter(rateLimit, rateWindow)
 	}
 	return &Server{
-		admissionBase:      admissionBase,
-		token:              cfg.Token,
-		timeout:            timeout,
-		components:         components,
-		client:             client,
-		transport:          transport,
-		now:                now,
-		pages:              pages,
-		rbac:               rbac,
-		operationsLogPath:  operationsLogPath,
-		accessAuditLogPath: accessAuditLogPath,
-		confirmationFile:   confirmationFile,
-		alertOutbox:        alertOutbox,
-		alertCSRFKey:       alertCSRFKey,
+		admissionBase:        admissionBase,
+		token:                cfg.Token,
+		timeout:              timeout,
+		components:           components,
+		client:               client,
+		transport:            transport,
+		now:                  now,
+		pages:                pages,
+		rbac:                 rbac,
+		operationsLogPath:    operationsLogPath,
+		accessAuditLogPath:   accessAuditLogPath,
+		confirmationFile:     confirmationFile,
+		confirmationAuthMode: confirmationAuthMode,
+		confirmationLimiter:  confirmationLimiter,
+		alertOutbox:          alertOutbox,
+		alertCSRFKey:         alertCSRFKey,
 	}, nil
 }
 
@@ -295,18 +329,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRaw(w, r, http.StatusMethodNotAllowed, "text/plain; charset=utf-8", []byte("method not allowed\n"))
 		return
 	}
-	if s.rbac != nil && path != "/healthz" {
-		identity, ok := s.rbac.Authenticate(r)
-		if !ok {
-			w.Header().Set(basicChallengeHeader, `Basic realm="GPU reconcile panel"`)
-			if isAPIPath(path) {
-				writeJSONError(w, r, http.StatusUnauthorized, "unauthorized", "authentication required")
-			} else {
-				writeRaw(w, r, http.StatusUnauthorized, "text/plain; charset=utf-8", []byte("authentication required\n"))
+	if path != "/healthz" {
+		if s.rbac != nil {
+			identity, ok := s.rbac.Authenticate(r)
+			if !ok {
+				w.Header().Set(basicChallengeHeader, `Basic realm="GPU reconcile panel"`)
+				if isAPIPath(path) {
+					writeJSONError(w, r, http.StatusUnauthorized, "unauthorized", "authentication required")
+				} else {
+					writeRaw(w, r, http.StatusUnauthorized, "text/plain; charset=utf-8", []byte("authentication required\n"))
+				}
+				return
 			}
-			return
+			r = r.WithContext(withIdentity(r.Context(), identity))
+		} else if s.confirmationAuthMode == ConfirmationAuthModeProxy && s.confirmationEnabled() {
+			identity, ok := s.proxyIdentity(r)
+			if !ok {
+				if isAPIPath(path) {
+					writeJSONError(w, r, http.StatusUnauthorized, "unauthorized", "trusted proxy authentication required")
+				} else {
+					writeRaw(w, r, http.StatusUnauthorized, "text/plain; charset=utf-8", []byte("trusted proxy authentication required\n"))
+				}
+				return
+			}
+			r = r.WithContext(withIdentity(r.Context(), identity))
 		}
-		r = r.WithContext(withIdentity(r.Context(), identity))
 	}
 	identity := requestIdentity(r)
 	auditIdentity = identity

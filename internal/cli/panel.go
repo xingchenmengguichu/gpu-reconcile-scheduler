@@ -91,6 +91,9 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	accessAuditLog := fs.String("access-audit-log", "", "optional append-only JSONL audit log for authenticated panel access and denied authorization attempts")
 	confirmationFile := fs.String("confirmation-file", "", "optional alert confirmation store; requires -alert-outbox and -operations-log")
 	alertOutbox := fs.String("alert-outbox", "", "optional local alert outbox path; requires -confirmation-file and -operations-log")
+	confirmationAuthMode := fs.String("confirmation-auth-mode", "rbac", "alert confirmation authentication boundary: rbac, loopback-dev, or proxy")
+	confirmRateLimit := fs.Int("confirm-rate-limit", 10, "maximum POST /alerts/confirm attempts per actor and client address per window")
+	confirmRateWindow := fs.Duration("confirm-rate-window", time.Minute, "confirmation rate-limit time window")
 	var componentArgs panelComponentFlags
 	fs.Var(&componentArgs, "component", "readiness target as name=url; repeatable; polls <url>/readyz")
 	timeout := fs.Duration("timeout", 5*time.Second, "upstream request timeout; must be > 0")
@@ -158,22 +161,47 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "panel: -ca requires an https -admission-url or https component URL")
 		return 2
 	}
+	if *confirmRateLimit <= 0 {
+		fmt.Fprintln(stderr, "panel: -confirm-rate-limit must be > 0")
+		return 2
+	}
+	if *confirmRateWindow <= 0 {
+		fmt.Fprintln(stderr, "panel: -confirm-rate-window must be > 0")
+		return 2
+	}
+	authModeValue := strings.ToLower(strings.TrimSpace(*confirmationAuthMode))
+	switch authModeValue {
+	case panel.ConfirmationAuthModeRBAC, panel.ConfirmationAuthModeLoopbackDev, panel.ConfirmationAuthModeProxy:
+	default:
+		fmt.Fprintln(stderr, "panel: -confirmation-auth-mode must be rbac, loopback-dev, or proxy")
+		return 2
+	}
+	if (*confirmationFile != "" || *alertOutbox != "") && (authModeValue == panel.ConfirmationAuthModeLoopbackDev || authModeValue == panel.ConfirmationAuthModeProxy) {
+		listenHost, _, _ := net.SplitHostPort(listenValue)
+		if !panel.IsLoopbackHost(listenHost) {
+			fmt.Fprintf(stderr, "panel: -confirmation-auth-mode=%s requires a loopback -listen address\n", authModeValue)
+			return 2
+		}
+	}
 	token, err := loadPanelToken(*tokenFile, *tokenEnv)
 	if err != nil {
 		fmt.Fprintf(stderr, "panel: %v\n", err)
 		return 1
 	}
 	server, err := panel.New(panel.Config{
-		AdmissionURL:       admissionValue,
-		Token:              token,
-		CAFile:             *caFile,
-		Components:         components,
-		Timeout:            *timeout,
-		RBACFile:           *rbacFile,
-		OperationsLogPath:  *operationsLog,
-		AccessAuditLogPath: *accessAuditLog,
-		ConfirmationFile:   *confirmationFile,
-		AlertOutboxPath:    *alertOutbox,
+		AdmissionURL:           admissionValue,
+		Token:                  token,
+		CAFile:                 *caFile,
+		Components:             components,
+		Timeout:                *timeout,
+		RBACFile:               *rbacFile,
+		OperationsLogPath:      *operationsLog,
+		AccessAuditLogPath:     *accessAuditLog,
+		ConfirmationFile:       *confirmationFile,
+		AlertOutboxPath:        *alertOutbox,
+		ConfirmationAuthMode:   authModeValue,
+		ConfirmationRateLimit:  *confirmRateLimit,
+		ConfirmationRateWindow: *confirmRateWindow,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "panel: %v\n", err)

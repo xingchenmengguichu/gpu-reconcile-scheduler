@@ -13,7 +13,7 @@ new contributor who knows Go but has not seen this repository.
 | `api/` | Wire types shared by the HTTP API and adapters | Yes |
 | `plugins/` | Adapter artifacts: the planner-only partition command, the nested-module kube-scheduler adapter (including lease controllers), and the nested-module DRA driver | Depends on the plugin; see below |
 | `backends/` | Nested storage backend modules; `backends/etcd` implements the linearizable lease snapshot backend without adding etcd dependencies to the root module | No; nested module |
-| `deploy/` | Helm, Kustomize, container files, dashboards, local observability stack | No |
+| `deploy/` | Helm, Kustomize, container files, dashboards, alert-panel deployment examples, local observability stack | No |
 | `test/` | Contract, dashboard, provenance, and end-to-end tests | No |
 | `hack/` | Verification and build scripts, including the repository guards | No |
 | `docs/` | The documentation site source | No |
@@ -89,7 +89,8 @@ adapters; the layout would be no clearer.
 | `pkg/dra` | DRA allocation core: pools, devices, claims, generations, partition metadata, lease protector, fake node lifecycle | Prototype |
 | `pkg/placement` | Deterministic gate/feasibility/score/topology/exact-device placement planner | Beta |
 | `pkg/reservation` | Reservation ETA/hold/backfill planner and single-host queue | Beta |
-| `pkg/notify` | Notification outbox, reservation templates, and SMTP sender | Beta |
+| `pkg/notify` | Notification outbox, reservation templates, alert templates/policy/dispatch, Feishu dry-run/fake sender, confirmation handles, and SMTP sender | Beta |
+| `pkg/qr` | Dependency-free deterministic byte-mode QR encoder with SVG/PNG rendering and matrix digest | Beta |
 | `plugins/kube-scheduler/claim` | Exact-selector ResourceClaim/Pod builder and lease-first preallocator | Beta (nested module) |
 | `pkg/flow` | Local deterministic closure scenario using the real packages | Reference only |
 | `pkg/cardownership` | Shared strict card ownership manifest and compiled static `dra`/`lease` enforcement policy; static agreement, not a shared occupancy authority | Beta |

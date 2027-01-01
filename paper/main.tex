@@ -93,11 +93,15 @@ We formalize and exercise the conjunction of two contracts for one placement:
 \end{enumerate}
 We close them in one reproducible reference implementation with explicit
 assumptions, proof sketches, deterministic core checks, and a pre-registered
-single-node protocol. Reservation, fairness, topology, preemption, gang, DRA,
-and production control-plane material in the repository is frozen historical
-record and is not part of this paper's claim. We do not claim a new scheduling
-algorithm, a machine-checked theorem, a faster optimizer, or a win over HAMi,
-Volcano, Kueue, or KAI.
+single-node protocol. The repository additionally documents six engineering
+companion mechanisms (virtual catalog, capacity/quota ledger and fencing,
+role-group lifecycle, regional plan convergence, deterministic model
+optimization, and an auditable local operations/confirmation boundary) with
+fixed-hash experiments and explicit limits; they are not part of the C1--C3
+formal claim. Reservation, fairness, topology, preemption, gang, and
+production DRA/MIG control-plane material is frozen or outside this paper's
+claim. We do not claim a new scheduling algorithm, a machine-checked theorem,
+a faster optimizer, or a win over HAMi, Volcano, Kueue, or KAI.
 
 \section{Related Work and Claim Boundary}
 
@@ -256,9 +260,12 @@ The active implementation uses the dependency-free core (\texttt{pkg/reconcile},
 \texttt{pkg/feasibility}, \texttt{pkg/lease}, \texttt{pkg/execute},
 \texttt{pkg/telemetry}, \texttt{pkg/config}, \texttt{pkg/admission}, and
 \texttt{pkg/extender}), a standard kube-scheduler extender, and one admission
-authority. Reservation, fairness, topology, preemption, gang, DRA, and the
-production control plane are frozen and are not part of the active claim. The
-single-node protocol path is defined in \texttt{experiments/single-node/}.
+authority. Reservation, fairness, topology, preemption, gang, and production
+DRA/MIG control-plane material are frozen or outside this paper's claim; the
+repository also carries default-off multi-card/multi-node engineering
+experiments and deterministic core models as companion artifacts with
+synthetic evidence only. The single-node protocol path is defined in
+\texttt{experiments/single-node/}.
 
 \paragraph{Mechanisms.}
 The gate rejects missing, stale, future, or negative inputs and measured
@@ -267,6 +274,17 @@ and Pod identity, persists lifecycle transitions, and prevents double admission
 after restart. Capacity is returned once; an active lease ends only with
 Pod-gone and device-release evidence. Other mechanisms in the repository are
 frozen historical material and are not claimed as part of this contract.
+
+\paragraph{Engineering companion mechanisms.}
+The repository also implements deterministic reconciliation, ledger, role-group,
+and regional-plan models; a read-only operations panel with one narrow
+authenticated confirmation endpoint; credential-free Feishu alert templates; a
+pure-Go deterministic QR encoder; and same-host advisory locks for local state.
+These are documented as engineering companions with explicit invariants,
+failure matrices, and fixed-hash experiments in
+\texttt{docs/architecture/contributions-and-evidence.md}. They are not part of
+the C1--C3 formal claim, add no real-cluster or production security claim, and
+use local deterministic, synthetic, or fake-transport evidence only.
 
 \paragraph{Evidence discipline.}
 Every reported number is tied to a shipped command and pre-registered criteria.
@@ -296,7 +314,7 @@ measurement. Frozen experiments in the repository are not reported as active
 evidence.
 
 \paragraph{Deterministic contract checks.}
-\texttt{hack/verify-active.sh} formats, vets, builds, and race-tests the 27
+\texttt{hack/verify-active.sh} formats, vets, builds, and race-tests the 45
 active packages in \texttt{hack/active-packages.txt}; the loopback smoke
 exercises the extender filter, the admission authority, recovery, and the
 rejection of an active completion without terminal evidence; package and
@@ -314,6 +332,37 @@ or a proof. The reference simulation's gate scenario starts 8/8
 pods in both the declared-only and gate paths while declared-only records 4
 startup failures and the gate records 0; this is a deterministic model check,
 not empirical evidence of out-of-memory prevention.
+
+\paragraph{Engineering artifact evidence.}
+Table~\ref{tab:engineering-artifacts} lists deterministic companion artifacts
+with fixed-seed rows, checks, zero failures, and CSV SHA-256 pins. All rows
+carry \texttt{claim\_grade=false}; active-loop and multicard wiring are
+synthetic, while catalog, lifecycle, optimization, ledger, role-placement, and
+regional-plan rows are deterministic model checks. They do not change the
+C1--C3 claim or add hardware evidence.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+Artifact & Rows/checks & CSV SHA-256 \\
+\midrule
+\texttt{active-catalog} & 153/153 & \texttt{a559360a985b81e8db2dc7a7b26dd67a2ca5599c4d3dd61c0b1e28e58b1f62e3} \\
+\texttt{active-lifecycle} & 270/270 & \texttt{617e9637ad1d29f24066c52d3058ff122b8f9a1afb4622537a69a2bc911b0707} \\
+\texttt{active-optimization} & 79/79 & \texttt{3b483ea7f75d623f90e2ee6a6d08f2b10ca0464ad376093c1dc646588a13471b} \\
+\texttt{active-capacity-ledger} & 288/288 & \texttt{8a42b904747b00630dce1d02de1d067bab9245ee49632347d21701efd136402a} \\
+\texttt{active-role-placement} & 135/135 & \texttt{e61f88cfb05ee03c91afde6a717f1074935726a8f0a05d7c01208caf19569e2d} \\
+\texttt{active-regional-plan} & 174/174 & \texttt{1488aa41e995091a200d06ba09fff01c38b4a9982782bd36ea8b561cb8aa7545} \\
+\texttt{active-multicard} & 545/545 & \texttt{0cbfa665eb7ab8d79a9a015cfe690ec2ecc9f4a02871e612e7ab61f76e73e281} \\
+\texttt{active-faults} & 84/84 & \texttt{65b21c8f2e07be8cae7c748072c8cc7c616b1d0a0b23acd47a9d5aaf19dde77a} \\
+\texttt{active-loop} & 500/500 & \texttt{b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803} \\
+\bottomrule
+\end{tabular}
+\caption{Deterministic engineering artifacts and pinned CSV digests
+(\texttt{failures=0}, \texttt{claim\_grade=false}).}
+\label{tab:engineering-artifacts}
+\end{table}
 
 \paragraph{Closed-loop functional checks.}
 The deterministic synthetic active-loop experiment drives the production
@@ -405,6 +454,13 @@ repeats.
   release evidence; recording the caller identity does not make the observation
   truthful. Hidden slice occupancy is outside the gate unless reflected in
   measured free memory.
+  \item \textbf{Engineering companion limits.} The deterministic companion
+  artifacts, local operations panel, QR encoder, and same-host file locks are
+  local engineering evidence. The real Feishu controlled test was skipped
+  because no owner secret was injected; local GPU telemetry and a bounded
+  1~MiB allocate/free smoke are platform-limited local functional checks only.
+  No OIDC, multi-tenant identity, distributed coordination, physical-scanner
+  QR reliability, or production security certification is claimed.
   \item \textbf{Publication gate.} A systems venue requires the claim-grade
   native Linux single-GPU measured-gate and evidence-gated lease run,
   deployable active-loop validation (packaged image build, Helm

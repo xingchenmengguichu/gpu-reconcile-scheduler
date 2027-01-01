@@ -10,6 +10,7 @@
 
 ### docs (top level)
 
+- [`docs/artifact-evaluation.md`](artifact-evaluation.md)
 - [`docs/faq.md`](faq.md)
 - [`docs/glossary.md`](glossary.md)
 - [`docs/scope.md`](scope.md)
@@ -59,6 +60,7 @@
 - [`docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md`](adr/0040-alert-templates-outbox-and-qr-confirmation.md)
 - [`docs/adr/0041-panel-alert-confirmation-endpoint.md`](adr/0041-panel-alert-confirmation-endpoint.md)
 - [`docs/adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md`](adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md)
+- [`docs/adr/0043-local-qr-cli-panel-integration-and-state-locks.md`](adr/0043-local-qr-cli-panel-integration-and-state-locks.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -69,6 +71,7 @@
 - [`docs/architecture/catalog-reconciliation.md`](architecture/catalog-reconciliation.md)
 - [`docs/architecture/closed-loop-trace.md`](architecture/closed-loop-trace.md)
 - [`docs/architecture/contribution-and-closure.md`](architecture/contribution-and-closure.md)
+- [`docs/architecture/contributions-and-evidence.md`](architecture/contributions-and-evidence.md)
 - [`docs/architecture/design-implementation-and-evidence.md`](architecture/design-implementation-and-evidence.md)
 - [`docs/architecture/design-interrogation-2026-12.md`](architecture/design-interrogation-2026-12.md)
 - [`docs/architecture/design-review.md`](architecture/design-review.md)
@@ -127,6 +130,7 @@
 
 ### docs/operations
 
+- [`docs/operations/alert-confirmation-integration.md`](operations/alert-confirmation-integration.md)
 - [`docs/operations/alerting.md`](operations/alerting.md)
 - [`docs/operations/alerts.md`](operations/alerts.md)
 - [`docs/operations/cluster-readiness.md`](operations/cluster-readiness.md)
@@ -139,6 +143,7 @@
 - [`docs/operations/completion-roadmap.md`](operations/completion-roadmap.md)
 - [`docs/operations/control-panel.md`](operations/control-panel.md)
 - [`docs/operations/gap-register.md`](operations/gap-register.md)
+- [`docs/operations/local-gpu-and-feishu-validation.md`](operations/local-gpu-and-feishu-validation.md)
 - [`docs/operations/local-testing.md`](operations/local-testing.md)
 - [`docs/operations/maintenance.md`](operations/maintenance.md)
 - [`docs/operations/metrics.md`](operations/metrics.md)
@@ -150,6 +155,7 @@
 - [`docs/operations/real-gpu-dra-mig.md`](operations/real-gpu-dra-mig.md)
 - [`docs/operations/registry-readiness.md`](operations/registry-readiness.md)
 - [`docs/operations/releases/v0.0.8.md`](operations/releases/v0.0.8.md)
+- [`docs/operations/releases/v0.0.9.md`](operations/releases/v0.0.9.md)
 - [`docs/operations/runbook.md`](operations/runbook.md)
 - [`docs/operations/single-node-live-validation.md`](operations/single-node-live-validation.md)
 - [`docs/operations/telemetry-adapter-plan.md`](operations/telemetry-adapter-plan.md)
