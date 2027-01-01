@@ -47,6 +47,8 @@ func scenarioRunners() []scenarioRunner {
 		{Name: scenarioReplayRestart, Run: runReplayRestartCompaction},
 		{Name: scenarioConcurrent, Run: runConcurrentTerminal},
 		{Name: scenarioRoleGroupLedger, Run: runRoleGroupAndLedger},
+		{Name: scenarioMulticardZone, Run: runMulticardNodeZone},
+		{Name: scenarioDRARollback, Run: runDRAClaimFailureRollback},
 	}
 }
 
@@ -533,6 +535,19 @@ func runRoleGroupAndLedger() ([]metricRow, error) {
 	addMetric(&rows, scenarioRoleGroupLedger, "capacity_ledger", "free_cards_after_release", freeCards, 2)
 	addMetric(&rows, scenarioRoleGroupLedger, "capacity_ledger", "quota_available_cards_after_release", quotaCards, 2)
 	addBool(&rows, scenarioRoleGroupLedger, "capacity_ledger", "ledger_verifies", coordinator.Ledger().Verify() == nil)
+	if _, err := coordinator.Reserve("region-a", "tenant-a", "res-2", 1, 1024, 1, 3, 1400); err != nil {
+		return nil, err
+	}
+	if _, err := coordinator.Compensate("region-a", "res-2", 1, 3, 1450); err != nil {
+		return nil, err
+	}
+	compensateReplay, err := coordinator.Compensate("region-a", "res-2", 1, 3, 1500)
+	addBool(&rows, scenarioRoleGroupLedger, "capacity_ledger", "compensate_replay_idempotent", err == nil && compensateReplay)
+	freeAfterCompensate := coordinator.Ledger().Balance(capacityledger.FreeAccount("region-a"), capacityledger.ResourceCards)
+	quotaAfterCompensate := coordinator.Ledger().Balance(capacityledger.QuotaAvailableAccount("tenant-a"), capacityledger.ResourceCards)
+	addMetric(&rows, scenarioRoleGroupLedger, "capacity_ledger", "free_cards_after_compensate", freeAfterCompensate, 2)
+	addMetric(&rows, scenarioRoleGroupLedger, "capacity_ledger", "quota_available_cards_after_compensate", quotaAfterCompensate, 2)
+	addBool(&rows, scenarioRoleGroupLedger, "capacity_ledger", "ledger_verifies_after_compensate", coordinator.Ledger().Verify() == nil)
 	return rows, nil
 }
 

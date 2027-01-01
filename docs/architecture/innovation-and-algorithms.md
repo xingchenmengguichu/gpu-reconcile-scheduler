@@ -45,8 +45,10 @@ store and only one caller can consume the terminal transition.
 
 `experiments/active-lifecycle` fixes a deterministic clock and inputs, exercises
 the full transition matrix, evidence negatives, replay/restart/compaction,
-eight-way concurrent completion, and role-group/ledger interactions, and pins
-the CSV and summary by SHA-256. Its scope is `claim_grade=false`.
+eight-way concurrent completion, multi-card/node/zone occupancy and catalog
+projection, four DRA claim failure rollback arms, and role-group/ledger/
+compensation interactions, and pins the CSV and summary by SHA-256. Its scope is
+`claim_grade=false`.
 
 ## Capacity ledger and regional fencing
 
@@ -68,12 +70,30 @@ converges partitioned or lost reports through explicit retry or compensation.
 
 ## Operator read models and notifications
 
-The panel is a GET-only operator view. It keeps the admission bearer token on
-the server, serves role-filtered read models, and redacts bounded diagnostic
+Panel data views are GET-only and keep the admission bearer token on the
+server; they serve role-filtered read models and redact bounded diagnostic
 records. Local RBAC is a visibility boundary, not a multi-tenant identity
 provider. Alert templates and QR confirmation handles keep notification content
-credential-free; real Feishu delivery and panel write routes remain behind an
+credential-free. The narrow authenticated `POST /alerts/confirm` endpoint
+validates role, same-origin form, handle/actor/role-bound CSRF token, target and
+template preview, and explicit confirmation, then consumes one handle into an
+idempotent local outbox (dry-run by default) and appends an audit record. All
+other panel routes remain read-only, and real Feishu delivery remains behind an
 owner-approved activation gate.
+
+## Deterministic naive versus indexed model
+
+`experiments/active-optimization` compares naive scans with indexed structures
+using fixed seeds and counted work units, not wall-clock claims. At catalogue
+size 512, pairwise duplicate identity detection performs 130,816 comparisons
+versus 1,024 map-index work units while matching production conflict counts; at
+120 operation records, full scans perform 2,040 checks versus 600 build plus 540
+candidate steps with pages matching `operations.FilterRecords`; across 26 ledger
+transactions, linear idempotency lookup performs 351 steps versus 26 build plus
+26 lookup steps with replay and conflict results matching the ledger. Property
+tests and optional local benchmarks accompany the fixed-hash CSV and summary;
+`hack/verify-active-experiments.sh` checks runner, README pins, summary
+accounting, columns, negative arms, and evidence classification.
 
 ## Reproducible evidence
 

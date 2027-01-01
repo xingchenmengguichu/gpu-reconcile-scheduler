@@ -57,6 +57,7 @@
 - [`docs/adr/0038-capacity-ledger-storage-and-controller-contract.md`](adr/0038-capacity-ledger-storage-and-controller-contract.md)
 - [`docs/adr/0039-read-only-operations-console-and-local-rbac.md`](adr/0039-read-only-operations-console-and-local-rbac.md)
 - [`docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md`](adr/0040-alert-templates-outbox-and-qr-confirmation.md)
+- [`docs/adr/0041-panel-alert-confirmation-endpoint.md`](adr/0041-panel-alert-confirmation-endpoint.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -248,6 +249,7 @@
 - `experiments/active-load/README.md`
 - `experiments/active-loop/README.md`
 - `experiments/active-multicard/README.md`
+- `experiments/active-optimization/README.md`
 - `experiments/active-regional-plan/README.md`
 - `experiments/active-role-placement/README.md`
 - `experiments/admission-load/README.md`

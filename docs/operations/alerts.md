@@ -1,9 +1,12 @@
 # Alert templates, outbox, and QR confirmation
 
-Status: active engineering contract for local templates, dry-run delivery, and
-confirmation handles, defined by
-[ADR 0040](../adr/0040-alert-templates-outbox-and-qr-confirmation.md). Real
-Feishu delivery and the authenticated panel send endpoint are not enabled.
+Status: active engineering contract for local templates, dry-run delivery,
+confirmation handles, and the narrow authenticated panel confirmation flow,
+defined by
+[ADR 0040](../adr/0040-alert-templates-outbox-and-qr-confirmation.md) and
+[ADR 0041](../adr/0041-panel-alert-confirmation-endpoint.md). Real Feishu
+network delivery remains disabled and owner-gated; the panel can preview and
+confirm one handle into the local outbox with the dry-run sender.
 
 ## Scope
 
@@ -21,11 +24,12 @@ traffic in tests or dry-run mode.
 | Feishu sender | Default off; requires an `https` URL on an explicit allowed-host list, rejects user info/query/fragment, non-443 ports, loopback/private/reserved addresses before dialing, does not follow redirects, bounds timeout and response size, and never exposes the webhook URL or secret in errors |
 | QR handle | 32-byte opaque handle returned once; only its SHA-256 hash and the alert preview are persisted. The QR payload is a panel-base URL plus `action=<handle>` and contains no webhook secret, admission token, session cookie, or long-lived credential |
 | Confirmation | Requires a live handle, role rank at least the configured required role, and explicit confirmation; role rank is `viewer < operator < admin`. Duplicate/expired/unknown handles are rejected; the outbox idempotency key prevents duplicate enqueue |
+| Panel confirmation endpoint | `GET /alerts/confirm?action=<handle>` and `GET /api/alerts/confirmation?action=<handle>` preview the target/template without consuming or sending; `POST /alerts/confirm` requires authentication, role rank, a handle/actor/role-bound HMAC CSRF token, same-origin form submission, and `confirmation=confirm`, then consumes once, queues/flushes the local outbox, and appends an audit record. Default sender is dry-run; no webhook URL flag exists |
 
 ## Local CLI dry-run flow
 
-The `alerts` CLI exposes the local contract without adding panel write routes
-or a network sender:
+The `alerts` CLI exposes the same contract as the panel confirmation endpoint
+without a network sender:
 
 ```bash
 # Render the versioned Feishu card from a credential-free alert JSON file.
@@ -56,22 +60,27 @@ Run the package tests:
 go test -race ./pkg/notify
 ```
 
-The package and CLI tests render deterministic cards, verify redaction and
-validation, exercise dry-run and fake-transport delivery, reject insecure
+The package, CLI, and panel tests render deterministic cards, verify redaction
+and validation, exercise dry-run and fake-transport delivery, reject insecure
 webhook URLs and non-public resolved addresses, and prove single-use/expiry/
-role checks on the confirmation handle contract. They perform no real network
-requests.
+role, CSRF, explicit confirmation, outbox dedupe, and audit behavior on the
+confirmation contract. `hack/panel-browser-check.py` also exercises the full
+scan-preview-confirm-replay-expire browser flow on loopback. None of these
+tests performs a real network export.
 
 ## Activation boundary
 
 1. Real delivery requires owner approval and deployment configuration from
    environment variables or a Kubernetes Secret; no webhook URL or credential
    may be placed in source, examples, tests, panel JavaScript, or QR content.
-2. The alert model and card template are ready for a future notification worker or
-   panel confirmation endpoint, but this round adds no panel write route and no
-   background alert dispatcher.
-3. The panel confirmation page and POST confirmation route remain deferred
-   until a write-operation ADR approves permissions, audit, idempotency,
-   CSRF/session protection, rate limits, and rollback.
-4. A real Feishu send test, secret rotation drill, egress policy validation, and
-   cluster deployment remain owner-gated and unrun.
+2. The alert model, card template, outbox, and narrow panel confirmation
+   endpoint per ADR 0041 are implemented. The panel CLI always uses the
+   dry-run sender and exposes no webhook URL flag; no background alert
+   dispatcher is added.
+3. All panel routes other than `POST /alerts/confirm` remain read-only; GPU,
+   lease, admission, and configuration writes are still absent. The
+   confirmation route requires `-confirmation-file`, `-alert-outbox`, and
+   `-operations-log` distinct paths and fails closed when they are absent.
+4. A real Feishu send test, secret rotation drill, egress policy validation,
+   confirmation rate limiting under a multi-client deployment, and cluster
+   deployment remain owner-gated and unrun.

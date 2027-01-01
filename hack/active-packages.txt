@@ -2,7 +2,7 @@
 # lease path, the admission/extender entry points, the reference simulation,
 # the single-node experiment baseline tool (timer-baseline), the active-loop
 # synthetic experiment, the active multi-card deterministic model experiment,
-# the active failure matrix, the active loopback load experiment, the four
+# the active failure matrix, the active loopback load experiment, the five
 # core-library deterministic model experiments, the observer lease agent, and
 # the contract surface.
 # Root packages outside this list are named in hack/active-packages-excluded.txt.
@@ -18,6 +18,7 @@
 ./experiments/active-load
 ./experiments/active-loop
 ./experiments/active-multicard
+./experiments/active-optimization
 ./experiments/active-regional-plan
 ./experiments/active-role-placement
 ./experiments/single-node/timer-baseline

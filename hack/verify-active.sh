@@ -46,5 +46,6 @@ if (( ${#build_packages[@]} > 0 )); then
   "$go_bin" build "${build_packages[@]}"
 fi
 "$go_bin" test -race "${packages[@]}"
+bash hack/verify-active-experiments.sh
 
 echo "verify-active: ${#packages[@]} active package(s) formatted, vetted, built, and tested with race"

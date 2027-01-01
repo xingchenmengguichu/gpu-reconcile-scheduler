@@ -40,6 +40,7 @@ not_in_nav: |
   experiments/active-loop/README.md
   experiments/active-lifecycle/README.md
   experiments/active-multicard/README.md
+  experiments/active-optimization/README.md
   experiments/single-node/README.md
   experiments/single-node/RESULTS.md
   experiments/single-node/platform-limited/README.md
@@ -182,6 +183,7 @@ nav:
           - "0038: Capacity ledger storage and regional controller contract": docs/adr/0038-capacity-ledger-storage-and-controller-contract.md
           - "0039: Read-only operations console and local role visibility": docs/adr/0039-read-only-operations-console-and-local-rbac.md
           - "0040: Alert templates, outbox, and QR confirmation contract": docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md
+          - "0041: Narrow panel alert-confirmation endpoint": docs/adr/0041-panel-alert-confirmation-endpoint.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
