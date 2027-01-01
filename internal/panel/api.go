@@ -205,14 +205,28 @@ type catalogWire struct {
 	Catalog *catalog.Snapshot `json:"catalog"`
 }
 
+type catalogFilter struct {
+	Node   string `json:"node,omitempty"`
+	Zone   string `json:"zone,omitempty"`
+	Status string `json:"status,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	Limit  int    `json:"limit"`
+	Offset int    `json:"offset"`
+}
+
 type catalogResponse struct {
-	Available         bool                 `json:"available"`
-	State             string               `json:"state,omitempty"`
-	Message           string               `json:"message,omitempty"`
-	GeneratedAtMillis int64                `json:"generated_at_millis"`
-	Entries           []catalog.Entry      `json:"entries"`
-	Differences       []catalog.Difference `json:"differences"`
-	Summary           *catalog.Summary     `json:"summary,omitempty"`
+	Available          bool                 `json:"available"`
+	State              string               `json:"state,omitempty"`
+	Message            string               `json:"message,omitempty"`
+	GeneratedAtMillis  int64                `json:"generated_at_millis"`
+	Filters            catalogFilter        `json:"filters"`
+	TotalEntries       int                  `json:"total_entries"`
+	MatchedEntries     int                  `json:"matched_entries"`
+	Entries            []catalog.Entry      `json:"entries"`
+	TotalDifferences   int                  `json:"total_differences"`
+	MatchedDifferences int                  `json:"matched_differences"`
+	Differences        []catalog.Difference `json:"differences"`
+	Summary            *catalog.Summary     `json:"summary,omitempty"`
 }
 
 type auditEvent struct {
@@ -309,6 +323,10 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleEvents(w, r)
 	case path == "/api/components":
 		s.handleComponents(w, r)
+	case path == "/api/operations":
+		s.handleOperations(w, r)
+	case strings.HasPrefix(path, "/api/operations/"):
+		s.handleOperationDetail(w, r)
 	default:
 		writeJSONError(w, r, http.StatusNotFound, "not_found", "unknown API path")
 	}
@@ -833,8 +851,60 @@ func (s *Server) handleCards(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
-	if _, err := parseQuery(r); err != nil {
+	values, err := parseQuery(r, "node", "zone", "status", "kind", "limit", "offset")
+	if err != nil {
 		writeJSONError(w, r, http.StatusBadRequest, "invalid_query", err.Error())
+		return
+	}
+	filter := catalogFilter{
+		Node:   strings.TrimSpace(queryValue(values, "node")),
+		Zone:   strings.TrimSpace(queryValue(values, "zone")),
+		Status: strings.TrimSpace(queryValue(values, "status")),
+		Kind:   strings.TrimSpace(queryValue(values, "kind")),
+		Limit:  100,
+	}
+	if filter.Limit <= 0 {
+		filter.Limit = 100
+	}
+	if filter.Limit > 500 {
+		filter.Limit = 500
+	}
+	if raw := queryValue(values, "limit"); raw != "" {
+		parsed, parseErr := strconv.Atoi(raw)
+		if parseErr != nil || parsed < 1 || parsed > 500 {
+			writeJSONError(w, r, http.StatusBadRequest, "invalid_limit", "limit must be an integer between 1 and 500")
+			return
+		}
+		filter.Limit = parsed
+	}
+	if raw := queryValue(values, "offset"); raw != "" {
+		parsed, parseErr := strconv.Atoi(raw)
+		if parseErr != nil || parsed < 0 {
+			writeJSONError(w, r, http.StatusBadRequest, "invalid_offset", "offset must be a non-negative integer")
+			return
+		}
+		filter.Offset = parsed
+	}
+	for label, value := range map[string]string{"node": filter.Node, "zone": filter.Zone, "status": filter.Status, "kind": filter.Kind} {
+		if len(value) > maxFilterBytes || strings.ContainsAny(value, "\x00\r\n") {
+			writeJSONError(w, r, http.StatusBadRequest, "invalid_filter", fmt.Sprintf("%s is invalid", label))
+			return
+		}
+	}
+	switch filter.Status {
+	case "", catalog.StatusOK, catalog.StatusStale, catalog.StatusMissingDeclared, catalog.StatusMissingMeasured, catalog.StatusConflict:
+	default:
+		writeJSONError(w, r, http.StatusBadRequest, "invalid_status", "status must be ok, stale, missing_declared, missing_measured, or conflict")
+		return
+	}
+	switch filter.Kind {
+	case "", catalog.DifferenceConflictingSample, catalog.DifferenceUUIDMismatch, catalog.DifferencePCIMismatch,
+		catalog.DifferenceOwnerMismatch, catalog.DifferenceZoneMismatch, catalog.DifferenceDuplicateUUID,
+		catalog.DifferenceDuplicatePCI, catalog.DifferenceStaleDeclared, catalog.DifferenceStaleMeasured,
+		catalog.DifferenceMissingDeclared, catalog.DifferenceMissingMeasured,
+		catalog.DifferenceMeasuredExceedsLease, catalog.DifferenceLeaseExceedsMeasured, catalog.DifferenceOrphanLease:
+	default:
+		writeJSONError(w, r, http.StatusBadRequest, "invalid_kind", "kind is not a known catalog difference kind")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.timeout)
@@ -851,6 +921,9 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 			State:             state,
 			Message:           message,
 			GeneratedAtMillis: nowMillis,
+			Filters:           filter,
+			Entries:           []catalog.Entry{},
+			Differences:       []catalog.Difference{},
 		})
 		return
 	}
@@ -876,13 +949,62 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	if generatedAt <= 0 {
 		generatedAt = nowMillis
 	}
+	matchedEntries := make([]catalog.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if filter.Node != "" && entry.Node != filter.Node {
+			continue
+		}
+		if filter.Zone != "" && entry.Zone != filter.Zone {
+			continue
+		}
+		if filter.Status != "" && entry.Status != filter.Status {
+			continue
+		}
+		matchedEntries = append(matchedEntries, entry)
+	}
+	allowedCards := make(map[string]struct{}, len(matchedEntries))
+	for _, entry := range matchedEntries {
+		allowedCards[entry.Cluster+"\x00"+entry.Node+"\x00"+entry.CardID] = struct{}{}
+	}
+	matchedDifferences := make([]catalog.Difference, 0, len(differences))
+	for _, difference := range differences {
+		if filter.Node != "" && difference.Node != filter.Node {
+			continue
+		}
+		if filter.Zone != "" {
+			if difference.CardID == "" {
+				continue
+			}
+			if _, present := allowedCards[difference.Cluster+"\x00"+difference.Node+"\x00"+difference.CardID]; !present {
+				continue
+			}
+		}
+		if filter.Kind != "" && difference.Kind != filter.Kind {
+			continue
+		}
+		matchedDifferences = append(matchedDifferences, difference)
+	}
+	offset := filter.Offset
+	if offset > len(matchedEntries) {
+		offset = len(matchedEntries)
+	}
+	end := offset + filter.Limit
+	if end > len(matchedEntries) {
+		end = len(matchedEntries)
+	}
+	pagedEntries := append([]catalog.Entry{}, matchedEntries[offset:end]...)
 	summary := snapshot.Summary
 	writeJSON(w, r, http.StatusOK, catalogResponse{
-		Available:         true,
-		GeneratedAtMillis: generatedAt,
-		Entries:           entries,
-		Differences:       differences,
-		Summary:           &summary,
+		Available:          true,
+		GeneratedAtMillis:  generatedAt,
+		Filters:            filter,
+		TotalEntries:       len(entries),
+		MatchedEntries:     len(matchedEntries),
+		Entries:            pagedEntries,
+		TotalDifferences:   len(differences),
+		MatchedDifferences: len(matchedDifferences),
+		Differences:        matchedDifferences,
+		Summary:            &summary,
 	})
 }
 
@@ -1098,9 +1220,13 @@ func (s *Server) handleComponents(w http.ResponseWriter, r *http.Request) {
 	}
 	wait.Wait()
 	readyCount := 0
-	for _, result := range results {
-		if result.Ready {
+	redactErrors := requestIdentity(r).redactComponentError()
+	for index := range results {
+		if results[index].Ready {
 			readyCount++
+		}
+		if redactErrors {
+			results[index].Error = ""
 		}
 	}
 	writeJSON(w, r, http.StatusOK, componentsResponse{

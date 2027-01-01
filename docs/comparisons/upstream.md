@@ -30,6 +30,23 @@ version, upgrade policy, compatibility matrix, and fallback boundary.
 | HAMi | GPU virtualization, sharing, device plugin, and scheduler extender | Whole-card multi-GPU reconciliation and occupancy contracts first | Fractional/vGPU virtualization, MIG, or HAMi compatibility |
 | Volcano | Batch scheduler, gang scheduling, queues, preemption, and DRA-claim-aware gang behavior | PD paired placement/lifecycle model and reconciliation/lease contract | A batch scheduler, queue replacement, or same-workload win |
 
+## Operator, RBAC, and alerting design notes (2027-01-01)
+
+Local operator design borrows conventions without claiming compatibility:
+Kubernetes RBAC and audit records separate authenticated identity from object
+access; this repository implements a local file-backed `viewer`/`operator`/
+`admin` visibility matrix and read-only audit/operation views, while leaving
+OIDC, multi-tenancy, and Kubernetes object authorization to an owner-approved
+external integration. Alertmanager-style webhook ingestion and outbox retries
+inform the local notification contract; the Feishu adapter uses a versioned
+message-card template, explicit allowed-host validation, dry-run/fake
+transports, and no real send by default. The QR flow follows a capability-link
+pattern: the code contains only a short-lived single-use action handle; an
+authenticated confirmation view and explicit confirmation remain required
+before any future write endpoint can enqueue delivery. These are local
+engineering contracts, not claims of parity with Kubernetes, Alertmanager, or
+Feishu production deployments.
+
 ## Same-workload status
 
 Not run. The fixed workload, configurations, metrics, and procedure are in [the comparison protocol](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/upstream-comparison/README.md). The result table stays empty until the runs exist; do not cite a win over HAMi or Volcano before then.

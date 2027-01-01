@@ -88,6 +88,28 @@
     <button type="button" id="refresh-button" class="button">Refresh</button>
   </div>
 </header>
+<form id="catalog-filters" class="filters" autocomplete="off">
+  <label>Node
+    <input id="catalog-node-filter" type="text" placeholder="e.g. node-a">
+  </label>
+  <label>Zone
+    <input id="catalog-zone-filter" type="text" placeholder="e.g. zone-a">
+  </label>
+  <label>Status
+    <select id="catalog-status-filter">
+      <option value="">All statuses</option>
+      <option value="ok">ok</option>
+      <option value="stale">stale</option>
+      <option value="missing_declared">missing_declared</option>
+      <option value="missing_measured">missing_measured</option>
+      <option value="conflict">conflict</option>
+    </select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="button">Apply filters</button>
+    <button type="button" id="catalog-clear-filters" class="button button-secondary">Clear</button>
+  </div>
+</form>
 <p class="updated">Last updated (UTC): <span id="last-updated">—</span></p>
 <div id="page-status" class="status-region" role="status" aria-live="polite"></div>
 <p id="catalog-summary" class="summary-line"></p>
@@ -169,6 +191,60 @@
 <p class="updated">Last updated (UTC): <span id="last-updated">—</span> · <span id="events-page-info"></span></p>
 <div id="page-status" class="status-region" role="status" aria-live="polite"></div>
 <div id="events-table"></div>
+{{end}}
+
+{{define "operations"}}
+<header class="page-head">
+  <div>
+    <h1>{{.Heading}}</h1>
+    <p class="page-description">{{.Description}}</p>
+  </div>
+  <div class="page-actions">
+    <label class="toggle"><input type="checkbox" id="auto-refresh"> Auto-refresh (15 s)</label>
+    <button type="button" id="refresh-button" class="button">Refresh</button>
+  </div>
+</header>
+<form id="operations-filters" class="filters" autocomplete="off">
+  <label>Source
+    <select id="operations-source-filter">
+      <option value="">All sources</option>
+      <option value="api">api</option>
+      <option value="cli">cli</option>
+    </select>
+  </label>
+  <label>Status
+    <select id="operations-status-filter">
+      <option value="">All statuses</option>
+      <option value="ok">ok</option>
+      <option value="error">error</option>
+      <option value="denied">denied</option>
+      <option value="unavailable">unavailable</option>
+    </select>
+  </label>
+  <label>Page size
+    <select id="operations-limit">
+      <option value="25">25</option>
+      <option value="50" selected>50</option>
+      <option value="100">100</option>
+    </select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="button">Apply filters</button>
+    <button type="button" id="operations-clear-filters" class="button button-secondary">Clear</button>
+    <button type="button" id="operations-prev" class="button button-secondary">Newer</button>
+    <button type="button" id="operations-next" class="button button-secondary">Older</button>
+  </div>
+</form>
+<p class="updated">Last updated (UTC): <span id="last-updated">—</span> · <span id="operations-page-info"></span></p>
+<div id="page-status" class="status-region" role="status" aria-live="polite"></div>
+<div id="operations-table"></div>
+<section id="operation-detail" class="detail-panel" hidden aria-labelledby="operation-detail-title">
+  <div class="detail-head">
+    <h2 id="operation-detail-title">Operation details</h2>
+    <button type="button" id="close-operation-detail" class="button button-secondary">Close</button>
+  </div>
+  <div id="operation-detail-content"></div>
+</section>
 {{end}}
 
 {{define "notfound"}}

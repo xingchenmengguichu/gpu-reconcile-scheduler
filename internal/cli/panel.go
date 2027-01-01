@@ -86,6 +86,8 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	tokenEnv := fs.String("token-env", "ADMISSION_TOKEN", "environment variable holding the admission read_only bearer token")
 	tokenFile := fs.String("token-file", "", "file containing the admission read_only bearer token; takes precedence over -token-env")
 	caFile := fs.String("ca", "", "optional PEM CA bundle for an https admission or component URL")
+	rbacFile := fs.String("rbac-file", "", "optional local RBAC JSON file with SHA-256 password hashes; enables Basic auth and role visibility")
+	operationsLog := fs.String("operations-log", "", "optional append-only JSONL local CLI operation log shown on the Operations page")
 	var componentArgs panelComponentFlags
 	fs.Var(&componentArgs, "component", "readiness target as name=url; repeatable; polls <url>/readyz")
 	timeout := fs.Duration("timeout", 5*time.Second, "upstream request timeout; must be > 0")
@@ -144,6 +146,8 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	*caFile = cleanCLIPath(*caFile)
 	*tokenFile = cleanCLIPath(*tokenFile)
+	*rbacFile = cleanCLIPath(*rbacFile)
+	*operationsLog = cleanCLIPath(*operationsLog)
 	if *caFile != "" && !hasHTTPS {
 		fmt.Fprintln(stderr, "panel: -ca requires an https -admission-url or https component URL")
 		return 2
@@ -154,11 +158,13 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	server, err := panel.New(panel.Config{
-		AdmissionURL: admissionValue,
-		Token:        token,
-		CAFile:       *caFile,
-		Components:   components,
-		Timeout:      *timeout,
+		AdmissionURL:      admissionValue,
+		Token:             token,
+		CAFile:            *caFile,
+		Components:        components,
+		Timeout:           *timeout,
+		RBACFile:          *rbacFile,
+		OperationsLogPath: *operationsLog,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "panel: %v\n", err)

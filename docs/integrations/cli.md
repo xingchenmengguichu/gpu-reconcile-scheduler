@@ -26,6 +26,9 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | `recover` | Restore a lease journal against a telemetry snapshot, reclaim idle leases, and save the post-reclaim journal. |
 | `serve` | Serve the single-writer, journal-backed admission HTTP API (lifecycle, status, metrics, caller identity, idempotency, audit log). |
 | `status` | Read active-loop admission readiness and lease status over `GET /readyz` and `GET /status` (read-only). |
+| `catalog` | Read admission catalog reconciliation with node/zone/status/kind filters, entry pagination, table or JSON output, and optional operation logging (read-only). |
+| `operations` | `operations list` or `operations show` reads bounded local CLI operation records and output logs (read-only). |
+| `alerts` | Render local alert cards, create/preview/confirm single-use QR handles, and exercise dry-run outbox delivery; no network sender is exposed. |
 | `version` | Print the build version (`-json` for JSON). |
 
 ## Examples
@@ -44,6 +47,10 @@ go run ./cmd/gpu-reconcile-scheduler backup restore -input ./backup -journal ./l
 go run ./cmd/gpu-reconcile-scheduler recover -journal ./leases.json -snapshot ./snapshot.json -idle-after 5m
 go run ./cmd/gpu-reconcile-scheduler serve -journal ./leases.json -telemetry-snapshot ./snapshot.json -addr=:8080
 go run ./cmd/gpu-reconcile-scheduler status -admission-url=http://127.0.0.1:8080
+go run ./cmd/gpu-reconcile-scheduler catalog -admission-url=http://127.0.0.1:8080 -node=node-a -json
+go run ./cmd/gpu-reconcile-scheduler operations list -operations-log=./operations.jsonl
+go run ./cmd/gpu-reconcile-scheduler alerts render -file ./alert.json
+go run ./cmd/gpu-reconcile-scheduler alerts request -file ./alert.json -confirmation-file ./confirmations.json -confirm-base https://panel.example
 go run ./cmd/gpu-reconcile-scheduler version
 ```
 

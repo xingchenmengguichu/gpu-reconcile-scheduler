@@ -21,9 +21,9 @@ operator kubeconfig.
 
 ```bash
 go test -count=1 ./experiments/active-multicard
-go test -count=1 ./experiments/active-loop ./experiments/active-faults
+go test -count=1 ./experiments/active-loop ./experiments/active-faults ./experiments/active-lifecycle
 go test -count=1 ./experiments/active-catalog ./experiments/active-capacity-ledger ./experiments/active-regional-plan ./experiments/active-role-placement
-go test -count=1 ./pkg/...
+go test -count=1 ./pkg/... ./internal/operations
 make demo
 bash test/e2e/local/run.sh
 bash experiments/single-node/env/test_preflight.sh
@@ -53,9 +53,12 @@ bash experiments/single-node/env/test_preflight.sh
 - `python hack/panel-browser-check.py` runs the optional read-only panel
   browser regression over loopback synthetic processes, including desktop and
   mobile pages, semantic accessibility, CSP, token non-disclosure, empty,
-  degraded, unauthorized, and stale-response checks. It needs local Python
-  Playwright with Chromium and prints a skip when Playwright is absent; it is
-  not a required CI context.
+  degraded, unauthorized, Operations, catalog filters, and stale-response
+  checks. It needs local Python Playwright with Chromium and prints a skip when
+  Playwright is absent; it is not a required CI context.
+- `go test -race ./pkg/notify` checks alert templates, outbox dry-run/fake
+  delivery, Feishu URL/host validation, and single-use QR confirmation handles
+  without real network calls. It is local deterministic model evidence only.
 
 Experiment runners write their default CSV and summary paths inside the
 repository. Use a temporary directory when you do not want to modify the

@@ -38,6 +38,7 @@ not_in_nav: |
   skills/**/*.md
   skills/*.md
   experiments/active-loop/README.md
+  experiments/active-lifecycle/README.md
   experiments/active-multicard/README.md
   experiments/single-node/README.md
   experiments/single-node/RESULTS.md
@@ -65,6 +66,7 @@ nav:
       - "Experiment methodology": docs/architecture/experiment-methodology.md
       - "First principles": docs/architecture/first-principles.md
       - "Formal contract": docs/architecture/formal-contract.md
+      - "Design contributions, models, and data structures": docs/architecture/innovation-and-algorithms.md
       - "Frozen historical contract extensions": docs/architecture/formal-contract-frozen.md
       - "Lease state machine": docs/architecture/lease-state-machine.md
       - "Mathematical model of the active core": docs/architecture/math-model.md
@@ -94,6 +96,8 @@ nav:
       - "Related work and contract comparison": docs/comparisons/related-work.md
       - "Upstream comparison": docs/comparisons/upstream.md
   - Operations:
+      - "Alert templates and QR confirmation": docs/operations/alerts.md
+      - "Cluster go-live readiness": docs/operations/cluster-readiness.md
       - "Alerting": docs/operations/alerting.md
       - "API stability policy": docs/operations/api-stability.md
       - "Admission audit log": docs/operations/audit-log.md
@@ -105,7 +109,7 @@ nav:
       - "Operator console": docs/operations/control-panel.md
       - "Gap register": docs/operations/gap-register.md
       - "Local testing packs": docs/operations/local-testing.md
-      - "Read-only admission panel": docs/operations/panel.md
+      - "Read-only operations panel": docs/operations/panel.md
       - "Maintenance": docs/operations/maintenance.md
       - "Metrics": docs/operations/metrics.md
       - "Observability stack": docs/operations/observability.md
@@ -176,6 +180,8 @@ nav:
           - "0036: Virtual GPU catalog reconciliation": docs/adr/0036-virtual-catalog-reconciliation.md
           - "0037: Read-only catalog projection": docs/adr/0037-read-only-catalog-projection.md
           - "0038: Capacity ledger storage and regional controller contract": docs/adr/0038-capacity-ledger-storage-and-controller-contract.md
+          - "0039: Read-only operations console and local role visibility": docs/adr/0039-read-only-operations-console-and-local-rbac.md
+          - "0040: Alert templates, outbox, and QR confirmation contract": docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

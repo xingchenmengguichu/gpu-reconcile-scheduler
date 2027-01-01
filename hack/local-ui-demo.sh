@@ -291,10 +291,19 @@ EOF
 api_post "$owner_curl" "/reserve" "$tmp/reserve-pending.json" "$tmp/reserve-pending.out"
 grep -Fq '"state":"pending"' "$tmp/reserve-pending.out" || fail "pending lease did not reach pending"
 
+operations_log="$tmp/operations.jsonl"
+"$bin" catalog \
+  -admission-url "http://$serve_addr" \
+  -token-file "$token_file" \
+  -operations-log "$operations_log" \
+  -actor local-demo \
+  -role operator >"$tmp/catalog-cli.txt"
+
 "$bin" panel \
   -listen "$panel_addr" \
   -admission-url "http://$serve_addr" \
   -token-file "$token_file" \
+  -operations-log "$operations_log" \
   -component "admission=http://$serve_addr" \
   -timeout 5s >"$tmp/panel.log" 2>&1 &
 panel_pid=$!
@@ -327,6 +336,13 @@ fi
 if ! check_view_available topology; then
   exit 1
 fi
+if ! check_view_available operations; then
+  exit 1
+fi
+curl -fsS "http://$panel_addr/api/operations" >"$tmp/operations.json"
+grep -Fq '"source":"cli"' "$tmp/operations.json" || fail "operations did not include the CLI catalog record"
+grep -Fq '"action":"catalog.query"' "$tmp/operations.json" || fail "operations did not include the CLI catalog action"
+grep -Fq '"source":"api"' "$tmp/operations.json" || fail "operations did not include API audit records"
 curl -fsS "http://$panel_addr/api/catalog" >"$tmp/catalog.json"
 grep -Fq '"total":3' "$tmp/catalog.json" || fail "catalog did not report 3 cards"
 curl -fsS "http://$panel_addr/api/topology" >"$tmp/topology.json"
