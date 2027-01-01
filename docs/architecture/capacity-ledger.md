@@ -74,9 +74,11 @@ local lease.
 
 The library and coordinator are in-memory deterministic models. They do not
 provide persistence, crash recovery, a network protocol, cross-cluster
-transport, authentication, or HA. A future regional/global controller needs a
-separate ADR with a concrete storage contract, fencing, retention, and
-owner-gated validation.
+transport, authentication, or HA. A proposed storage, schema, controller, and
+retention contract is recorded in
+[ADR 0038](../adr/0038-capacity-ledger-storage-and-controller-contract.md);
+it is not adopted and adds no dependency, service, or deployment. A future
+controller needs owner approval of that contract and owner-gated validation.
 
 Local verification:
 
