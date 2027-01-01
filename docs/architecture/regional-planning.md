@@ -60,7 +60,10 @@ planner cannot silently overwrite local state.
 ## Boundaries and verification
 
 No distributed transport, persistent storage, leader election, multi-region
-deployment, or HA is provided. Verification:
+deployment, or HA is provided. A proposed controller, storage, transport, and
+recovery contract is recorded in
+[ADR 0038](../adr/0038-capacity-ledger-storage-and-controller-contract.md);
+it is not adopted. Verification:
 
 ```bash
 go test -race ./pkg/regionalplan
