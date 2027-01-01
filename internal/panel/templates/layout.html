@@ -16,10 +16,10 @@
     <span class="brand-mark" aria-hidden="true">GR</span>
     <div>
       <p class="brand-name">GPU reconcile scheduler</p>
-      <p class="brand-sub">Read-only admission panel</p>
+      <p class="brand-sub">Local operations panel</p>
     </div>
   </div>
-  <span class="badge badge-readonly">Read-only</span>
+  <span class="badge badge-readonly">Read-only data</span>
 </header>
 <nav class="site-nav" aria-label="Panel pages">
   <a href="/overview"{{if eq .Page "overview"}} class="active" aria-current="page"{{end}}>Overview</a>
@@ -40,10 +40,11 @@
 {{else if eq .Content "components"}}{{template "components" .}}
 {{else if eq .Content "events"}}{{template "events" .}}
 {{else if eq .Content "operations"}}{{template "operations" .}}
+{{else if eq .Content "alerts-confirm"}}{{template "alerts-confirm" .}}
 {{else}}{{template "notfound" .}}{{end}}
 </main>
 <footer class="site-footer">
-  <p>Read-only view. No write actions, no lease changes, and no configuration changes. The admission token stays on the server. Role: <span id="panel-role">{{.Role}}</span>.</p>
+  {{if eq .Page "alerts-confirm"}}<p>Alert confirmation queues one alert in the local outbox after authentication, role validation, template preview, and explicit confirmation. It cannot change GPU, lease, or admission state. The admission token stays on the server. Role: <span id="panel-role">{{.Role}}</span>.</p>{{else}}<p>Read-only admission view. No lease or configuration changes. The admission token stays on the server. Role: <span id="panel-role">{{.Role}}</span>.</p>{{end}}
 </footer>
 </body>
 </html>{{end}}

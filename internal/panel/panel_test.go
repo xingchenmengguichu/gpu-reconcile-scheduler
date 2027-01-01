@@ -542,11 +542,15 @@ func TestEmbeddedAssetsAvoidHTMLInjection(t *testing.T) {
 	js := string(appJS)
 	for _, forbidden := range []string{
 		"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
-		"Authorization", "Bearer", "localStorage", "sessionStorage", "method: 'POST'", `method: "POST"`,
+		"Authorization", "Bearer", "localStorage", "sessionStorage", `method: "PUT"`, `method: "PATCH"`, `method: "DELETE"`,
 	} {
 		if strings.Contains(js, forbidden) {
 			t.Errorf("app.js contains forbidden pattern %q", forbidden)
 		}
+	}
+	postMethods := strings.Count(js, `method: 'POST'`) + strings.Count(js, `method: "POST"`)
+	if postMethods != 1 || !strings.Contains(js, `postForm('/alerts/confirm'`) {
+		t.Errorf("app.js must use exactly one POST helper targeting /alerts/confirm; got %d POST methods", postMethods)
 	}
 	for _, required := range []string{
 		"textContent", "method: 'GET'", "fetchJSON", "URLSearchParams",

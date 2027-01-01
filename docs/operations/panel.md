@@ -1,18 +1,22 @@
-# Read-only operations panel
+# Local operations panel
 
-The `panel` subcommand serves an optional read-only admission and operations
+The `panel` subcommand serves an optional local operations and admission
 panel from the same binary and container image as the other commands. It has
-its own listener, embedded static pages, and GET-only JSON endpoints backed by
-the admission API, an optional local CLI operation log, and configured
-component readiness probes.
+its own listener, embedded static pages, GET JSON endpoints backed by the
+admission API, an optional local CLI operation log, and configured component
+readiness probes, plus one narrow authenticated alert-confirmation form.
 
 The panel is not the [legacy operator console](control-panel.md). The legacy
 console stays frozen in the compatibility `extender` mode. The panel has no
-write routes, no configuration editor, no lease actions, no OIDC or
-multi-tenant access model, and no claim-grade evidence role. It reports
-data from configured read-only sources; the admission server remains the
-lease and identity authority. See [ADR 0039](../adr/0039-read-only-operations-console-and-local-rbac.md)
-for the operations and local RBAC contract.
+configuration editor, GPU/lease/admission write action, OIDC or multi-tenant
+access model, and no claim-grade evidence role. Its only write route is
+`POST /alerts/confirm`, which consumes one short-lived QR handle and queues one
+credential-free alert in a local outbox after authentication, role validation,
+target/template preview, and explicit confirmation; the default sender is
+dry-run. See [ADR 0039](../adr/0039-read-only-operations-console-and-local-rbac.md),
+[ADR 0040](../adr/0040-alert-templates-outbox-and-qr-confirmation.md), and
+[ADR 0041](../adr/0041-panel-alert-confirmation-endpoint.md). The admission
+server remains the lease and identity authority.
 
 ## Pages
 
@@ -26,16 +30,31 @@ for the operations and local RBAC contract.
 | Components | `/components` | Readiness, HTTP status, latency, and bounded error summary for each configured component. | milliseconds |
 | Events / Audit | `/events` | Read-only audit-event tail, newest first, with page-size and offset controls and explicit empty or unavailable states. | count, UTC |
 | Operations | `/operations` | Read-only API audit records merged with bounded CLI operation records, filters by source/status, pagination, and bounded output details. | count, UTC |
+| Alert confirmation | `/alerts/confirm?action=<handle>` | Authenticated, role-checked target and Feishu template preview, single-use expiry display, explicit confirmation checkbox, and dry-run outbox result. Not linked from navigation; reached from a QR confirmation URL. | count, UTC |
 
-Every page has its own title, heading, description, and navigation entry. The
-pages use light and dark color schemes, stack controls on narrow viewports, and
-respect `prefers-reduced-motion`. The navigation contains no write action.
+Every page has its own title, heading, description, and navigation entry except
+the direct-link Alert confirmation page. The pages use light and dark color
+schemes, stack controls on narrow viewports, and respect
+`prefers-reduced-motion`. The navigation contains no write action.
 
 ## API
 
-The panel serves GET-only JSON endpoints. Other methods, including POST, PUT,
-PATCH, and DELETE, return `405` with `Allow: GET, HEAD`. The panel has no
-mutation route and no arbitrary upstream proxy route.
+The panel serves GET JSON endpoints and one narrow POST route. Every method or
+path other than `GET`/`HEAD` and `POST /alerts/confirm` returns `405`; mutation
+methods on `/alerts/confirm` return `405` with `Allow: GET, HEAD, POST`. The
+panel has no arbitrary upstream proxy route.
+
+`POST /alerts/confirm` accepts only bounded
+`application/x-www-form-urlencoded` forms with exactly `action`, `csrf_token`,
+and `confirmation=confirm`. It requires authentication, role rank at least the
+handle's `required_role`, a same-origin `Origin`/`Sec-Fetch-Site` check, a
+valid HMAC CSRF token bound to the handle and actor, and a live single-use
+handle. Success consumes the handle, queues one alert under its effective
+dedupe key, flushes the local outbox (dry-run by default), appends an audit
+record, and returns the alert ID, idempotency key, outbox state, and delivered
+and failed attempt counts. `GET` never consumes a handle, queues an alert, or
+sends network traffic. Error responses use `400`, `401`, `403`, `404`, `409`
+(already used), `410` (expired), `413`, `415`, `500`, or `503`.
 
 | Endpoint | Behavior |
 |---|---|
@@ -49,6 +68,8 @@ mutation route and no arbitrary upstream proxy route.
 | `GET /api/components` | Probes each configured `<component-url>/readyz` in parallel and returns status, latency, and a bounded error summary in configured order; viewer role receives no component error text. |
 | `GET /api/operations?source=&status=&role=&actor=&scope=&action=&target=&limit=&offset=` | Merges admission audit events (`api`) and the optional local CLI operation log (`cli`), applies server-side role visibility, filters, and returns newest-first pages. |
 | `GET /api/operations/{id}` | Returns one visible operation record with bounded output; viewer role is denied and admin-role records are hidden from operator. |
+| `GET /api/alerts/confirmation?action=<handle>` | Returns the normalized alert target, required role, idempotency key, expiry, deterministic Feishu card preview, and CSRF token when confirmation is enabled and the role is sufficient; `503` when disabled, `404`/`410`/`409` for unknown/expired/used handles. |
+| `POST /alerts/confirm` | Consumes one handle after authentication, role, CSRF, origin, and explicit form checks; queues and flushes one idempotent local outbox alert; appends a bounded audit record. |
 | `GET /healthz` | Reports panel process liveness only; upstream state appears on the pages. |
 
 When admission returns `404` or `403` for `GET /cards`, `GET /catalog`, or
@@ -71,7 +92,9 @@ upstream request with `-timeout` and the request context.
 | `-component` | repeatable | Readiness target as `name=url`; the panel polls `<url>/readyz` without credentials. |
 | `-timeout` | `5s` | Upstream request timeout; must be greater than zero. |
 | `-rbac-file` | empty | Optional local RBAC JSON file with named users, roles, and per-user salted PBKDF2-HMAC-SHA256 verifiers (`password_salt`, `password_hash`, optional `password_iterations`); enables HTTP Basic authentication and server-side role visibility. |
-| `-operations-log` | empty | Optional append-only JSONL local CLI operation log read by the Operations page. |
+| `-operations-log` | empty | Append-only JSONL operation and audit log read by the Operations page; required when alert confirmation is enabled so preview/confirm/denied attempts are audited. |
+| `-confirmation-file` | empty | Optional short-lived single-use alert confirmation store; requires `-alert-outbox` and `-operations-log` with distinct paths. |
+| `-alert-outbox` | empty | Optional local alert outbox path flushed after confirmation; requires `-confirmation-file` and `-operations-log`. The panel CLI has no webhook URL flag and uses the dry-run sender. |
 
 The panel accepts no token flag. Prefer a token file with mode `0600` or an
 environment variable over process arguments. The token value is held by the
@@ -93,10 +116,44 @@ The role is enforced before response serialization:
 | `operator` | All read-only pages and APIs including Events / Audit and operation detail with bounded output; records recorded with role `admin` are hidden. |
 | `admin` | All read-only pages and APIs including records recorded with role `admin`. |
 
-RBAC is a local single-host visibility control, not OIDC, multi-tenancy, or an
-internet-facing authentication gateway. Keep the panel on loopback or behind an
-external authenticating proxy; the admission bearer token is configured
-separately and never reaches the browser.
+Alert confirmation uses the same identity/role boundary: preview and confirm
+require role rank at least the handle's `required_role` (`viewer < operator <
+admin`), and the legacy mode without `-rbac-file` behaves as `operator` for
+read routes and confirmation. A viewer cannot preview or confirm an
+operator-required alert. RBAC is a local single-host visibility control, not
+OIDC, multi-tenancy, or an internet-facing authentication gateway. Keep the
+panel on loopback or behind an external authenticating proxy; the admission
+bearer token is configured separately and never reaches the browser.
+
+## Alert confirmation flow
+
+1. An operator generates a handle with `gpu-reconcile-scheduler alerts request
+   -file alert.json -confirmation-file <path> -confirm-base <panel-url>` and
+   renders the returned `confirmation_url` as a QR code. The URL contains only
+   `/alerts/confirm?action=<opaque-handle>`; no admission token, webhook
+   secret, session cookie, or long-lived credential is present.
+2. The authenticated user opens the URL. The panel fetches the stored preview
+   and rendered card, shows target scope, alert fields, expiry, required role,
+   idempotency key, and template JSON, and keeps the confirm button disabled
+   until the explicit consent checkbox is selected.
+3. Submitting the form consumes the handle once, queues one alert in the local
+   outbox under its dedupe key, flushes with the configured sender (nil
+   dry-run by default), and appends an audit record. Replay, expiry, wrong
+   role, cross-origin requests, invalid CSRF, and missing confirmation are
+   rejected and audited.
+
+Enable it explicitly:
+
+```bash
+gpu-reconcile-scheduler panel -admission-url http://127.0.0.1:8080 \
+  -rbac-file rbac.json -operations-log operations.jsonl \
+  -confirmation-file confirmations.json -alert-outbox alert-outbox.json
+```
+
+The confirmation store, outbox, and operations log must be distinct paths;
+combined with `-rbac-file` and loopback binding this keeps the default
+read-only posture. Real Feishu delivery still requires an owner-approved
+deployment and Secret configuration, not a panel flag.
 
 ## CLI operation log
 
@@ -159,12 +216,21 @@ uses loopback only, generates tokens in memory, removes temporary files and
 processes on exit, and redacts error output.
 
 The script also verifies the catalog filters, Operations page and bounded
-detail log, and a separate local-Basic RBAC instance where viewer, operator,
-and admin sessions see different operation records and viewer cannot open
-Events / Audit or operation detail. Local acceptance on 2027-01-01 passed the
-desktop, mobile, state, unauthorized, stale-response, catalog, Operations, and
-RBAC checks against synthetic loopback data. This records browser behavior for
-the read-only panel only; it is not a security certification, claim-grade
+detail log, a separate local-Basic RBAC instance where viewer, operator, and
+admin sessions see different operation records and viewer cannot open Events /
+Audit or operation detail, and the alert confirmation flow.
+
+The confirmation checks cover unauthenticated/viewer rejection, target and
+template preview, disabled-before-consent confirmation, explicit operator
+confirm, dry-run outbox message, audit records, replay rejection,
+expired-handle rejection, mobile preview semantics, CSRF-bound POST form
+shape, and token non-disclosure in pages, requests, outbox, confirmation store,
+and audit log.
+
+Local acceptance on 2027-01-01 passed all desktop, mobile, state,
+unauthorized, stale-response, catalog, Operations, RBAC, and
+alert-confirmation browser checks against synthetic loopback data. This records
+browser behavior only; it is not a security certification, claim-grade
 evidence, or cluster validation.
 
 ## Chart deployment
@@ -179,9 +245,9 @@ panel -listen=:8080 -admission-url=http://<admission-service>:8080 -token-env=AD
 `ADMISSION_TOKEN` comes from the credentials Secret and holds a `read_only`
 caller token. The panel container serves plain HTTP inside the cluster on port
 `8080`; probes can use `GET /healthz`. The chart does not yet render an
-operations-log volume, an RBAC credential file, or Feishu/alert Secrets; those
-new features remain local/default-off engineering and must be mounted or
-approved separately before a target-cluster trial. Forward the port to a local
+operations-log volume, an RBAC credential file, confirmation/outbox files, or
+Feishu/alert Secrets; those features remain local/default-off engineering and
+must be mounted or approved separately before a target-cluster trial. Forward the port to a local
 browser:
 
 ```bash

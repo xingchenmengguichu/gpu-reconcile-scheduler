@@ -1,0 +1,17 @@
+runner=experiments/active-optimization
+evidence_class=deterministic_model
+claim_grade=false
+seed=20270101
+scenarios=3
+rows=79
+checks=79
+failures=0
+scenario_catalog_duplicate_index_checks=40
+scenario_catalog_duplicate_index_failures=0
+scenario_operations_filter_index_checks=24
+scenario_operations_filter_index_failures=0
+scenario_ledger_idempotency_index_checks=15
+scenario_ledger_idempotency_index_failures=0
+csv_sha256=3b483ea7f75d623f90e2ee6a6d08f2b10ca0464ad376093c1dc646588a13471b
+repeat_matches=true
+criteria=pass

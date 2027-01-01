@@ -190,7 +190,7 @@ func (identity Identity) pageAllowed(page string) bool {
 	}
 	if identity.Role == RoleViewer {
 		switch page {
-		case "overview", "leases", "cards", "catalog", "topology", "components", "operations":
+		case "overview", "leases", "cards", "catalog", "topology", "components", "operations", "alerts-confirm":
 			return true
 		default:
 			return false
@@ -215,7 +215,7 @@ func (identity Identity) apiAllowed(path string) bool {
 	switch {
 	case path == "/api/overview", path == "/api/leases", strings.HasPrefix(path, "/api/leases/"),
 		path == "/api/cards", path == "/api/catalog", path == "/api/topology",
-		path == "/api/components", path == "/api/operations":
+		path == "/api/components", path == "/api/operations", path == "/api/alerts/confirmation":
 		return true
 	default:
 		return false

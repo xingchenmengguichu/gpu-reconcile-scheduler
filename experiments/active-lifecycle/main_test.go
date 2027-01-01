@@ -12,10 +12,10 @@ import (
 )
 
 const (
-	frozenCSVSHA256       = "942a2db23d12f9ad1faebd1190e21ea8861714b3502e6fcae030fdf14af1b6a4"
-	frozenSummarySHA256   = "e7b39cffffdf44ad87b882bef7a62d1b584d810589dcbb986d7c38a20a0b3adf"
-	expectedRowCount      = 211
-	expectedScenarioCount = 5
+	frozenCSVSHA256       = "617e9637ad1d29f24066c52d3058ff122b8f9a1afb4622537a69a2bc911b0707"
+	frozenSummarySHA256   = "64537a36eb9ad4187961e660c721e7f7191e062e1834d77e16dabb8c8631c214"
+	expectedRowCount      = 270
+	expectedScenarioCount = 7
 )
 
 func TestActiveLifecycleDeterminismAndPins(t *testing.T) {
@@ -75,9 +75,9 @@ func TestActiveLifecycleDeterminismAndPins(t *testing.T) {
 		"evidence_class=deterministic_lifecycle\n",
 		"claim_grade=false\n",
 		"seed=20270101\n",
-		"scenarios=5\n",
-		"rows=211\n",
-		"checks=211\n",
+		"scenarios=7\n",
+		"rows=270\n",
+		"checks=270\n",
 		"failures=0\n",
 		"criteria=pass\n",
 	} {
@@ -109,6 +109,28 @@ func TestActiveLifecycleDeterminismAndPins(t *testing.T) {
 	assertLifecycleMetric(t, firstRows, scenarioRoleGroupLedger, "role_group", "all_evidence_hold_policy_holds_capacity", 1)
 	assertLifecycleMetric(t, firstRows, scenarioRoleGroupLedger, "role_group", "compensate_releases_once", 1)
 	assertLifecycleMetric(t, firstRows, scenarioRoleGroupLedger, "capacity_ledger", "free_cards_after_release", 2)
+	assertLifecycleMetric(t, firstRows, scenarioRoleGroupLedger, "capacity_ledger", "compensate_replay_idempotent", 1)
+	assertLifecycleMetric(t, firstRows, scenarioRoleGroupLedger, "capacity_ledger", "free_cards_after_compensate", 2)
+	assertLifecycleMetric(t, firstRows, scenarioRoleGroupLedger, "capacity_ledger", "ledger_verifies_after_compensate", 1)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "setup", "active_leases", 3)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "setup", "distinct_cards", 3)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "setup", "distinct_nodes", 2)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "catalog_before", "entries", 3)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "catalog_before", "distinct_zones", 2)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "release_card_a", "duplicate_release_rejected", 1)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "release_card_a", "capacity_returned_mib", 1024)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "release_card_a", "other_active_leases", 2)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "catalog_after", "card_a_lease_memory_mib", 0)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "restart", "live_leases", 2)
+	assertLifecycleMetric(t, firstRows, scenarioMulticardZone, "restart", "released_state_preserved", 1)
+	for _, arm := range []string{rollbackArmClaimFailed, rollbackArmActivateFail, rollbackArmBindConflict, rollbackArmDuplicate} {
+		assertLifecycleMetric(t, firstRows, scenarioDRARollback, arm, "rollback_aborted", 1)
+		assertLifecycleMetric(t, firstRows, scenarioDRARollback, arm, "live_leases_after_rollback", 0)
+		assertLifecycleMetric(t, firstRows, scenarioDRARollback, arm, "card_selectable_after_rollback", 1)
+	}
+	assertLifecycleMetric(t, firstRows, scenarioDRARollback, rollbackArmActivateFail, "activation_rejected_without_pod_uid", 1)
+	assertLifecycleMetric(t, firstRows, scenarioDRARollback, rollbackArmBindConflict, "conflicting_bind_rejected", 1)
+	assertLifecycleMetric(t, firstRows, scenarioDRARollback, rollbackArmDuplicate, "duplicate_claim_rejected", 1)
 
 	records, err := csv.NewReader(bytes.NewReader(firstCSV)).ReadAll()
 	if err != nil {

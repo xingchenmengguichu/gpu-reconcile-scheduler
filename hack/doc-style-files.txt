@@ -50,5 +50,6 @@ docs/architecture/catalog-reconciliation.md
 docs/architecture/innovation-and-algorithms.md
 docs/adr/0039-read-only-operations-console-and-local-rbac.md
 docs/adr/0040-alert-templates-outbox-and-qr-confirmation.md
+docs/adr/0041-panel-alert-confirmation-endpoint.md
 docs/operations/alerts.md
 docs/operations/cluster-readiness.md

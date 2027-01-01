@@ -162,6 +162,43 @@
     });
   }
 
+  function postForm(url, values) {
+    return fetch(url, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8'
+      },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: values.toString()
+    }).then(function (response) {
+      return response.text().then(function (body) {
+        var data = null;
+        if (body) {
+          try {
+            data = JSON.parse(body);
+          } catch (error) {
+            data = null;
+          }
+        }
+        if (!response.ok) {
+          var message = 'Request failed with HTTP ' + response.status;
+          if (data && (data.message || data.error)) {
+            message = data.message || data.error;
+          }
+          var failure = new Error(message);
+          failure.status = response.status;
+          throw failure;
+        }
+        if (data === null) {
+          throw new Error('Response was not valid JSON');
+        }
+        return data;
+      });
+    });
+  }
+
   function beginRequest() {
     state.generation += 1;
     if (state.controller) {
@@ -1175,6 +1212,133 @@
     loadOperations();
   }
 
+  function buildAlertTarget(alert) {
+    var details = create('dl', 'detail-grid');
+    appendDefinition(details, 'Alert ID', alert.id);
+    appendDefinition(details, 'Type', alert.type);
+    appendDefinition(details, 'Severity', alert.severity);
+    appendDefinition(details, 'Status', alert.status);
+    appendDefinition(details, 'Source', alert.source);
+    appendDefinition(details, 'Cluster', alert.cluster || '—');
+    appendDefinition(details, 'Region', alert.region || '—');
+    appendDefinition(details, 'Zone', alert.zone || '—');
+    appendDefinition(details, 'Node', alert.node || '—');
+    appendDefinition(details, 'Card', alert.card_id || '—');
+    appendDefinition(details, 'Lease', alert.lease_id || '—');
+    appendDefinition(details, 'Observed (UTC)', formatTimestamp(alert.observed_at_millis));
+    appendDefinition(details, 'Runbook', alert.runbook_ref || '—');
+    appendDefinition(details, 'Summary', alert.summary);
+    appendDefinition(details, 'Detail', alert.detail || '—');
+    return details;
+  }
+
+  function submitAlertConfirmation(previewState, statusNode, consent, confirmButton, resultNode) {
+    if (!consent || !consent.checked || previewState.submitting) {
+      return;
+    }
+    previewState.submitting = true;
+    consent.disabled = true;
+    confirmButton.disabled = true;
+    setLoading(statusNode, 'Confirming alert…');
+    var values = new URLSearchParams();
+    values.set('action', previewState.handle);
+    values.set('csrf_token', previewState.csrfToken);
+    values.set('confirmation', 'confirm');
+    postForm('/alerts/confirm', values).then(function (data) {
+      if (resultNode) {
+        clearNode(resultNode);
+        resultNode.appendChild(create('p', 'notice notice-ok', data.message || 'Alert confirmed.'));
+        var details = create('dl', 'detail-grid');
+        appendDefinition(details, 'Status', data.status);
+        appendDefinition(details, 'Alert ID', data.alert_id);
+        appendDefinition(details, 'Idempotency key', data.idempotency_key);
+        appendDefinition(details, 'Outbox state', data.outbox_state || '—');
+        appendDefinition(details, 'Outbox enqueued', data.outbox_enqueued ? 'yes' : 'no');
+        appendDefinition(details, 'Delivered', formatNumber(data.delivered));
+        appendDefinition(details, 'Failed', formatNumber(data.failed));
+        resultNode.appendChild(details);
+      }
+      setStatus(statusNode, 'ok', 'Alert confirmed.');
+      confirmButton.textContent = 'Confirmed';
+    }).catch(function (error) {
+      previewState.submitting = false;
+      consent.disabled = false;
+      confirmButton.disabled = false;
+      var message = error && error.message ? error.message : 'request failed';
+      setStatus(statusNode, 'error', 'Confirmation failed: ' + message);
+    });
+  }
+
+  function initAlertConfirmation() {
+    var statusNode = byId('page-status');
+    var previewSection = byId('confirmation-preview');
+    var templateSection = byId('confirmation-template-section');
+    var actionsSection = byId('confirmation-actions');
+    var targetNode = byId('confirmation-target');
+    var templateNode = byId('confirmation-template');
+    var consent = byId('confirmation-consent');
+    var confirmButton = byId('confirmation-confirm');
+    var resultNode = byId('confirmation-result');
+    var handle = new URLSearchParams(window.location.search).get('action') || '';
+    if (!handle) {
+      setStatus(statusNode, 'error', 'Missing confirmation action handle.');
+      return;
+    }
+    var previewState = { handle: handle, csrfToken: '', submitting: false };
+    setLoading(statusNode, 'Loading alert confirmation preview…');
+    fetchJSON('/api/alerts/confirmation?action=' + encodeURIComponent(handle)).then(function (data) {
+      var alert = data.alert || {};
+      previewState.csrfToken = data.csrf_token || '';
+      if (targetNode) {
+        clearNode(targetNode);
+        targetNode.appendChild(buildAlertTarget(alert));
+      }
+      if (byId('confirmation-expires')) {
+        byId('confirmation-expires').textContent = formatTimestamp(data.expires_at_millis);
+      }
+      if (byId('confirmation-required-role')) {
+        byId('confirmation-required-role').textContent = textValue(data.required_role);
+      }
+      if (byId('confirmation-template-version')) {
+        byId('confirmation-template-version').textContent = textValue(data.template_version);
+      }
+      if (byId('confirmation-idempotency-key')) {
+        byId('confirmation-idempotency-key').textContent = textValue(data.idempotency_key);
+      }
+      if (templateNode) {
+        templateNode.textContent = JSON.stringify(data.template || {}, null, 2);
+      }
+      if (previewSection) {
+        previewSection.hidden = false;
+      }
+      if (templateSection) {
+        templateSection.hidden = false;
+      }
+      if (actionsSection) {
+        actionsSection.hidden = false;
+      }
+      if (consent) {
+        consent.checked = false;
+        consent.disabled = false;
+        consent.addEventListener('change', function () {
+          if (confirmButton) {
+            confirmButton.disabled = !consent.checked || previewState.submitting || !previewState.csrfToken;
+          }
+        });
+      }
+      if (confirmButton) {
+        confirmButton.disabled = true;
+        confirmButton.addEventListener('click', function () {
+          submitAlertConfirmation(previewState, statusNode, consent, confirmButton, resultNode);
+        });
+      }
+      setStatus(statusNode, 'ok', '');
+    }).catch(function (error) {
+      var message = error && error.message ? error.message : 'request failed';
+      setStatus(statusNode, 'error', 'Could not load confirmation preview: ' + message);
+    });
+  }
+
   function initLeases() {
     var form = byId('lease-filters');
     if (form) {
@@ -1263,6 +1427,8 @@
       initEvents();
     } else if (page === 'operations') {
       initOperations();
+    } else if (page === 'alerts-confirm') {
+      initAlertConfirmation();
     }
   }
 

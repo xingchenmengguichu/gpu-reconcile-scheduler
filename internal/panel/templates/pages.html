@@ -247,6 +247,36 @@
 </section>
 {{end}}
 
+{{define "alerts-confirm"}}
+<header class="page-head">
+  <div>
+    <h1>{{.Heading}}</h1>
+    <p class="page-description">{{.Description}}</p>
+  </div>
+</header>
+<p class="updated">Expires (UTC): <span id="confirmation-expires">—</span> · Required role: <span id="confirmation-required-role">—</span> · Template: <span id="confirmation-template-version">—</span></p>
+<div id="page-status" class="status-region" role="status" aria-live="polite"></div>
+<section id="confirmation-preview" class="panel-section" hidden aria-labelledby="confirmation-target-title">
+  <h2 id="confirmation-target-title">Alert target</h2>
+  <div id="confirmation-target"></div>
+</section>
+<section id="confirmation-template-section" class="panel-section" hidden aria-labelledby="confirmation-template-title">
+  <h2 id="confirmation-template-title">Template preview</h2>
+  <p class="section-description">Deterministic Feishu interactive card rendered from the stored credential-free alert. No message is sent before explicit confirmation.</p>
+  <pre id="confirmation-template" class="log-output"></pre>
+</section>
+<section id="confirmation-actions" class="panel-section" hidden aria-labelledby="confirmation-actions-title">
+  <h2 id="confirmation-actions-title">Explicit confirmation</h2>
+  <p class="section-description">Confirming consumes this single-use handle, queues one alert in the local outbox under its idempotency key, and appends an audit record. The default panel sender is dry-run and makes no network request.</p>
+  <p class="section-description">Idempotency key: <span id="confirmation-idempotency-key">—</span></p>
+  <label class="toggle"><input type="checkbox" id="confirmation-consent"> I confirm the alert target and template preview are correct</label>
+  <div class="filter-actions">
+    <button type="button" id="confirmation-confirm" class="button" disabled>Confirm alert</button>
+  </div>
+  <div id="confirmation-result" aria-live="polite"></div>
+</section>
+{{end}}
+
 {{define "notfound"}}
 <header class="page-head">
   <div>

@@ -1,6 +1,7 @@
-// Package panel implements the read-only admission panel: a small HTTP
-// server that serves embedded static pages and GET-only JSON endpoints backed
-// by the admission API and configured component readiness probes.
+// Package panel implements the local operations panel: a small HTTP server
+// that serves embedded static pages and admission read-only JSON endpoints
+// backed by the admission API and component readiness probes. The only write
+// route is the authenticated, CSRF-protected alert confirmation endpoint.
 package panel
 
 import (
@@ -12,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/notify"
 )
 
 const (
@@ -25,9 +28,13 @@ type Component struct {
 	URL  string
 }
 
-// Config configures a read-only panel server. The admission bearer token is
-// held by the server process and is sent only to the configured admission
-// base URL; it is never returned to a browser or written to a log.
+// Config configures a local panel server. Admission data views are read-only;
+// the only write-capable route is the authenticated, CSRF-protected alert
+// confirmation endpoint, enabled only when ConfirmationFile,
+// AlertOutboxPath, and OperationsLogPath are all configured. The admission
+// bearer token is held by the server process and is sent only to the
+// configured admission base URL; it is never returned to a browser or written
+// to a log.
 type Config struct {
 	AdmissionURL      string
 	Token             string
@@ -36,6 +43,12 @@ type Config struct {
 	Timeout           time.Duration
 	RBACFile          string
 	OperationsLogPath string
+	ConfirmationFile  string
+	AlertOutboxPath   string
+	// AlertSender is an optional local outbox sender. Nil records dry-run
+	// delivery without network access. CLI wiring always leaves it nil; tests
+	// inject fake senders to verify idempotent delivery without external calls.
+	AlertSender notify.Sender
 	// Now overrides the panel clock in tests. Nil uses time.Now.
 	Now func() time.Time
 }

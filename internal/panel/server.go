@@ -2,6 +2,7 @@ package panel
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/x509"
 	"embed"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/notify"
 )
 
 //go:embed static/* templates/*
@@ -28,7 +31,7 @@ const (
 	basicChallengeHeader = "WWW" + "-Authenticate"
 )
 
-// Server is the read-only panel HTTP handler.
+// Server is the local operations panel HTTP handler.
 type Server struct {
 	admissionBase     *url.URL
 	token             string
@@ -40,6 +43,10 @@ type Server struct {
 	pages             *template.Template
 	rbac              *RBAC
 	operationsLogPath string
+	confirmationFile  string
+	alertOutbox       *notify.Outbox
+	alertCSRFKey      []byte
+	auditSequence     uint64
 }
 
 type componentTarget struct {
@@ -112,6 +119,12 @@ var pageSpecs = map[string]pageSpec{
 		description: "Read-only API and CLI operation records with bounded output logs. Visibility is filtered by the authenticated local role.",
 		content:     "operations",
 	},
+	"alerts-confirm": {
+		title:       "Alert confirmation",
+		heading:     "Alert confirmation",
+		description: "Authenticated single-use alert confirmation. Review the target and Feishu template preview, then explicitly confirm to queue one idempotent dry-run alert in the local outbox.",
+		content:     "alerts-confirm",
+	},
 }
 
 // New validates cfg and builds a panel server.
@@ -182,6 +195,29 @@ func New(cfg Config) (*Server, error) {
 	if now == nil {
 		now = time.Now
 	}
+	operationsLogPath := cleanPanelPath(cfg.OperationsLogPath)
+	confirmationFile := cleanPanelPath(cfg.ConfirmationFile)
+	alertOutboxPath := cleanPanelPath(cfg.AlertOutboxPath)
+	if confirmationFile != "" || alertOutboxPath != "" {
+		if confirmationFile == "" || alertOutboxPath == "" || operationsLogPath == "" {
+			return nil, fmt.Errorf("alert confirmation requires -confirmation-file, -alert-outbox, and -operations-log")
+		}
+		if confirmationFile == alertOutboxPath || confirmationFile == operationsLogPath || alertOutboxPath == operationsLogPath {
+			return nil, fmt.Errorf("alert confirmation file, alert outbox, and operations log must be distinct paths")
+		}
+	}
+	var alertOutbox *notify.Outbox
+	var alertCSRFKey []byte
+	if confirmationFile != "" {
+		alertOutbox, err = notify.NewOutbox(alertOutboxPath, cfg.AlertSender)
+		if err != nil {
+			return nil, fmt.Errorf("alert outbox: %w", err)
+		}
+		alertCSRFKey = make([]byte, 32)
+		if _, err := rand.Read(alertCSRFKey); err != nil {
+			return nil, fmt.Errorf("alert confirmation CSRF key: %w", err)
+		}
+	}
 	return &Server{
 		admissionBase:     admissionBase,
 		token:             cfg.Token,
@@ -192,11 +228,14 @@ func New(cfg Config) (*Server, error) {
 		now:               now,
 		pages:             pages,
 		rbac:              rbac,
-		operationsLogPath: cleanPanelPath(cfg.OperationsLogPath),
+		operationsLogPath: operationsLogPath,
+		confirmationFile:  confirmationFile,
+		alertOutbox:       alertOutbox,
+		alertCSRFKey:      alertCSRFKey,
 	}, nil
 }
 
-// Handler returns the read-only panel handler.
+// Handler returns the local panel handler.
 func (s *Server) Handler() http.Handler {
 	return s
 }
@@ -212,7 +251,8 @@ func (s *Server) nowMillis() int64 {
 	return s.now().UnixMilli()
 }
 
-// ServeHTTP serves pages, embedded assets, and GET-only JSON endpoints.
+// ServeHTTP serves pages, embedded assets, read-only JSON endpoints, and the
+// narrow alert confirmation POST endpoint.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w, r)
 	defer func() {
@@ -224,16 +264,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRaw(w, r, http.StatusInternalServerError, "text/plain; charset=utf-8", []byte("internal server error\n"))
 		}
 	}()
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		if isAPIPath(r.URL.Path) {
-			writeJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "this panel is read-only; only GET and HEAD are allowed")
+	path := r.URL.Path
+	confirmationPath := path == "/alerts/confirm"
+	confirmationPost := confirmationPath && r.Method == http.MethodPost
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !confirmationPost {
+		allow := "GET, HEAD"
+		if confirmationPath {
+			allow = "GET, HEAD, POST"
+		}
+		w.Header().Set("Allow", allow)
+		if isAPIPath(path) {
+			writeJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "this method is not allowed on the panel")
 			return
 		}
-		writeRaw(w, r, http.StatusMethodNotAllowed, "text/plain; charset=utf-8", []byte("method not allowed; this panel is read-only\n"))
+		writeRaw(w, r, http.StatusMethodNotAllowed, "text/plain; charset=utf-8", []byte("method not allowed\n"))
 		return
 	}
-	path := r.URL.Path
 	if s.rbac != nil && path != "/healthz" {
 		identity, ok := s.rbac.Authenticate(r)
 		if !ok {
@@ -248,6 +294,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(withIdentity(r.Context(), identity))
 	}
 	identity := requestIdentity(r)
+	if confirmationPath {
+		if confirmationPost {
+			s.handleAlertConfirmationPost(w, r, identity)
+			return
+		}
+		if !identity.pageAllowed("alerts-confirm") {
+			writeRaw(w, r, http.StatusForbidden, "text/plain; charset=utf-8", []byte("forbidden\n"))
+			return
+		}
+		s.servePage(w, r, "alerts-confirm")
+		return
+	}
 	if isAPIPath(path) && !identity.apiAllowed(path) {
 		writeJSONError(w, r, http.StatusForbidden, "forbidden", "the authenticated role cannot read this record")
 		return

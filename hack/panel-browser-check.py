@@ -97,6 +97,12 @@ class PanelStack:
         reader_token: str,
         rbac_users: dict,
         lease_details: dict,
+        alert_confirmation_path: str,
+        alert_outbox_path: str,
+        alert_operations_path: str,
+        alert_confirmation_handle: str,
+        alert_confirmation_url: str,
+        alert_expired_handle: str,
     ):
         self.panel_url = panel_url
         self.wrong_panel_url = wrong_panel_url
@@ -104,6 +110,12 @@ class PanelStack:
         self.reader_token = reader_token
         self.rbac_users = rbac_users
         self.lease_details = lease_details
+        self.alert_confirmation_path = alert_confirmation_path
+        self.alert_outbox_path = alert_outbox_path
+        self.alert_operations_path = alert_operations_path
+        self.alert_confirmation_handle = alert_confirmation_handle
+        self.alert_confirmation_url = alert_confirmation_url
+        self.alert_expired_handle = alert_expired_handle
 
 
 def check(condition: bool, message: str) -> None:
@@ -504,6 +516,77 @@ def local_panel_stack():
             + "\n",
             encoding="utf-8",
         )
+        confirmation_path = temp_path / "alert-confirmations.json"
+        alert_outbox_path = temp_path / "alert-outbox.json"
+
+        def request_alert_confirmation(alert_id: str, ttl: str) -> tuple[str, str]:
+            alert_path = temp_path / f"{alert_id}.json"
+            write_private_file(
+                alert_path,
+                json.dumps(
+                    {
+                        "id": alert_id,
+                        "type": "stale_telemetry",
+                        "severity": "warning",
+                        "status": "firing",
+                        "source": "catalog",
+                        "cluster": "local",
+                        "region": "region-local",
+                        "zone": "zone-a",
+                        "node": "node-a",
+                        "card_id": "node-a/card-gpu0",
+                        "observed_at_millis": now_millis - 1000,
+                        "summary": "Browser confirmation alert " + alert_id,
+                        "detail": "Stale telemetry detected for node-a/card-gpu0",
+                        "runbook_ref": "docs/operations/runbook.md#stale-card",
+                    }
+                ),
+            )
+            request = subprocess.run(
+                [
+                    str(binary),
+                    "alerts",
+                    "request",
+                    "-file",
+                    str(alert_path),
+                    "-confirmation-file",
+                    str(confirmation_path),
+                    "-required-role",
+                    "operator",
+                    "-ttl",
+                    ttl,
+                    "-confirm-base",
+                    rbac_panel_url,
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if request.returncode != 0:
+                detail = redact((request.stderr or request.stdout or "").strip(), reader_token)[-600:]
+                raise RuntimeError("alerts request failed: " + detail)
+            payload = json.loads(request.stdout)
+            return payload["handle"], payload["confirmation_url"]
+
+        alert_handle, alert_url = request_alert_confirmation("alert-browser-confirm-1", "5m")
+        alert_expired_handle, expired_url = request_alert_confirmation("alert-browser-expired-1", "1ms")
+        parsed_alert_url = urllib.parse.urlsplit(alert_url)
+        parsed_expired_url = urllib.parse.urlsplit(expired_url)
+        check(
+            parsed_alert_url.path == "/alerts/confirm"
+            and parsed_alert_url.netloc == urllib.parse.urlsplit(rbac_panel_url).netloc
+            and set(urllib.parse.parse_qs(parsed_alert_url.query, keep_blank_values=True)) == {"action"}
+            and urllib.parse.parse_qs(parsed_alert_url.query)["action"] == [alert_handle],
+            "alerts request built an unexpected confirmation URL",
+        )
+        check(
+            parsed_expired_url.path == "/alerts/confirm"
+            and set(urllib.parse.parse_qs(parsed_expired_url.query, keep_blank_values=True)) == {"action"},
+            "alerts request built an unexpected expired confirmation URL",
+        )
+        for value in (alert_url, expired_url, alert_handle, alert_expired_handle):
+            assert_token_absent(value, reader_token, "alerts request output")
 
         admission_log = temp_path / "admission.log"
         panel_log = temp_path / "panel.log"
@@ -656,6 +739,10 @@ def local_panel_stack():
                     str(rbac_path),
                     "-operations-log",
                     str(rbac_operations_path),
+                    "-confirmation-file",
+                    str(confirmation_path),
+                    "-alert-outbox",
+                    str(alert_outbox_path),
                     "-timeout",
                     "5s",
                 ],
@@ -683,6 +770,12 @@ def local_panel_stack():
                 reader_token=reader_token,
                 rbac_users={role: {"username": rbac_users[role], "password": rbac_passwords[role]} for role in rbac_users},
                 lease_details=lease_details,
+                alert_confirmation_path=str(confirmation_path),
+                alert_outbox_path=str(alert_outbox_path),
+                alert_operations_path=str(rbac_operations_path),
+                alert_confirmation_handle=alert_handle,
+                alert_confirmation_url=alert_url,
+                alert_expired_handle=alert_expired_handle,
             )
         finally:
             for process in reversed(processes):
@@ -763,6 +856,24 @@ def check_http_surface(panel_url: str, reader_token: str, lease_id: str) -> None
     check(overview.get("lease_counts", {}).get("live") == 2, "overview did not report two live leases")
     check(overview.get("lease_counts", {}).get("terminal") == 1, "overview did not report one terminal lease")
 
+    status, headers, body = http_request(panel_url + "/alerts/confirm")
+    check(status == 200, f"GET /alerts/confirm status = {status}, want 200")
+    check("text/html" in headers.get("content-type", ""), "GET /alerts/confirm is not HTML")
+    for expected_fragment in [
+        "Alert confirmation",
+        "confirmation-consent",
+        "confirmation-confirm",
+        "Template preview",
+    ]:
+        check(expected_fragment in body, f"GET /alerts/confirm is missing {expected_fragment!r}")
+    assert_token_absent(body, reader_token, "GET /alerts/confirm document")
+    status, headers, body = http_request(
+        panel_url + "/api/alerts/confirmation?action=missing",
+        headers={"Accept": "application/json"},
+    )
+    check(status == 503, f"GET disabled confirmation API status = {status}, want 503")
+    assert_token_absent(body, reader_token, "disabled confirmation API response")
+
     read_only_methods = [
         ("POST", "/api/cards"),
         ("PUT", "/api/catalog"),
@@ -774,6 +885,14 @@ def check_http_surface(panel_url: str, reader_token: str, lease_id: str) -> None
         check(status == 405, f"{method} {path} status = {status}, want 405")
         check(headers.get("allow") == "GET, HEAD", f"{method} {path} Allow = {headers.get('allow')!r}")
         assert_token_absent(body, reader_token, f"{method} {path} response body")
+    status, headers, body = http_request(
+        panel_url + "/alerts/confirm",
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        body=b"action=missing",
+    )
+    check(status == 503, f"POST disabled confirmation status = {status}, want 503")
+    assert_token_absent(body, reader_token, "disabled confirmation POST response")
 
 
 class PageMonitor:
@@ -787,6 +906,7 @@ class PageMonitor:
         self.responses: list[dict] = []
         self.allow_resource_errors = False
         self.allow_basic_auth = False
+        self.allow_confirmation_post = False
 
     def attach(self, page) -> None:
         page.on("pageerror", self._on_page_error)
@@ -857,7 +977,29 @@ class PageMonitor:
                 request["url"].startswith(self.allowed_base + "/") or request["url"] == self.allowed_base,
                 f"{scenario} made an external request to {request['url']}",
             )
-            check(request["method"] == "GET", f"{scenario} made non-GET browser request {request['method']} {path}")
+            confirmation_post = (
+                self.allow_confirmation_post
+                and request["method"] == "POST"
+                and path == "/alerts/confirm"
+            )
+            if confirmation_post:
+                headers = request["headers"]
+                content_type = headers.get("content-type", "")
+                check(
+                    content_type.startswith("application/x-www-form-urlencoded"),
+                    f"{scenario} confirmation POST content type = {content_type!r}",
+                )
+                form = urllib.parse.parse_qs(request["post_data"], keep_blank_values=True)
+                check(
+                    set(form) == {"action", "csrf_token", "confirmation"}
+                    and len(form["csrf_token"]) == 1
+                    and form["csrf_token"][0] != ""
+                    and form["action"][0] != ""
+                    and form["confirmation"] == ["confirm"],
+                    f"{scenario} confirmation POST form is incomplete",
+                )
+            else:
+                check(request["method"] == "GET", f"{scenario} made non-GET browser request {request['method']} {path}")
             headers = request["headers"]
             if self.allow_basic_auth:
                 authorization = headers.get("authorization", "")
@@ -948,6 +1090,7 @@ async def check_page_semantics(
     scenario: str,
     *,
     requires_table: bool = True,
+    active_nav: bool = True,
 ) -> dict:
     information = await page.evaluate(
         """() => {
@@ -1023,10 +1166,16 @@ async def check_page_semantics(
     check(information["navLinks"] == 8, f"{scenario} nav link count = {information['navLinks']}")
     check(information["headerCount"] == 1, f"{scenario} top-level header count = {information['headerCount']}")
     check(information["footerCount"] == 1, f"{scenario} top-level footer count = {information['footerCount']}")
-    check(
-        information["currentLinks"] == [{"href": path, "text": NAV_LABELS[page_key]}],
-        f"{scenario} current nav link = {information['currentLinks']!r}",
-    )
+    if active_nav:
+        check(
+            information["currentLinks"] == [{"href": path, "text": NAV_LABELS[page_key]}],
+            f"{scenario} current nav link = {information['currentLinks']!r}",
+        )
+    else:
+        check(
+            information["currentLinks"] == [],
+            f"{scenario} confirmation page unexpectedly has a current nav link: {information['currentLinks']!r}",
+        )
     check(information["statusRole"] == "status", f"{scenario} status role is missing")
     check(information["statusLive"] == "polite", f"{scenario} status live region is missing")
     check(not information["duplicateIds"], f"{scenario} has duplicate IDs: {information['duplicateIds']}")
@@ -1688,12 +1837,303 @@ async def scenario_rbac_visibility(browser, stack: PanelStack) -> None:
     print("panel-browser-check: RBAC visibility passed")
 
 
+async def scenario_alert_confirmation(browser, stack: PanelStack) -> None:
+    operator = stack.rbac_users["operator"]
+    viewer = stack.rbac_users["viewer"]
+    operator_credentials = {"username": operator["username"], "password": operator["password"]}
+    viewer_credentials = {"username": viewer["username"], "password": viewer["password"]}
+    operator_header = {
+        "Authorization": "Basic "
+        + base64.b64encode(f"{operator['username']}:{operator['password']}".encode("utf-8")).decode("ascii")
+    }
+    viewer_header = {
+        "Authorization": "Basic "
+        + base64.b64encode(f"{viewer['username']}:{viewer['password']}".encode("utf-8")).decode("ascii")
+    }
+    handle = stack.alert_confirmation_handle
+    preview_api = stack.rbac_panel_url + "/api/alerts/confirmation?action=" + urllib.parse.quote(handle, safe="")
+    confirm_page_url = stack.alert_confirmation_url
+
+    status, headers, body = http_request(preview_api)
+    check(status == 401, f"unauthenticated confirmation preview status = {status}, want 401")
+    check(headers.get("www-authenticate", "").startswith("Basic "), "unauthenticated preview lacks Basic challenge")
+    status, _, body = http_request(preview_api, headers=viewer_header)
+    check(status == 403, f"viewer confirmation preview status = {status}, want 403")
+    assert_token_absent(body, stack.reader_token, "viewer confirmation preview response")
+    check(handle not in body, "viewer confirmation preview leaked the handle")
+
+    # Viewer browser view: the page loads but the preview is rejected by role.
+    context, page, monitor = await open_page(
+        browser,
+        stack.rbac_panel_url,
+        stack.reader_token,
+        viewport={"width": 1280, "height": 920},
+        color_scheme="light",
+        http_credentials=viewer_credentials,
+    )
+    monitor.allow_basic_auth = True
+    monitor.allow_resource_errors = True
+    try:
+        await page.goto(confirm_page_url, wait_until="domcontentloaded")
+        await wait_for_selector_text(page, "#page-status", "cannot view this alert confirmation")
+        await assert_status(page, "cannot view this alert confirmation", "notice-error", "viewer confirmation page")
+        check(not await page.locator("#confirmation-actions").is_visible(), "viewer sees confirmation actions")
+        content = await page.content()
+        check(handle not in content, "viewer confirmation page rendered the action handle in HTML")
+        assert_token_absent(content, stack.reader_token, "viewer confirmation page")
+        await monitor.assert_clean(page, "viewer alert confirmation")
+    finally:
+        await context.close()
+
+    # Mobile operator preview verifies responsive semantics without consuming.
+    context, page, monitor = await open_page(
+        browser,
+        stack.rbac_panel_url,
+        stack.reader_token,
+        viewport={"width": 390, "height": 844},
+        color_scheme="dark",
+        http_credentials=operator_credentials,
+    )
+    monitor.allow_basic_auth = True
+    try:
+        await page.goto(confirm_page_url, wait_until="domcontentloaded")
+        await wait_for_selector_text(page, "#confirmation-template", '"interactive"')
+        await wait_for_selector_ready(page, "#confirmation-confirm")
+        await assert_status(page, "", None, "mobile confirmation preview")
+        await check_page_semantics(
+            page,
+            "alerts-confirm",
+            "/alerts/confirm",
+            "Alert confirmation",
+            "Alert confirmation",
+            "mobile alert confirmation",
+            requires_table=False,
+            active_nav=False,
+        )
+        content = await page.content()
+        check(handle not in content, "mobile confirmation page rendered the action handle in HTML")
+        assert_token_absent(content, stack.reader_token, "mobile confirmation page")
+        await monitor.assert_clean(page, "mobile alert confirmation")
+    finally:
+        await context.close()
+
+    # Desktop operator explicit confirmation and dry-run outbox delivery.
+    context, page, monitor = await open_page(
+        browser,
+        stack.rbac_panel_url,
+        stack.reader_token,
+        viewport={"width": 1280, "height": 920},
+        color_scheme="light",
+        http_credentials=operator_credentials,
+    )
+    monitor.allow_basic_auth = True
+    monitor.allow_confirmation_post = True
+    try:
+        await page.goto(confirm_page_url, wait_until="domcontentloaded")
+        await wait_for_selector_text(page, "#confirmation-template", '"interactive"')
+        await wait_for_selector_ready(page, "#confirmation-confirm")
+        await assert_status(page, "", None, "desktop confirmation preview")
+        target_text = await page.locator("#confirmation-target").inner_text()
+        for fragment in [
+            "alert-browser-confirm-1",
+            "stale_telemetry",
+            "node-a",
+            "node-a/card-gpu0",
+            "Browser confirmation alert alert-browser-confirm-1",
+        ]:
+            check(fragment in target_text, f"confirmation target is missing {fragment!r}")
+        template_text = await page.locator("#confirmation-template").inner_text()
+        for fragment in [
+            '"msg_type": "interactive"',
+            "Browser confirmation alert alert-browser-confirm-1",
+            "stale_telemetry",
+            "docs/operations/runbook.md#stale-card",
+        ]:
+            check(fragment in template_text, f"confirmation template preview is missing {fragment!r}")
+        check(
+            "operator" in await page.locator("#confirmation-required-role").inner_text(),
+            "confirmation preview did not show the required role",
+        )
+        check(
+            await page.locator("#confirmation-confirm").is_disabled(),
+            "confirmation button is enabled before explicit consent",
+        )
+        content = await page.content()
+        check(handle not in content, "desktop confirmation page rendered the action handle in HTML")
+        assert_token_absent(content, stack.reader_token, "desktop confirmation page")
+        await check_page_semantics(
+            page,
+            "alerts-confirm",
+            "/alerts/confirm",
+            "Alert confirmation",
+            "Alert confirmation",
+            "desktop alert confirmation",
+            requires_table=False,
+            active_nav=False,
+        )
+
+        await page.locator("#confirmation-consent").check()
+        check(
+            not await page.locator("#confirmation-confirm").is_disabled(),
+            "confirmation button stayed disabled after explicit consent",
+        )
+        await page.locator("#confirmation-confirm").click()
+        await wait_for_selector_text(page, "#confirmation-result", "dry-run")
+        await wait_for_selector_text(page, "#confirmation-result", "confirmed")
+        result_text = await page.locator("#confirmation-result").inner_text()
+        for fragment in [
+            "alert-browser-confirm-1",
+            "dry_run",
+            "dry-run sender",
+            "Outbox enqueued",
+            "yes",
+        ]:
+            check(fragment in result_text, f"confirmation result is missing {fragment!r}")
+        await assert_status(page, "Alert confirmed.", "notice-ok", "desktop alert confirmation result")
+        await monitor.assert_clean(page, "desktop alert confirmation")
+        posts = [request for request in monitor.requests if request["method"] == "POST"]
+        check(
+            len(posts) == 1
+            and urllib.parse.urlsplit(posts[0]["url"]).path == "/alerts/confirm"
+            and "confirmation=confirm" in posts[0]["post_data"]
+            and "csrf_token=" in posts[0]["post_data"],
+            f"confirmation browser POSTs = {posts!r}",
+        )
+    finally:
+        await context.close()
+
+    confirmation_raw = Path(stack.alert_confirmation_path).read_text(encoding="utf-8")
+    confirmations = json.loads(confirmation_raw)
+    records = [record for record in confirmations.get("records", []) if record["alert"]["id"] == "alert-browser-confirm-1"]
+    check(len(records) == 1, "confirmation store does not contain the confirmed alert")
+    record = records[0]
+    check(
+        record["status"] == "confirmed"
+        and record.get("confirmed_by") == operator["username"]
+        and record.get("outbox_enqueued") is True,
+        f"confirmed record = {record!r}",
+    )
+    check(handle not in confirmation_raw, "confirmation store persisted the raw handle")
+    assert_token_absent(confirmation_raw, stack.reader_token, "confirmation store")
+
+    outbox_raw = Path(stack.alert_outbox_path).read_text(encoding="utf-8")
+    outbox = json.loads(outbox_raw)
+    messages = outbox.get("messages", [])
+    check(len(messages) == 1, f"outbox messages = {messages!r}")
+    message = messages[0]
+    check(
+        message["kind"] == "feishu_alert"
+        and message["state"] == "dry_run"
+        and "Browser confirmation alert alert-browser-confirm-1" in message["body"],
+        f"outbox message = {message!r}",
+    )
+    check(handle not in outbox_raw, "outbox persisted the raw confirmation handle")
+    assert_token_absent(outbox_raw, stack.reader_token, "outbox")
+
+    audit_lines = [
+        json.loads(line)
+        for line in Path(stack.alert_operations_path).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    confirm_audit = [
+        entry
+        for entry in audit_lines
+        if entry.get("scope") == "alert-confirmation"
+        and entry.get("action") == "alert.confirm"
+        and entry.get("status") == "ok"
+        and entry.get("target") == "alert-browser-confirm-1"
+    ]
+    check(len(confirm_audit) == 1, f"confirmation audit records = {confirm_audit!r}")
+    check(
+        confirm_audit[0].get("actor") == operator["username"]
+        and "outbox_state=dry_run" in "\n".join(confirm_audit[0].get("output", [])),
+        f"confirmation audit = {confirm_audit[0]!r}",
+    )
+    preview_audit = [
+        entry
+        for entry in audit_lines
+        if entry.get("scope") == "alert-confirmation" and entry.get("action") == "alert.preview"
+    ]
+    check(len(preview_audit) >= 1, "confirmation preview was not audited")
+    audit_raw = "\n".join(json.dumps(entry) for entry in audit_lines)
+    check(handle not in audit_raw, "operations audit persisted the action handle")
+    assert_token_absent(audit_raw, stack.reader_token, "operations audit")
+
+    # Replaying the scan URL must show a used-handle error and add no message.
+    context, page, monitor = await open_page(
+        browser,
+        stack.rbac_panel_url,
+        stack.reader_token,
+        viewport={"width": 1280, "height": 920},
+        color_scheme="light",
+        http_credentials=operator_credentials,
+    )
+    monitor.allow_basic_auth = True
+    monitor.allow_resource_errors = True
+    try:
+        await page.goto(confirm_page_url, wait_until="domcontentloaded")
+        await wait_for_selector_text(page, "#page-status", "already used")
+        await assert_status(page, "already used", "notice-error", "replayed confirmation page")
+        check(not await page.locator("#confirmation-actions").is_visible(), "replayed confirmation shows actions")
+        content = await page.content()
+        check(handle not in content, "replayed confirmation page rendered the handle in HTML")
+        assert_token_absent(content, stack.reader_token, "replayed confirmation page")
+        await monitor.assert_clean(page, "replayed alert confirmation")
+        check(
+            len(json.loads(Path(stack.alert_outbox_path).read_text(encoding="utf-8")).get("messages", [])) == 1,
+            "replaying a confirmation added an outbox message",
+        )
+    finally:
+        await context.close()
+
+    # Expired handles are rejected at the API and in the confirmation page.
+    expired_api = (
+        stack.rbac_panel_url
+        + "/api/alerts/confirmation?action="
+        + urllib.parse.quote(stack.alert_expired_handle, safe="")
+    )
+    status, _, body = http_request(expired_api, headers=operator_header)
+    check(status == 410, f"expired confirmation API status = {status}, want 410")
+    check("expired" in body, "expired confirmation API response did not explain expiration")
+    check(stack.alert_expired_handle not in body, "expired confirmation API leaked the handle")
+    assert_token_absent(body, stack.reader_token, "expired confirmation API response")
+
+    context, page, monitor = await open_page(
+        browser,
+        stack.rbac_panel_url,
+        stack.reader_token,
+        viewport={"width": 390, "height": 844},
+        color_scheme="dark",
+        http_credentials=operator_credentials,
+    )
+    monitor.allow_basic_auth = True
+    monitor.allow_resource_errors = True
+    try:
+        expired_page = (
+            stack.rbac_panel_url
+            + "/alerts/confirm?action="
+            + urllib.parse.quote(stack.alert_expired_handle, safe="")
+        )
+        await page.goto(expired_page, wait_until="domcontentloaded")
+        await wait_for_selector_text(page, "#page-status", "expired")
+        await assert_status(page, "expired", "notice-error", "expired confirmation page")
+        check(not await page.locator("#confirmation-actions").is_visible(), "expired confirmation shows actions")
+        content = await page.content()
+        check(stack.alert_expired_handle not in content, "expired confirmation page rendered the handle")
+        assert_token_absent(content, stack.reader_token, "expired confirmation page")
+        await monitor.assert_clean(page, "expired alert confirmation")
+    finally:
+        await context.close()
+    print("panel-browser-check: alert confirmation preview, dry-run, replay, expiry, and RBAC passed")
+
+
 async def run_browser_checks(browser, stack: PanelStack) -> None:
     await scenario_pages_desktop(browser, stack)
     await scenario_pages_mobile(browser, stack)
     await scenario_states(browser, stack)
     await scenario_stale_responses(browser, stack)
     await scenario_rbac_visibility(browser, stack)
+    await scenario_alert_confirmation(browser, stack)
 
 
 def main() -> int:

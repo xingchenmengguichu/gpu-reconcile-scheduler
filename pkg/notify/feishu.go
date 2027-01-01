@@ -107,9 +107,9 @@ func (a *Alert) Normalize() {
 	if a.TemplateVersion == "" {
 		a.TemplateVersion = FeishuTemplateVersion
 	}
-	a.Summary = cleanAlertField(a.Summary, maxAlertFieldBytes)
+	a.Summary = truncateAlertText(redactAlertText(cleanAlertField(a.Summary, maxAlertFieldBytes)), maxAlertFieldBytes)
 	a.Detail = redactAlertText(truncateAlertText(cleanAlertField(a.Detail, maxAlertDetailBytes), maxAlertDetailBytes))
-	a.RunbookRef = cleanAlertField(a.RunbookRef, maxAlertFieldBytes)
+	a.RunbookRef = truncateAlertText(redactAlertText(cleanAlertField(a.RunbookRef, maxAlertFieldBytes)), maxAlertFieldBytes)
 }
 
 // Validate checks the alert contract before rendering or queueing.

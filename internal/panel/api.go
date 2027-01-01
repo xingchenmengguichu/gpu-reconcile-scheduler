@@ -327,6 +327,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleOperations(w, r)
 	case strings.HasPrefix(path, "/api/operations/"):
 		s.handleOperationDetail(w, r)
+	case path == "/api/alerts/confirmation":
+		s.handleAlertConfirmationPreview(w, r)
 	default:
 		writeJSONError(w, r, http.StatusNotFound, "not_found", "unknown API path")
 	}
