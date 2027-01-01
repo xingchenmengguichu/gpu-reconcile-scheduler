@@ -324,12 +324,11 @@ func TestAlertConfirmationPreviewConfirmAuditAndReplay(t *testing.T) {
 			previewOK = true
 		case record.Action == "alert.confirm" && record.Status == "ok" && record.Target == alert.ID:
 			confirmOK = true
+			if record.IdempotencyKey != alert.EffectiveDedupeKey() {
+				t.Fatalf("confirmation audit idempotency_key = %q, want %q", record.IdempotencyKey, alert.EffectiveDedupeKey())
+			}
 		case record.Action == "alert.confirm" && record.Status == "denied":
 			confirmDenied = true
-		}
-		if record.IdempotencyKey != "" && record.IdempotencyKey != alert.EffectiveDedupeKey() {
-			// Admin previews use their own alert dedupe key; only the tested
-			// alert key is asserted below.
 		}
 	}
 	if !previewOK || !confirmOK || !confirmDenied {
