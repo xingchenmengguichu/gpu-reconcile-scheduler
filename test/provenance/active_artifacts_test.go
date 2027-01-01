@@ -65,6 +65,17 @@ func TestActiveRunnerArtifactsAreHashPinnedWithoutSidecars(t *testing.T) {
 			},
 		},
 		{
+			name:    "active-optimization",
+			dir:     "experiments/active-optimization",
+			csv:     "active-optimization.csv",
+			summary: "summary.txt",
+			docs: []string{
+				"experiments/active-optimization/README.md",
+				"experiments/README.md",
+				"docs/scope.md",
+			},
+		},
+		{
 			name:    "active-catalog",
 			dir:     "experiments/active-catalog",
 			csv:     "active-catalog.csv",

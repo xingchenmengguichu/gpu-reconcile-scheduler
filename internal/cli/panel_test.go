@@ -85,10 +85,23 @@ func TestPanelHelpAndUsage(t *testing.T) {
 	if code := Run([]string{"panel", "-h"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("panel -h code = %d, stderr = %s", code, stderr.String())
 	}
-	for _, flagName := range []string{"-listen", "-admission-url", "-token-env", "-token-file", "-ca", "-component", "-timeout"} {
+	for _, flagName := range []string{"-listen", "-admission-url", "-token-env", "-token-file", "-ca", "-component", "-timeout", "-rbac-file", "-operations-log", "-confirmation-file", "-alert-outbox"} {
 		if !strings.Contains(stderr.String(), flagName) {
 			t.Errorf("panel -h is missing %s: %s", flagName, stderr.String())
 		}
+	}
+}
+
+func TestPanelConfirmationConfigFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	confirmation := filepath.Join(dir, "confirmations.json")
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{
+		"panel", "-admission-url", "http://127.0.0.1:1",
+		"-confirmation-file", confirmation,
+	}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "requires -confirmation-file, -alert-outbox, and -operations-log") {
+		t.Fatalf("partial confirmation config code=%d stderr=%q", code, stderr.String())
 	}
 }
 

@@ -13,9 +13,10 @@ and the matching page under `evidence/`.
 > five-state lease lifecycle state-machine model with `claim_grade=false`;
 > `active-multicard` is a deterministic
 > two-card model and functional experiment with `claim_grade=false`;
-> `active-catalog`, `active-capacity-ledger`, `active-regional-plan`, and
-> `active-role-placement` are deterministic core-library model experiments with
-> `claim_grade=false`; `active-load` is loopback timing and soak only; the kind
+> `active-catalog`, `active-capacity-ledger`, `active-regional-plan`,
+> `active-role-placement`, and `active-optimization` are deterministic
+> core-library model experiments with `claim_grade=false`; `active-load` is
+> loopback timing and soak only; the kind
 > active-loop smoke under `test/e2e/active-loop/` is functional wiring; WSL2
 > platform-limited output is `claim_grade=false`; and native Linux outputs
 > remain owner-gated. All other experiment directories are frozen historical
@@ -76,11 +77,22 @@ verifies structural invariants in its package test, and is excluded from byte
 reproduction.
 
 `active-lifecycle/` pins the five-state lease transition matrix, evidence gate,
-replay/restart/compaction, concurrent terminal transition, and role-group/ledger
-interaction in its package test and README: `active-lifecycle.csv` SHA-256
-`942a2db23d12f9ad1faebd1190e21ea8861714b3502e6fcae030fdf14af1b6a4`,
+replay/restart/compaction, concurrent terminal transition, multi-card/node/zone
+occupancy, DRA claim failure rollback, and role-group/ledger/compensation
+interactions in its package test and README: `active-lifecycle.csv` SHA-256
+`617e9637ad1d29f24066c52d3058ff122b8f9a1afb4622537a69a2bc911b0707`,
 `summary.txt` SHA-256
-`e7b39cffffdf44ad87b882bef7a62d1b584d810589dcbb986d7c38a20a0b3adf`.
+`64537a36eb9ad4187961e660c721e7f7191e062e1834d77e16dabb8c8631c214`.
+
+`active-optimization/` compares naive scans with indexed lookups over
+catalogue duplicate identities, operation-record filters, and ledger
+idempotency keys using deterministic work-unit counts, property tests, and
+optional local benchmarks. Its `active-optimization.csv` SHA-256 is
+`3b483ea7f75d623f90e2ee6a6d08f2b10ca0464ad376093c1dc646588a13471b`
+and `summary.txt` SHA-256 is
+`5f881b02c9d0288d7895fd5d1d9bf802bbb79f880f68235db20389ec0fa0e64e`.
+It is deterministic model evidence only; wall-clock measurements are not
+pinned or claimed.
 
 The four core-library model experiments are hash-pinned in their package tests,
 READMEs, and the provenance lock:
@@ -107,6 +119,7 @@ deployment, transport, runtime, or claim-grade behavior.
 | [active-load](active-load/README.md) | `go run ./experiments/active-load` | CSV + summary per run | `go test ./experiments/active-load` | [README](active-load/README.md) | timing |
 | [active-loop](active-loop/README.md) | `go run ./experiments/active-loop` | CSV + summary | `go test ./experiments/active-loop` | [README](active-loop/README.md) | active-functional |
 | [active-multicard](active-multicard/README.md) | `go run ./experiments/active-multicard` | CSV + summary | `go test ./experiments/active-multicard` | [README](active-multicard/README.md) | active-model |
+| [active-optimization](active-optimization/README.md) | `go run ./experiments/active-optimization` | CSV + summary | `go test ./experiments/active-optimization` | [README](active-optimization/README.md) | active-model |
 | [active-regional-plan](active-regional-plan/README.md) | `go run ./experiments/active-regional-plan` | CSV + summary | `go test ./experiments/active-regional-plan` | [README](active-regional-plan/README.md) | active-model |
 | [active-role-placement](active-role-placement/README.md) | `go run ./experiments/active-role-placement` | CSV + summary | `go test ./experiments/active-role-placement` | [README](active-role-placement/README.md) | active-model |
 | [admission-load](admission-load/README.md) | `go run ./experiments/admission-load` | two timing runs | excluded | [admission-load.md](../evidence/admission-load.md) | timing |

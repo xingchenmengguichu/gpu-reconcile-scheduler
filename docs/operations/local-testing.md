@@ -22,7 +22,8 @@ operator kubeconfig.
 ```bash
 go test -count=1 ./experiments/active-multicard
 go test -count=1 ./experiments/active-loop ./experiments/active-faults ./experiments/active-lifecycle
-go test -count=1 ./experiments/active-catalog ./experiments/active-capacity-ledger ./experiments/active-regional-plan ./experiments/active-role-placement
+go test -count=1 ./experiments/active-catalog ./experiments/active-capacity-ledger ./experiments/active-regional-plan ./experiments/active-role-placement ./experiments/active-optimization
+bash hack/verify-active-experiments.sh
 go test -count=1 ./pkg/... ./internal/operations
 make demo
 bash test/e2e/local/run.sh
@@ -30,10 +31,14 @@ bash experiments/single-node/env/test_preflight.sh
 ```
 
 - The package tests replay the deterministic experiments and check their
-  frozen digests. The active-multicard test is a deterministic model only; it
-  is not a DRA or real multi-card result. The active-catalog,
-  active-capacity-ledger, active-regional-plan, and active-role-placement
-  experiments are fixed-hash model checks over the corresponding packages.
+  frozen digests; `hack/verify-active-experiments.sh` validates runner/README
+  pins, summary accounting, CSV columns, negative arms, and evidence classes.
+  The active-multicard test is a deterministic model only; it is not a DRA or
+  real multi-card result. The active-catalog, active-capacity-ledger,
+  active-regional-plan, active-role-placement, and active-optimization
+  experiments are fixed-hash model checks over the corresponding packages;
+  active-optimization counts deterministic work units and makes no wall-clock
+  speedup claim.
 - `pkg/capacityledger` is a deterministic capacity/quota ledger model only and
   does not prove a deployed regional or multi-cluster planner;
   `pkg/roleplacement` is a deterministic placement/lifecycle model only and

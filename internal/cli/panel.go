@@ -81,13 +81,15 @@ func runPanel(args []string, stderr io.Writer) int {
 func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("panel", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	listen := fs.String("listen", "127.0.0.1:8090", "listen address for the read-only panel (host:port)")
+	listen := fs.String("listen", "127.0.0.1:8090", "listen address for the local operations panel (host:port)")
 	admissionURL := fs.String("admission-url", "", "admission base URL (http:// or https://); required")
 	tokenEnv := fs.String("token-env", "ADMISSION_TOKEN", "environment variable holding the admission read_only bearer token")
 	tokenFile := fs.String("token-file", "", "file containing the admission read_only bearer token; takes precedence over -token-env")
 	caFile := fs.String("ca", "", "optional PEM CA bundle for an https admission or component URL")
-	rbacFile := fs.String("rbac-file", "", "optional local RBAC JSON file with SHA-256 password hashes; enables Basic auth and role visibility")
-	operationsLog := fs.String("operations-log", "", "optional append-only JSONL local CLI operation log shown on the Operations page")
+	rbacFile := fs.String("rbac-file", "", "optional local RBAC JSON file with PBKDF2-HMAC-SHA256 password verifiers; enables Basic auth and role visibility")
+	operationsLog := fs.String("operations-log", "", "append-only JSONL operation and audit log used by Operations and alert confirmation")
+	confirmationFile := fs.String("confirmation-file", "", "optional alert confirmation store; requires -alert-outbox and -operations-log")
+	alertOutbox := fs.String("alert-outbox", "", "optional local alert outbox path; requires -confirmation-file and -operations-log")
 	var componentArgs panelComponentFlags
 	fs.Var(&componentArgs, "component", "readiness target as name=url; repeatable; polls <url>/readyz")
 	timeout := fs.Duration("timeout", 5*time.Second, "upstream request timeout; must be > 0")
@@ -148,6 +150,8 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	*tokenFile = cleanCLIPath(*tokenFile)
 	*rbacFile = cleanCLIPath(*rbacFile)
 	*operationsLog = cleanCLIPath(*operationsLog)
+	*confirmationFile = cleanCLIPath(*confirmationFile)
+	*alertOutbox = cleanCLIPath(*alertOutbox)
 	if *caFile != "" && !hasHTTPS {
 		fmt.Fprintln(stderr, "panel: -ca requires an https -admission-url or https component URL")
 		return 2
@@ -165,6 +169,8 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 		Timeout:           *timeout,
 		RBACFile:          *rbacFile,
 		OperationsLogPath: *operationsLog,
+		ConfirmationFile:  *confirmationFile,
+		AlertOutboxPath:   *alertOutbox,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "panel: %v\n", err)
@@ -187,7 +193,8 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "panel: listen on %s: %v\n", listenValue, err)
 		return 1
 	}
-	fmt.Fprintf(stderr, "panel: listening on %s (read-only; admission %s; components %d)\n", listener.Addr().String(), admissionValue, len(components))
+	fmt.Fprintf(stderr, "panel: listening on %s (admission read-only; alert confirmation %t; admission %s; components %d)\n",
+		listener.Addr().String(), *confirmationFile != "" && *alertOutbox != "", admissionValue, len(components))
 	serveErr := make(chan error, 1)
 	go func() {
 		serveErr <- httpServer.Serve(listener)

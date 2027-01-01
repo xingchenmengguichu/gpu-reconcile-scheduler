@@ -160,30 +160,60 @@ func ConfirmationURL(baseURL, handle string) (string, error) {
 	return parsed.String(), nil
 }
 
-// PreviewConfirmation resolves a handle without consuming it. It returns a
-// copy of the alert preview and rejects unknown, expired, or used handles.
-func PreviewConfirmation(path, handle string, nowMillis int64) (Alert, error) {
+// ConfirmationPreview is the credential-free view of one pending confirmation.
+// It excludes the persisted handle hash and is safe to return to an
+// authenticated panel preview after role authorization.
+type ConfirmationPreview struct {
+	Alert           Alert  `json:"alert"`
+	RequiredRole    string `json:"required_role"`
+	IdempotencyKey  string `json:"idempotency_key"`
+	CreatedAtMillis int64  `json:"created_at_millis"`
+	ExpiresAtMillis int64  `json:"expires_at_millis"`
+	Status          string `json:"status"`
+}
+
+// PreviewConfirmationDetails resolves a handle without consuming it. It returns
+// the alert, required role, idempotency key, and expiry metadata; unknown,
+// expired, or used handles are rejected.
+func PreviewConfirmationDetails(path, handle string, nowMillis int64) (ConfirmationPreview, error) {
 	if nowMillis <= 0 {
-		return Alert{}, errors.New("notify: confirmation time must be positive")
+		return ConfirmationPreview{}, errors.New("notify: confirmation time must be positive")
 	}
 	confirmationMu.Lock()
 	defer confirmationMu.Unlock()
 	records, err := loadConfirmations(path)
 	if err != nil {
-		return Alert{}, err
+		return ConfirmationPreview{}, err
 	}
 	index := findConfirmation(records, handle)
 	if index < 0 {
-		return Alert{}, ErrConfirmationNotFound
+		return ConfirmationPreview{}, ErrConfirmationNotFound
 	}
 	record := records[index]
 	if record.Status != "pending" {
-		return Alert{}, ErrConfirmationUsed
+		return ConfirmationPreview{}, ErrConfirmationUsed
 	}
 	if nowMillis >= record.ExpiresAtMillis {
-		return Alert{}, ErrConfirmationExpired
+		return ConfirmationPreview{}, ErrConfirmationExpired
 	}
-	return record.Alert, nil
+	return ConfirmationPreview{
+		Alert:           record.Alert,
+		RequiredRole:    record.RequiredRole,
+		IdempotencyKey:  record.IdempotencyKey,
+		CreatedAtMillis: record.CreatedAtMillis,
+		ExpiresAtMillis: record.ExpiresAtMillis,
+		Status:          record.Status,
+	}, nil
+}
+
+// PreviewConfirmation resolves a handle without consuming it. It returns a
+// copy of the alert preview and rejects unknown, expired, or used handles.
+func PreviewConfirmation(path, handle string, nowMillis int64) (Alert, error) {
+	preview, err := PreviewConfirmationDetails(path, handle, nowMillis)
+	if err != nil {
+		return Alert{}, err
+	}
+	return preview.Alert, nil
 }
 
 // ConfirmAlert consumes a pending handle once after validating role rank and
