@@ -57,7 +57,12 @@ only over a trusted local connection. The default deployment keeps local RBAC:
 the browser sends HTTP Basic credentials to the panel through the TLS proxy,
 and the panel enforces role visibility and confirmation roles. Forwarded
 `Authorization` headers are required; strip `X-Panel-User` and `X-Panel-Role`
-at the proxy unless using the explicit loopback `proxy` mode.
+at the proxy unless using the explicit loopback `proxy` mode. With
+`-session-file` the browser can instead log in once at `/session/login`; the
+`HttpOnly` `SameSite=Strict` session cookie lasts eight hours, and the
+`Secure` attribute is added only when the panel sees TLS, so a TLS-terminating
+proxy must re-encrypt to the panel or accept a cookie without `Secure` on the
+loopback hop.
 
 The example [nginx.conf.example](nginx.conf.example) shows TLS termination,
 safe access logging that omits the `action` query string, request-size bounds,
@@ -78,22 +83,28 @@ Secret references for the admission read-only token and RBAC file, and a
 NetworkPolicy that admits only the Ingress controller and allows egress only
 to the admission service and cluster DNS. The image tag shown is the
 unpublished `0.0.9` candidate; replace it with a published verified digest
-only after the owner-gated release is approved. The example deliberately does
-not enable a real Feishu sender.
+only after the owner-gated release is approved. The example enables cookie
+sessions and admin QR binding of the Feishu webhook (ADR 0044); nothing is
+delivered until an admin binds a webhook, and the image carries no key,
+password hash, or webhook.
 
 Kubernetes notes:
 
-- PVCs are ReadWriteOnce; scale the panel to one replica per state volume.
-- Put the RBAC file and admission token in Secrets, mount them read-only, and
-  restrict file permissions for the container user.
-- Restrict Ingress to TLS, keep `/alerts/confirm` out of public navigation and
-  proxy logs, and preserve `POST /alerts/confirm` body/origin behavior.
+- PVCs are ReadWriteOnce; scale the panel to one replica per state volume. The
+  session store and the encrypted webhook store live on the same PVC.
+- Put the RBAC file, the admission token, and the 32-byte `notify.key` in
+  Secrets, mount them read-only, and restrict file permissions for the
+  container user. The panel reads the key only from the path named by the
+  `PANEL_SECRET_KEY_FILE` environment variable.
+- Restrict Ingress to TLS, keep `/alerts/confirm`, `/session/login`,
+  `/session/logout`, and `/notify/webhook` out of public navigation and proxy
+  logs, and preserve their POST body/origin behavior.
 - If the admission service uses a private CA, mount the CA bundle and pass
   `-ca`. Do not disable TLS verification.
-- Add a NetworkPolicy egress rule only for the admission service; add a
-  Feishu egress rule only when an owner-approved live sender is deployed in a
-  separate process. The panel and CLI examples here do not send network
-  traffic.
+- Add a NetworkPolicy egress rule only for the admission service; add a Feishu
+  egress rule for `open.feishu.cn` and `open.larksuite.com` on port 443 only
+  when binding is enabled, because a bound webhook makes confirmed alerts leave
+  the cluster. The CLI never sends network traffic.
 
 ## Cleanup
 

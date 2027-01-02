@@ -144,13 +144,24 @@ func (p *RBAC) Authenticate(r *http.Request) (Identity, bool) {
 		return Identity{Name: "legacy-read-only", Role: RoleOperator, Legacy: true}, true
 	}
 	name, password, ok := r.BasicAuth()
-	if !ok || name == "" || len(name) > 128 || len(password) > 512 {
+	if !ok {
+		return Identity{}, false
+	}
+	return p.VerifyPassword(name, password)
+}
+
+// VerifyPassword checks a user name and password against the PBKDF2 verifiers.
+// Unknown users run a bounded dummy verifier so response timing does not
+// reveal user existence.
+func (p *RBAC) VerifyPassword(name, password string) (Identity, bool) {
+	if p == nil {
+		return Identity{Name: "legacy-read-only", Role: RoleOperator, Legacy: true}, true
+	}
+	if name == "" || len(name) > 128 || len(password) > 512 {
 		return Identity{}, false
 	}
 	user, found := p.users[name]
 	if !found {
-		// Run a bounded dummy verifier so unknown-user timing does not reveal
-		// user existence.
 		dummySalt := make([]byte, rbacPasswordSaltBytes)
 		_ = derivePasswordHash(password, dummySalt, rbacDefaultPasswordIterations)
 		return Identity{}, false

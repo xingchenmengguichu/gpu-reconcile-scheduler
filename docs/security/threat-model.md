@@ -9,6 +9,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 - Tenant fairness history.
 - The extender's admission decisions, runtime configuration, and the admission service's journal/audit records.
 - The optional reservation queue/outbox files, managed Pod/ResourceClaim records, and reservation notification content.
+- The local panel's session store, the AES-256-GCM key file named by `PANEL_SECRET_KEY_FILE`, and the encrypted Feishu webhook store (ADR 0044).
 
 ## Actors
 
@@ -19,6 +20,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Device plugin and telemetry adapter | Trusted to report; may be stale or buggy |
 | kube-scheduler and extender caller | Trusted in-cluster; the extender supports TLS and an optional shared bearer token, but does not identify the caller |
 | Admission API caller | Named bearer token with optional tenant allow-list (`-auth-config`) and optional `evidence_observer` role, or shared token (`default`); creates are recorded and lease ownership is checked; `GET /live-leases` is full-visibility only |
+| Panel operator | Untrusted network client until authenticated by an RBAC password over HTTP Basic or a session cookie; role `viewer`, `operator`, or `admin` decides visibility and the two admin-only write routes |
 | Contributor | Untrusted until review |
 
 **Admission API caller detail.**
@@ -168,6 +170,14 @@ Measured values can be stale, delayed, or wrong.
   SMTP secret handling remain deployment responsibilities, and external
   SMTP/Alertmanager delivery plus real-cluster install/upgrade are unvalidated.
 
+### 7. Local operations panel (ADR 0039 to ADR 0044)
+
+- A single-host process holds the admission `read_only` bearer token server-side, serves GET/HEAD pages and JSON views, and exposes four write routes: `POST /alerts/confirm`, `POST /session/login`, `POST /session/logout`, and `POST /notify/webhook`. Everything else stays read-only.
+- Authentication is an RBAC file with salted PBKDF2-HMAC-SHA256 password verifiers over HTTP Basic, or an opaque session cookie (`HttpOnly`, `SameSite=Strict`, `Secure` under TLS) backed by a file session store with an eight-hour expiry. Login and confirmation POSTs are rate limited per client address and same-origin checked.
+- The Feishu webhook exists only as AES-256-GCM ciphertext in `-notify-secret-file`; the key comes only from the `0600` file named by `PANEL_SECRET_KEY_FILE`. No route, template, log, or QR payload returns the webhook; only an eight-character SHA-256 fingerprint prefix is shown.
+- A QR binding code is a 60-second single-use random value that records the admin user who rendered it; redemption needs an admin session of that same user. The QR carries the panel base URL and that code, nothing else.
+- Sessions, codes, and the secret store are local files with advisory locks. Plain HTTP exposes the cookie and the pasted webhook on the network; loopback or TLS termination in front of the panel is required outside a trusted local network. A leaked key file decrypts the store; there is no key rotation.
+
 ## Threats and mitigations
 
 ### Forged declared request
@@ -284,6 +294,18 @@ Measured values can be stale, delayed, or wrong.
 - **Impact:** both channels are untrusted.
 - **Mitigation:** none.
 - **Residual risk:** out of scope.
+
+### Panel password guessing or session theft
+
+- **Impact:** role-scoped read access to admission data; an admin session can confirm alerts and rebind the webhook.
+- **Mitigation:** per-address login and confirmation rate limits, constant-time PBKDF2 verification with a dummy verifier for unknown users, opaque server-side sessions that logout deletes, `HttpOnly` and `SameSite=Strict` cookies, per-session CSRF tokens, and same-origin checks on every POST.
+- **Residual risk:** plain HTTP on a non-loopback listener exposes the cookie; TLS termination is a deployment responsibility.
+
+### Binding code replay or webhook disclosure
+
+- **Impact:** an attacker replaces the webhook and receives confirmed alerts, or reads the webhook.
+- **Mitigation:** codes expire after 60 seconds, are single use, and can only be redeemed by an admin session of the user who rendered them; the webhook is validated against the fixed Feishu allowlist, encrypted at rest, never echoed, and only an admin can bind or read its status.
+- **Residual risk:** a stolen admin session or key file defeats the control; the key file and secret store are deployment-protected files.
 
 ## Out of scope
 

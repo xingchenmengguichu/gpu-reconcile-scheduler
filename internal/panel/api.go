@@ -329,6 +329,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleOperationDetail(w, r)
 	case path == "/api/alerts/confirmation":
 		s.handleAlertConfirmationPreview(w, r)
+	case path == "/api/notify/webhook":
+		s.handleNotifyWebhookStatus(w, r)
 	default:
 		writeJSONError(w, r, http.StatusNotFound, "not_found", "unknown API path")
 	}

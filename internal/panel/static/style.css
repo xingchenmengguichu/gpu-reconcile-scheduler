@@ -267,6 +267,51 @@ a {
   opacity: 0.7;
 }
 
+.auth-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.4rem 0.75rem;
+  max-width: 28rem;
+}
+
+.auth-form label {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.auth-form input {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.auth-form .button {
+  justify-self: start;
+  margin-top: 0.35rem;
+}
+
+.qr-frame {
+  display: inline-block;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: #ffffff;
+  line-height: 0;
+}
+
+.qr-frame svg {
+  width: min(100%, 18rem);
+  height: auto;
+  shape-rendering: crispEdges;
+}
+
+.site-nav .button {
+  margin-left: auto;
+}
+
 .filter-actions {
   display: flex;
   flex-wrap: wrap;

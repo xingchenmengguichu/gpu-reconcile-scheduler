@@ -104,6 +104,7 @@ class PanelStack:
         alert_confirmation_url: str,
         alert_expired_handle: str,
         access_audit_path: str,
+        notify_secret_path: str,
     ):
         self.panel_url = panel_url
         self.wrong_panel_url = wrong_panel_url
@@ -118,6 +119,7 @@ class PanelStack:
         self.alert_confirmation_url = alert_confirmation_url
         self.alert_expired_handle = alert_expired_handle
         self.access_audit_path = access_audit_path
+        self.notify_secret_path = notify_secret_path
 
 
 def check(condition: bool, message: str) -> None:
@@ -521,6 +523,10 @@ def local_panel_stack():
         )
         confirmation_path = temp_path / "alert-confirmations.json"
         alert_outbox_path = temp_path / "alert-outbox.json"
+        notify_secret_path = temp_path / "notify-secret.json"
+        session_path = temp_path / "panel-sessions.json"
+        notify_key_path = temp_path / "notify.key"
+        write_private_file(notify_key_path, "0123456789abcdef0123456789abcdef")
 
         def request_alert_confirmation(alert_id: str, ttl: str) -> tuple[str, str]:
             alert_path = temp_path / f"{alert_id}.json"
@@ -748,10 +754,17 @@ def local_panel_stack():
                     str(confirmation_path),
                     "-alert-outbox",
                     str(alert_outbox_path),
+                    "-session-file",
+                    str(session_path),
+                    "-notify-secret-file",
+                    str(notify_secret_path),
+                    "-external-base-url",
+                    "https://panel.example",
                     "-timeout",
                     "5s",
                 ],
                 cwd=REPO_ROOT,
+                env={**os.environ, "PANEL_SECRET_KEY_FILE": str(notify_key_path)},
                 stdout=rbac_panel_log_file,
                 stderr=subprocess.STDOUT,
             )
@@ -782,6 +795,7 @@ def local_panel_stack():
                 alert_confirmation_url=alert_url,
                 alert_expired_handle=alert_expired_handle,
                 access_audit_path=str(rbac_access_audit_path),
+                notify_secret_path=str(notify_secret_path),
             )
         finally:
             for process in reversed(processes):
@@ -913,6 +927,7 @@ class PageMonitor:
         self.allow_resource_errors = False
         self.allow_basic_auth = False
         self.allow_confirmation_post = False
+        self.allow_session_post = False
 
     def attach(self, page) -> None:
         page.on("pageerror", self._on_page_error)
@@ -988,7 +1003,25 @@ class PageMonitor:
                 and request["method"] == "POST"
                 and path == "/alerts/confirm"
             )
-            if confirmation_post:
+            session_post = (
+                self.allow_session_post
+                and request["method"] == "POST"
+                and path in ("/session/login", "/session/logout", "/notify/webhook")
+            )
+            if session_post:
+                headers = request["headers"]
+                content_type = headers.get("content-type", "")
+                check(
+                    content_type.startswith("application/x-www-form-urlencoded"),
+                    f"{scenario} session POST content type = {content_type!r}",
+                )
+                form = urllib.parse.parse_qs(request["post_data"], keep_blank_values=True)
+                check(
+                    set(form) in ({"name", "password", "next"}, {"csrf_token"}, {"csrf_token", "webhook"}, {"code", "webhook"})
+                    and all(values and values[0] for values in form.values()),
+                    f"{scenario} session POST form fields = {sorted(form)}",
+                )
+            elif confirmation_post:
                 headers = request["headers"]
                 content_type = headers.get("content-type", "")
                 check(
@@ -2193,6 +2226,134 @@ async def scenario_alert_confirmation(browser, stack: PanelStack) -> None:
     print("panel-browser-check: alert confirmation preview, dry-run, replay, expiry, and RBAC passed")
 
 
+async def scenario_session_binding(browser, stack: PanelStack) -> None:
+    """ADR 0044: cookie login, QR binding from a second session, direct rebind, and logout."""
+    url = stack.rbac_panel_url
+    admin = stack.rbac_users["admin"]
+    synthetic_webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/browser-check-synthetic-token"
+    status, _, _ = http_request(url + "/api/notify/webhook")
+    check(status == 401, f"unauthenticated binding status = {status}, want 401")
+
+    # The desktop: a public login page, a rejected wrong password, then a session.
+    context, page, monitor = await open_page(
+        browser,
+        url,
+        stack.reader_token,
+        viewport={"width": 1280, "height": 920},
+        color_scheme="light",
+    )
+    monitor.allow_resource_errors = True
+    monitor.allow_session_post = True
+    try:
+        await page.goto(url + "/session/login", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#session-login-form")
+        check(await page.locator("#session-logout").count() == 0, "login page shows a logout control")
+        print("panel-browser-check: session step 1 login page ready", flush=True)
+        await page.fill("#session-login-name", admin["username"])
+        await page.fill("#session-login-password", "not-the-password")
+        await page.click("#session-login-submit", no_wait_after=True)
+        try:
+            await wait_for_selector_text(page, "#page-status", "Login failed")
+        except Exception:
+            diagnostics = await page.evaluate(
+                "() => ({status: (document.querySelector('#page-status') || {}).textContent, url: window.location.href, submitDisabled: document.getElementById('session-login-submit').disabled, handler: typeof window.fetch})"
+            )
+            print(f"panel-browser-check: login diagnostics = {diagnostics}; console = {monitor.errors}", flush=True)
+            raise
+        check(page.url.endswith("/session/login"), f"rejected login navigated to {page.url}")
+        print("panel-browser-check: session step 2 wrong password rejected", flush=True)
+        await page.fill("#session-login-password", admin["password"])
+        await page.click("#session-login-submit", no_wait_after=True)
+        await page.wait_for_url(url + "/overview", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#session-logout")
+        print("panel-browser-check: session step 3 logged in", flush=True)
+        check(await page.locator('.site-nav a[href="/bind"]').count() == 1, "admin session lacks the Webhook navigation link")
+        cookies = await context.cookies()
+        session_cookies = [cookie for cookie in cookies if cookie["name"] == "gpu_reconcile_panel_session"]
+        check(
+            len(session_cookies) == 1 and session_cookies[0]["httpOnly"] and session_cookies[0]["sameSite"] == "Strict",
+            f"session cookie attributes = {session_cookies}",
+        )
+
+        # The desktop renders a QR whose URL carries only the panel address and a one-time code.
+        await page.goto(url + "/bind", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#binding-qr-image svg")
+        await wait_for_selector_text(page, "#binding-state", "not bound")
+        bind_url = (await page.locator("#binding-url").inner_text()).strip()
+        code = bind_url.rsplit("code=", 1)[-1]
+        check(bind_url.startswith("https://panel.example/bind?code=") and len(code) == 64, f"bind URL = {bind_url}")
+
+        # The phone: a second session of the same admin user redeems the code.
+        phone_context, phone, phone_monitor = await open_page(
+            browser,
+            url,
+            stack.reader_token,
+            viewport={"width": 390, "height": 844},
+            color_scheme="dark",
+        )
+        phone_monitor.allow_resource_errors = True
+        phone_monitor.allow_session_post = True
+        try:
+            await phone.goto(url + "/session/login?next=" + urllib.parse.quote("/bind?code=" + code, safe=""), wait_until="domcontentloaded")
+            await wait_for_selector_ready(phone, "#session-login-form")
+            await phone.fill("#session-login-name", admin["username"])
+            await phone.fill("#session-login-password", admin["password"])
+            await phone.click("#session-login-submit", no_wait_after=True)
+            await phone.wait_for_url(url + "/bind?code=" + code, wait_until="domcontentloaded")
+            await wait_for_selector_ready(phone, "#binding-phone-form")
+            print("panel-browser-check: session step 4 phone logged in on the bind link", flush=True)
+            check(await phone.locator("#binding-qr-image").count() == 0, "phone page shows a desktop QR")
+            await phone.fill("#binding-phone-webhook", synthetic_webhook)
+            await phone.click("#binding-phone-submit", no_wait_after=True)
+            await wait_for_selector_text(phone, "#page-status", "Webhook bound")
+            phone_html = await phone.content()
+            check("browser-check-synthetic-token" not in phone_html, "phone page echoed the webhook")
+            # The same code cannot be used twice; the form is spent, so the
+            # replay is a direct POST from the phone session.
+            replay_status = await phone.evaluate(
+                "([code, webhook]) => fetch('/notify/webhook', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8'}, body: new URLSearchParams({code, webhook}).toString()}).then((response) => response.status)",
+                [code, synthetic_webhook],
+            )
+            check(replay_status == 403, f"replayed binding code status = {replay_status}, want 403")
+            await phone_monitor.assert_clean(phone, "phone binding")
+            print("panel-browser-check: session step 5 phone bound and replay rejected", flush=True)
+        finally:
+            await phone_context.close()
+
+        # The desktop notices the phone binding through the status poll.
+        await wait_for_selector_text(page, "#page-status", "Webhook bound from the phone")
+        await wait_for_selector_text(page, "#binding-state", "bound")
+        status = await page.evaluate("() => fetch('/api/notify/webhook', {credentials: 'same-origin'}).then((response) => response.json())")
+        check(
+            status.get("bound") is True
+            and status.get("delivery_active") is True
+            and len(status.get("fingerprint", "")) == 8
+            and "synthetic" not in json.dumps(status),
+            f"binding status = {status}",
+        )
+
+        # Direct entry by the desktop session replaces the binding.
+        await page.fill("#binding-direct-webhook", synthetic_webhook)
+        await page.click("#binding-direct-submit", no_wait_after=True)
+        await wait_for_selector_text(page, "#page-status", "Webhook bound.")
+        print("panel-browser-check: session step 6 desktop direct rebind", flush=True)
+        posted = [request for request in monitor.requests if request["method"] == "POST" and request["url"].endswith("/notify/webhook")]
+        check(len(posted) == 1 and set(urllib.parse.parse_qs(posted[0]["post_data"])) == {"csrf_token", "webhook"}, "desktop binding POST is incomplete")
+
+        # Logout revokes the session.
+        await page.click("#session-logout", no_wait_after=True)
+        await page.wait_for_url(url + "/session/login", wait_until="domcontentloaded")
+        await wait_for_selector_ready(page, "#session-login-form")
+        probe = await page.evaluate("() => fetch('/api/notify/webhook', {credentials: 'same-origin'}).then((response) => response.status)")
+        check(probe == 401, f"revoked session status probe = {probe}, want 401")
+        store_text = Path(stack.notify_secret_path).read_text(encoding="utf-8")
+        check("browser-check-synthetic-token" not in store_text and '"ciphertext"' in store_text, "notify secret store holds the webhook in clear text")
+        await monitor.assert_clean(page, "session binding")
+    finally:
+        await context.close()
+    print("panel-browser-check: session login, QR binding, and logout passed", flush=True)
+
+
 async def run_browser_checks(browser, stack: PanelStack) -> None:
     await scenario_pages_desktop(browser, stack)
     await scenario_pages_mobile(browser, stack)
@@ -2200,6 +2361,9 @@ async def run_browser_checks(browser, stack: PanelStack) -> None:
     await scenario_stale_responses(browser, stack)
     await scenario_rbac_visibility(browser, stack)
     await scenario_alert_confirmation(browser, stack)
+    # The binding scenario installs a real sender for a synthetic webhook, so
+    # it runs last: no later confirmation may flush the outbox.
+    await scenario_session_binding(browser, stack)
 
 
 def main() -> int:
