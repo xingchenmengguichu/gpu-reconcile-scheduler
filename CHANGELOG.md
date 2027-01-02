@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `FeishuSender` reports delivery only when the bounded JSON response carries `code` `0`; Feishu rejects keyword, address allowlist, signature, and request errors with HTTP 200, which the previous HTTP-status-only check reported as delivered. The outbox moves the documented permanent codes to the terminal failed state after one attempt and keeps rate-limit and unknown codes retryable. Errors still never include the response body.
+
 ### Changed
 
 - Repository guards start `grep` once per batch of files instead of once per file (`verify-naming.sh`, `verify-sensitive.sh`, `verify-links.sh`), and `verify-action-pins.sh` trims whitespace in the shell; a `grep` failure now exits 2 instead of being skipped silently. The three scanning guards gain `--self-test`, wired into `make verify`.

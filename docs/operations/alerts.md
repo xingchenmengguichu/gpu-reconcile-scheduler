@@ -28,6 +28,7 @@ traffic in tests or dry-run mode.
 | Cooldown and suppression | `AlertSuppressor` applies bounded persisted cooldown, severity-escalation bypass, resolved reset, and explicit scope silence rules before the outbox dedupe/retry path |
 | Feishu sender | Default off; requires an `https` URL on an explicit allowed-host list, rejects user info/query/fragment, non-443 ports, loopback/private/reserved addresses before dialing, does not follow redirects, bounds timeout and response size, and never exposes the webhook URL or secret in errors |
 | Feishu rate limit | `FeishuRateLimit` bounds requests per time window and in-flight requests with defaults 20 per minute and 4 concurrent; waiting respects context cancellation and returns a redacted rate-limit error; limits are local per sender instance |
+| Feishu response contract | Delivery requires HTTP 2xx and a JSON body whose `code` is `0` (and whose optional legacy `StatusCode` is `0`); Feishu reports keyword, address allowlist, signature, and request errors as HTTP 200 with a non-zero code. Errors carry only the HTTP status or the numeric code, never the body |
 | QR handle | 32-byte opaque handle returned once; only its SHA-256 hash and the alert preview are persisted. The QR payload is a panel-base URL plus `action=<handle>` and contains no webhook secret, admission token, session cookie, or long-lived credential |
 | Confirmation | Requires a live handle, role rank at least the configured required role, and explicit confirmation; role rank is `viewer < operator < admin`. Duplicate/expired/unknown handles are rejected; the outbox idempotency key prevents duplicate enqueue |
 | Panel confirmation endpoint | `GET /alerts/confirm?action=<handle>` and `GET /api/alerts/confirmation?action=<handle>` preview the target/template without consuming or sending; `POST /alerts/confirm` requires authentication, role rank, a handle/actor/role-bound HMAC CSRF token, same-origin form submission, and `confirmation=confirm`, then consumes once, queues/flushes the local outbox, and appends an audit record. Default sender is dry-run; no webhook URL flag exists |
@@ -46,6 +47,22 @@ fixed request window and a concurrency semaphore; an attempt waits until a slot
 is available or its context ends, then returns `ErrFeishuRateLimit` without
 including the webhook URL, body, or credentials. This is local pacing, not a
 distributed quota across processes or replicas.
+
+## Feishu response contract
+
+Feishu answers rejected messages with HTTP 200 and a JSON body whose `code` is
+non-zero, so the sender parses the bounded body and reports delivery only when
+`code` is `0` and the optional legacy `StatusCode` is `0`. A 2xx response that
+is not JSON or lacks `code` is a failure. Errors name only the HTTP status or
+the numeric code; the body is never logged or returned.
+
+The documented configuration codes `9499` (bad request), `19021` (signature or
+timestamp), `19022` (address allowlist), and `19024` (keyword) are permanent:
+the outbox moves such a message to the terminal `failed` state after its first
+attempt. The rate-limit code `11232` and unknown codes stay retryable under the
+bounded backoff. A bot with signature verification enabled rejects every
+message from this sender because signing is not implemented; a test bot must use
+no security setting or a keyword that the message contains.
 
 ## Alert cooldown and suppression
 
