@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Repository guards start `grep` once per batch of files instead of once per file (`verify-naming.sh`, `verify-sensitive.sh`, `verify-links.sh`), and `verify-action-pins.sh` trims whitespace in the shell; a `grep` failure now exits 2 instead of being skipped silently. The three scanning guards gain `--self-test`, wired into `make verify`.
+
 ## [0.0.9] - 2027-01-02
 
 > Unpublished release candidate prepared for owner review. Tag, GitHub

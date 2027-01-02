@@ -6,6 +6,15 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# trim_whitespace strips surrounding whitespace in the calling shell. A sed
+# pipeline per entry costs about a quarter of a second on Windows hosts.
+trim_whitespace() {
+  local -n target="$1"
+  local value="$2"
+  target="${value#"${value%%[![:space:]]*}"}"
+  target="${target%"${target##*[![:space:]]}"}"
+}
+
 check_workflow_dir() {
   local dir="$1"
   local status=0 checked=0 local_count=0
@@ -29,7 +38,7 @@ check_workflow_dir() {
         comment="${ref#*#}"
         ref="${ref%%#*}"
       fi
-      ref="$(printf '%s' "$ref" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+      trim_whitespace ref "$ref"
       if [[ -z "$ref" ]]; then
         continue
       fi
@@ -37,7 +46,7 @@ check_workflow_dir() {
         local_count=$((local_count + 1))
         continue
       fi
-      comment="$(printf '%s' "$comment" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+      trim_whitespace comment "$comment"
       if [[ "$ref" != *@* ]]; then
         echo "verify-action-pins: ${file}:${lineno}: $ref is not pinned to a 40-character lowercase commit SHA with a # vX.Y.Z version comment" >&2
         status=1
