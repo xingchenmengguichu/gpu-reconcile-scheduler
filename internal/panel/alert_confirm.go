@@ -148,6 +148,12 @@ func (s *Server) sanitizeAlert(alert notify.Alert) notify.Alert {
 }
 
 func (s *Server) auditAlertOperation(r *http.Request, identity Identity, action, target, idempotencyKey, status string, output []string, errText string) error {
+	return s.auditScopedOperation(r, identity, "alert-confirmation", action, target, idempotencyKey, status, output, errText)
+}
+
+// auditScopedOperation appends one panel operation record. Record identifiers
+// keep the historical alert prefix and use the scope for newer surfaces.
+func (s *Server) auditScopedOperation(r *http.Request, identity Identity, scope, action, target, idempotencyKey, status string, output []string, errText string) error {
 	if s.operationsLogPath == "" {
 		return errors.New("operations log is not configured")
 	}
@@ -156,9 +162,15 @@ func (s *Server) auditAlertOperation(r *http.Request, identity Identity, action,
 		nowMillis = 1
 	}
 	sequence := atomic.AddUint64(&s.auditSequence, 1)
-	recordID := fmt.Sprintf("panel-alert-%d-%d", nowMillis, sequence)
+	recordID := fmt.Sprintf("panel-%s-%d-%d", scope, nowMillis, sequence)
+	if scope == "alert-confirmation" {
+		recordID = fmt.Sprintf("panel-alert-%d-%d", nowMillis, sequence)
+	}
 	if target == "" {
-		target = "confirmation"
+		target = scope
+		if scope == "alert-confirmation" {
+			target = "confirmation"
+		}
 	}
 	record := operations.Record{
 		ID:             recordID,
@@ -167,7 +179,7 @@ func (s *Server) auditAlertOperation(r *http.Request, identity Identity, action,
 		IdempotencyKey: idempotencyKey,
 		Actor:          identity.Name,
 		Role:           roleLabel(identity),
-		Scope:          "alert-confirmation",
+		Scope:          scope,
 		Action:         action,
 		Command:        "panel",
 		Target:         target,

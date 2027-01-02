@@ -1,7 +1,8 @@
 // Package panel implements the local operations panel: a small HTTP server
 // that serves embedded static pages and admission read-only JSON endpoints
-// backed by the admission API and component readiness probes. The only write
-// route is the authenticated, CSRF-protected alert confirmation endpoint.
+// backed by the admission API and component readiness probes. The write
+// routes are the authenticated, CSRF-protected alert confirmation endpoint
+// and the session and webhook binding routes from ADR 0044.
 package panel
 
 import (
@@ -29,12 +30,12 @@ type Component struct {
 }
 
 // Config configures a local panel server. Admission data views are read-only;
-// the only write-capable route is the authenticated, CSRF-protected alert
-// confirmation endpoint, enabled only when ConfirmationFile,
-// AlertOutboxPath, and OperationsLogPath are all configured. The admission
-// bearer token is held by the server process and is sent only to the
-// configured admission base URL; it is never returned to a browser or written
-// to a log.
+// the write-capable routes are the authenticated, CSRF-protected alert
+// confirmation endpoint, enabled only when ConfirmationFile, AlertOutboxPath,
+// and OperationsLogPath are all configured, and the session and webhook
+// binding routes from ADR 0044. The admission bearer token is held by the
+// server process and is sent only to the configured admission base URL; it is
+// never returned to a browser or written to a log.
 type Config struct {
 	AdmissionURL       string
 	Token              string
@@ -60,6 +61,30 @@ type Config struct {
 	// delivery without network access. CLI wiring always leaves it nil; tests
 	// inject fake senders to verify idempotent delivery without external calls.
 	AlertSender notify.Sender
+	// SessionStorePath enables cookie sessions (ADR 0044) when set together
+	// with RBACFile and OperationsLogPath. Sessions are kept in a 0600 file
+	// with an eight-hour expiry.
+	SessionStorePath string
+	// LoginRateLimit and LoginRateWindow bound POST /session/login attempts
+	// per client address. Zero values use 5 requests per minute.
+	LoginRateLimit  int
+	LoginRateWindow time.Duration
+	// NotifySecretFile stores the Feishu webhook as AES-256-GCM ciphertext
+	// once an admin binds it. It requires alert confirmation.
+	NotifySecretFile string
+	// NotifySecretKeyFile names the restricted 0600 file holding the 32-byte
+	// AES key. Without it binding answers 503 and nothing is stored.
+	NotifySecretKeyFile string
+	// ExternalBaseURL is the http(s) base a phone can reach; it is used only
+	// to build the QR binding URL.
+	ExternalBaseURL string
+	// BindRateLimit and BindRateWindow bound POST /notify/webhook attempts
+	// per actor and client address. Zero values use 10 per minute.
+	BindRateLimit  int
+	BindRateWindow time.Duration
+	// NotifySenderFactory builds the delivery sender for a bound webhook. Nil
+	// uses the real Feishu sender; tests inject fakes.
+	NotifySenderFactory NotifySenderFactory
 	// Now overrides the panel clock in tests. Nil uses time.Now.
 	Now func() time.Time
 }

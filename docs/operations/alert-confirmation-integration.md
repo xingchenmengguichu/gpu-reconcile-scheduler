@@ -97,13 +97,13 @@ outbox, and appends an operations audit record.
 | Confirmation rate limit exceeded | `429` | `rate_limited` with `Retry-After` |
 | Outbox/audit/template/internal failure | `500` | `outbox_error`, `audit_unavailable`, `template_error`, `internal_error` |
 | Confirmation not configured or store unavailable | `503` | `confirmation_unavailable` |
-| Any other method/path than GET/HEAD and POST `/alerts/confirm` | `405` | `method_not_allowed` |
+| Any method other than GET/HEAD and the four POST routes (`/alerts/confirm`, `/session/login`, `/session/logout`, `/notify/webhook`) | `405` | `method_not_allowed` |
 
 Confirmation authentication mode is selected by `-confirmation-auth-mode`:
 
 | Mode | Listener/peer requirement | Identity |
 |---|---|---|
-| `rbac` (default) | `-rbac-file` required | HTTP Basic against local PBKDF2 verifiers; no-auth read mode is not allowed while confirmation is enabled. |
+| `rbac` (default) | `-rbac-file` required | HTTP Basic or a session cookie (ADR 0044) against local PBKDF2 verifiers; no-auth read mode is not allowed while confirmation is enabled. |
 | `loopback-dev` | `-listen` must be loopback; cannot combine with `-rbac-file` | Explicit development mode with the legacy operator identity. Never expose it on a network listener. |
 | `proxy` | `-listen` and immediate `RemoteAddr` must be loopback; cannot combine with `-rbac-file` | Trusted `X-Panel-User` and `X-Panel-Role` headers from a loopback reverse proxy that strips client-supplied values. |
 
@@ -118,6 +118,32 @@ human is deliberately confirming one live handle. Single-use handle state and
 outbox dedupe still prevent replay and duplicate messages. Automatic dispatch
 (`alerts dispatch` or Go API) applies `AlertSuppressor` cooldown, escalation,
 resolved reset, and silence rules before the outbox.
+
+## Session and webhook binding contract
+
+ADR 0044 adds cookie sessions and the one-time QR binding of the Feishu
+webhook. Sessions need `-session-file` with `-rbac-file` and `-operations-log`;
+binding needs `-notify-secret-file` with alert confirmation and a key file
+named by the environment variable `PANEL_SECRET_KEY_FILE`. The three POST
+routes share the confirmation checks: same-origin, bounded form body, rate
+limit, and an operations audit record.
+
+| Route | Form fields | Success | Main rejections |
+|---|---|---|---|
+| `POST /session/login` | `name`, `password`, optional `next` | `200` JSON `{status: "ok", next, role}` plus `HttpOnly` `SameSite=Strict` cookie | `400 invalid_form`, `401 invalid_credentials`, `403 cross_origin_rejected`, `429 rate_limited` |
+| `POST /session/logout` | `csrf_token` | `200` JSON `{status: "logged_out"}` plus cookie clear | `401 unauthorized` without a session, `403 invalid_csrf`, `403 cross_origin_rejected` |
+| `POST /notify/webhook` | `code` + `webhook` or `csrf_token` + `webhook` | `200` JSON `{status: "bound", fingerprint, bound_at_millis, delivery_active}` | `400 invalid_form`/`invalid_webhook`, `403 forbidden`/`session_required`/`invalid_binding_code`/`invalid_csrf`, `429 rate_limited`, `503 notify_binding_disabled` |
+| `GET /api/notify/webhook` | none | `200` JSON status without the value | `403 forbidden` below admin |
+
+Login attempts are limited per client address (default 5 per minute) and
+binding attempts per actor and client address (default 10 per minute). A
+binding code is minted when an admin session renders `GET /bind` with
+`-external-base-url` set, lives 60 seconds, records the minting user, and is
+burned by any redemption attempt; only a session of that user can redeem it.
+The webhook is validated against `open.feishu.cn` and `open.larksuite.com`,
+stored as AES-256-GCM ciphertext with AAD
+`gpu-reconcile-panel-notify-webhook-v1`, and never appears in any response,
+template, audit record, or log.
 
 ## Alert event mapping
 

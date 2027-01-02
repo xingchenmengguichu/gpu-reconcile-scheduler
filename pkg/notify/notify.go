@@ -164,6 +164,15 @@ func (o *Outbox) SetRetryPolicy(maxAttempts int, base, max time.Duration) {
 	}
 }
 
+// SetSender replaces the delivery sender under the outbox lock so that a
+// sender configured after construction takes effect for the next flush. A nil
+// sender returns the outbox to dry-run delivery.
+func (o *Outbox) SetSender(sender Sender) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.sender = sender
+}
+
 // Enqueue validates and stores a message. It returns false when the ID was
 // already queued or delivered.
 func (o *Outbox) Enqueue(msg Message) (bool, error) {

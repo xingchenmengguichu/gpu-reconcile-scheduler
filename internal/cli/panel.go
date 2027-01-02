@@ -94,6 +94,13 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	confirmationAuthMode := fs.String("confirmation-auth-mode", "rbac", "alert confirmation authentication boundary: rbac, loopback-dev, or proxy")
 	confirmRateLimit := fs.Int("confirm-rate-limit", 10, "maximum POST /alerts/confirm attempts per actor and client address per window")
 	confirmRateWindow := fs.Duration("confirm-rate-window", time.Minute, "confirmation rate-limit time window")
+	sessionFile := fs.String("session-file", "", "optional session store file; enables cookie login and logout with -rbac-file and -operations-log")
+	loginRateLimit := fs.Int("login-rate-limit", 5, "maximum POST /session/login attempts per client address per window")
+	loginRateWindow := fs.Duration("login-rate-window", time.Minute, "login rate-limit time window")
+	notifySecretFile := fs.String("notify-secret-file", "", "optional AES-256-GCM encrypted Feishu webhook store; requires alert confirmation and a key file named by PANEL_SECRET_KEY_FILE")
+	externalBaseURL := fs.String("external-base-url", "", "optional http(s) base URL a phone can reach; used only to build the QR binding URL")
+	bindRateLimit := fs.Int("bind-rate-limit", 10, "maximum POST /notify/webhook attempts per actor and client address per window")
+	bindRateWindow := fs.Duration("bind-rate-window", time.Minute, "binding rate-limit time window")
 	var componentArgs panelComponentFlags
 	fs.Var(&componentArgs, "component", "readiness target as name=url; repeatable; polls <url>/readyz")
 	timeout := fs.Duration("timeout", 5*time.Second, "upstream request timeout; must be > 0")
@@ -157,6 +164,8 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	*accessAuditLog = cleanCLIPath(*accessAuditLog)
 	*confirmationFile = cleanCLIPath(*confirmationFile)
 	*alertOutbox = cleanCLIPath(*alertOutbox)
+	*sessionFile = cleanCLIPath(*sessionFile)
+	*notifySecretFile = cleanCLIPath(*notifySecretFile)
 	if *caFile != "" && !hasHTTPS {
 		fmt.Fprintln(stderr, "panel: -ca requires an https -admission-url or https component URL")
 		return 2
@@ -167,6 +176,18 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	if *confirmRateWindow <= 0 {
 		fmt.Fprintln(stderr, "panel: -confirm-rate-window must be > 0")
+		return 2
+	}
+	if *loginRateLimit <= 0 || *loginRateWindow <= 0 {
+		fmt.Fprintln(stderr, "panel: -login-rate-limit and -login-rate-window must be > 0")
+		return 2
+	}
+	if *bindRateLimit <= 0 || *bindRateWindow <= 0 {
+		fmt.Fprintln(stderr, "panel: -bind-rate-limit and -bind-rate-window must be > 0")
+		return 2
+	}
+	if *externalBaseURL != "" && *notifySecretFile == "" {
+		fmt.Fprintln(stderr, "panel: -external-base-url requires -notify-secret-file")
 		return 2
 	}
 	authModeValue := strings.ToLower(strings.TrimSpace(*confirmationAuthMode))
@@ -202,6 +223,14 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 		ConfirmationAuthMode:   authModeValue,
 		ConfirmationRateLimit:  *confirmRateLimit,
 		ConfirmationRateWindow: *confirmRateWindow,
+		SessionStorePath:       *sessionFile,
+		LoginRateLimit:         *loginRateLimit,
+		LoginRateWindow:        *loginRateWindow,
+		NotifySecretFile:       *notifySecretFile,
+		NotifySecretKeyFile:    strings.TrimSpace(os.Getenv("PANEL_SECRET_KEY_FILE")),
+		ExternalBaseURL:        *externalBaseURL,
+		BindRateLimit:          *bindRateLimit,
+		BindRateWindow:         *bindRateWindow,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "panel: %v\n", err)
@@ -224,8 +253,8 @@ func runPanelContext(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "panel: listen on %s: %v\n", listenValue, err)
 		return 1
 	}
-	fmt.Fprintf(stderr, "panel: listening on %s (admission read-only; alert confirmation %t; admission %s; components %d)\n",
-		listener.Addr().String(), *confirmationFile != "" && *alertOutbox != "", admissionValue, len(components))
+	fmt.Fprintf(stderr, "panel: listening on %s (admission read-only; alert confirmation %t; sessions %t; webhook binding %t; admission %s; components %d)\n",
+		listener.Addr().String(), *confirmationFile != "" && *alertOutbox != "", *sessionFile != "", *notifySecretFile != "", admissionValue, len(components))
 	serveErr := make(chan error, 1)
 	go func() {
 		serveErr <- httpServer.Serve(listener)

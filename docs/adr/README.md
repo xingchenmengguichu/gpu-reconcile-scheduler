@@ -49,6 +49,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0041](0041-panel-alert-confirmation-endpoint.md) | Narrow panel alert-confirmation endpoint | Accepted |
 | [0042](0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md) | Feishu rate limits, alert cooldown, and panel access audit | Accepted |
 | [0043](0043-local-qr-cli-panel-integration-and-state-locks.md) | Local QR, CLI, and panel integration with cross-process state locks | Accepted |
+| [0044](0044-panel-sessions-and-qr-webhook-binding.md) | Panel sessions and QR binding of the Feishu webhook | Accepted |
 
 ## Format
 

@@ -9,14 +9,16 @@ readiness probes, plus one narrow authenticated alert-confirmation form.
 The panel is not the [legacy operator console](control-panel.md). The legacy
 console stays frozen in the compatibility `extender` mode. The panel has no
 configuration editor, GPU/lease/admission write action, OIDC or multi-tenant
-access model, and no claim-grade evidence role. Its only write route is
+access model, and no claim-grade evidence role. Its write routes are
 `POST /alerts/confirm`, which consumes one short-lived QR handle and queues one
 credential-free alert in a local outbox after authentication, role validation,
-target/template preview, and explicit confirmation; the default sender is
-dry-run. See [ADR 0039](../adr/0039-read-only-operations-console-and-local-rbac.md),
+target/template preview, and explicit confirmation, plus the three session and
+webhook binding routes from ADR 0044; the default sender is dry-run. See
+[ADR 0039](../adr/0039-read-only-operations-console-and-local-rbac.md),
 [ADR 0040](../adr/0040-alert-templates-outbox-and-qr-confirmation.md),
-[ADR 0041](../adr/0041-panel-alert-confirmation-endpoint.md), and
-[ADR 0042](../adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md).
+[ADR 0041](../adr/0041-panel-alert-confirmation-endpoint.md),
+[ADR 0042](../adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md),
+and [ADR 0044](../adr/0044-panel-sessions-and-qr-webhook-binding.md).
 The admission server remains the lease and identity authority.
 
 ## Pages
@@ -102,12 +104,22 @@ upstream request with `-timeout` and the request context.
 | `-operations-log` | empty | Append-only JSONL operation and audit log read by the Operations page; required when alert confirmation is enabled so preview/confirm/denied attempts are audited. |
 | `-access-audit-log` | empty | Optional append-only JSONL audit log for authenticated page/API accesses and denied authentication or authorization attempts; must be distinct from the confirmation store, alert outbox, and operations log when configured. |
 | `-confirmation-file` | empty | Optional short-lived single-use alert confirmation store; requires `-alert-outbox` and `-operations-log` with distinct paths. |
-| `-alert-outbox` | empty | Optional local alert outbox path flushed after confirmation; requires `-confirmation-file` and `-operations-log`. The panel CLI has no webhook URL flag and uses the dry-run sender. |
+| `-alert-outbox` | empty | Optional local alert outbox path flushed after confirmation; requires `-confirmation-file` and `-operations-log`. The panel CLI has no webhook URL flag: delivery is dry-run until an admin binds a webhook (ADR 0044). |
 | `-confirmation-auth-mode` | `rbac` | Alert confirmation authentication boundary: `rbac` (default, requires `-rbac-file`), `loopback-dev` (explicit local development identity; loopback `-listen` only; cannot combine with RBAC), or `proxy` (loopback trusted `X-Panel-User`/`X-Panel-Role` headers; loopback `-listen` and loopback peer only; cannot combine with RBAC). |
 | `-confirm-rate-limit` | `10` | Maximum `POST /alerts/confirm` attempts per actor and client address per window; must be positive. |
 | `-confirm-rate-window` | `1m` | Fixed rate-limit window for confirmation POST attempts; must be positive. |
+| `-session-file` | empty | Optional session store that enables cookie login and logout (ADR 0044); requires `-rbac-file` and `-operations-log`; the file is written atomically with mode `0600`. |
+| `-login-rate-limit` | `5` | Maximum `POST /session/login` attempts per client address per window; must be positive. |
+| `-login-rate-window` | `1m` | Fixed rate-limit window for login attempts; must be positive. |
+| `-notify-secret-file` | empty | Optional AES-256-GCM encrypted Feishu webhook store (ADR 0044); requires alert confirmation; binding answers `503` until the environment variable `PANEL_SECRET_KEY_FILE` names a restricted key file. |
+| `-external-base-url` | empty | Optional `http`/`https` base URL a phone can reach; used only to build the QR binding URL; requires `-notify-secret-file`. |
+| `-bind-rate-limit` | `10` | Maximum `POST /notify/webhook` attempts per actor and client address per window; must be positive. |
+| `-bind-rate-window` | `1m` | Fixed rate-limit window for binding attempts; must be positive. |
 
-The panel accepts no token flag. Prefer a token file with mode `0600` or an
+The panel accepts no token flag and no webhook flag. The AES key file is named
+only by the environment variable `PANEL_SECRET_KEY_FILE`: an absolute path to a
+regular `0600` file holding exactly 32 raw bytes or their base64 encoding.
+Prefer a token file with mode `0600` or an
 environment variable over process arguments. The token value is held by the
 panel process and is never printed, stored in HTML or JavaScript, placed in a
 URL, returned to the browser, or sent to a component readiness probe.
@@ -189,10 +201,61 @@ The confirmation store, outbox, and operations log must be distinct paths;
 combined with `-rbac-file` and loopback binding this keeps the default
 read-only posture. CLI and panel processes sharing these files coordinate
 through same-host advisory locks (`<path>.lock`) with atomic `0600` writes; this
-is not a multi-replica or distributed lock. Real Feishu delivery still requires
-an owner-approved deployment and Secret configuration, not a panel flag. See
+is not a multi-replica or distributed lock. Real Feishu delivery happens only
+after an admin binds a webhook as described below; the CLI still has no webhook
+flag. See
 [alert confirmation integration](alert-confirmation-integration.md) and the
 [deployment examples](../../deploy/examples/alert-panel/README.md).
+
+## Sessions and webhook binding
+
+ADR 0044 adds three write routes to the one confirmation route and nothing
+else. Every route requires a same-origin request, is rate limited, and is
+audited; every other page and API route stays GET/HEAD.
+
+| Route | Role | Behavior |
+|---|---|---|
+| `GET /session/login` | public | The only unauthenticated page. The embedded script and stylesheet are also public so the page loads before any credential exists. |
+| `POST /session/login` | public | Form `name`, `password`, optional `next`. Verifies the PBKDF2 verifier, mints a session, sets the cookie, answers JSON `{status, next, role}`. `next` accepts only `/overview` or a `/bind` path. |
+| `POST /session/logout` | session | Form `csrf_token`. Deletes the server-side session and clears the cookie. |
+| `GET /bind` | admin | Binding status (fingerprint prefix, bound time, bound actor), a QR when `-external-base-url` is set and the caller has a session, and a direct-entry form. |
+| `POST /notify/webhook` | admin | Form `code` plus `webhook` (phone flow) or `csrf_token` plus `webhook` (direct entry). Validates against the fixed allowlist `open.feishu.cn` and `open.larksuite.com`, stores AES-256-GCM ciphertext, installs the Feishu sender, answers only the fingerprint and binding time. |
+| `GET /api/notify/webhook` | admin | Status only: `bound`, `fingerprint`, `bound_at_millis`, `bound_by`, `enabled`, `delivery_active`. |
+
+The cookie `gpu_reconcile_panel_session` is `HttpOnly`, `SameSite=Strict`,
+`Path=/`, `Max-Age=28800`, and `Secure` under TLS. Sessions live in
+`-session-file` (JSON version 1, at most 64, oldest evicted, eight-hour expiry)
+and survive a restart; logout deletes the record, so a copied cookie stops
+working. HTTP Basic keeps working for scripts and a valid session cookie is
+preferred over Basic.
+
+The QR encodes `<external-base-url>/bind?code=<code>` where the code is a
+32-byte random value that records the admin user who rendered it, expires after
+60 seconds, works once, and is burned by a rejected attempt. The phone logs in
+with the same admin account, opens the link, and pastes the webhook; the
+desktop page polls the status route and reports the binding. The code is not a
+secret: another admin can bind directly anyway.
+
+The webhook is never echoed. The store holds the nonce and ciphertext only;
+the key comes only from `PANEL_SECRET_KEY_FILE`. Without a key or a store path
+the binding routes answer `503` and nothing is stored. At startup an existing
+store is decrypted and the Feishu sender installed; a store that cannot be
+decrypted with the configured key stops the panel with an error.
+
+```bash
+head -c 32 /dev/urandom > "$HOME/.gpu-reconcile/notify.key" && chmod 0600 "$HOME/.gpu-reconcile/notify.key"
+export PANEL_SECRET_KEY_FILE="$HOME/.gpu-reconcile/notify.key"
+gpu-reconcile-scheduler panel -admission-url http://127.0.0.1:8080 \
+  -rbac-file rbac.json -operations-log operations.jsonl \
+  -confirmation-file confirmations.json -alert-outbox alert-outbox.json \
+  -session-file panel-sessions.json -notify-secret-file notify-secret.json \
+  -external-base-url https://panel.example
+```
+
+Images and examples carry no key, password hash, or webhook. Plain HTTP on a
+non-loopback listener exposes the cookie and the pasted webhook on the network;
+use loopback or TLS termination in front of the panel. There is no key
+rotation: re-bind after replacing the key file and deleting the store.
 
 ## CLI operation log
 

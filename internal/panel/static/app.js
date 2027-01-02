@@ -1406,7 +1406,175 @@
     loadEvents();
   }
 
+  function sessionCSRFToken() {
+    var meta = document.querySelector('meta[name="panel-session-csrf"]');
+    return meta ? meta.getAttribute('content') : '';
+  }
+
+  function initSessionLogin() {
+    var form = byId('session-login-form');
+    var statusNode = byId('page-status');
+    var submit = byId('session-login-submit');
+    if (!form || !submit) {
+      return;
+    }
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var name = (byId('session-login-name').value || '').trim();
+      var password = byId('session-login-password').value;
+      if (!name || !password) {
+        setStatus(statusNode, 'error', 'Enter the user name and password.');
+        return;
+      }
+      submit.disabled = true;
+      setLoading(statusNode, 'Logging in…');
+      var values = new URLSearchParams();
+      values.set('name', name);
+      values.set('password', password);
+      values.set('next', byId('session-login-next').value || '/overview');
+      postForm('/session/login', values).then(function (data) {
+        window.location.assign(data && data.next ? data.next : '/overview');
+      }).catch(function (error) {
+        submit.disabled = false;
+        byId('session-login-password').value = '';
+        setStatus(statusNode, 'error', 'Login failed: ' + (error && error.message ? error.message : 'request failed'));
+      });
+    });
+  }
+
+  function initSessionLogout() {
+    var button = byId('session-logout');
+    if (!button) {
+      return;
+    }
+    button.addEventListener('click', function () {
+      button.disabled = true;
+      var values = new URLSearchParams();
+      values.set('csrf_token', sessionCSRFToken());
+      postForm('/session/logout', values).then(function () {
+        window.location.assign('/session/login');
+      }).catch(function (error) {
+        button.disabled = false;
+        var statusNode = byId('page-status');
+        if (statusNode) {
+          setStatus(statusNode, 'error', 'Logout failed: ' + (error && error.message ? error.message : 'request failed'));
+        }
+      });
+    });
+  }
+
+  function renderBindingStatus(data) {
+    var bound = !!(data && data.bound);
+    if (byId('binding-state')) {
+      byId('binding-state').textContent = bound ? 'bound' : 'not bound';
+    }
+    if (byId('binding-fingerprint')) {
+      byId('binding-fingerprint').textContent = bound ? textValue(data.fingerprint) : '—';
+    }
+    if (byId('binding-bound-at')) {
+      byId('binding-bound-at').textContent = bound ? formatTimestamp(data.bound_at_millis) : '—';
+    }
+    if (byId('binding-bound-by')) {
+      byId('binding-bound-by').textContent = bound ? textValue(data.bound_by) : '—';
+    }
+    if (byId('binding-delivery')) {
+      byId('binding-delivery').textContent = data && data.delivery_active
+        ? 'active: confirmed alerts are sent to Feishu'
+        : 'dry-run: no network delivery';
+    }
+  }
+
+  function submitBinding(values, resultNode, statusNode, submitButton) {
+    submitButton.disabled = true;
+    setLoading(statusNode, 'Binding webhook…');
+    postForm('/notify/webhook', values).then(function (data) {
+      clearNode(resultNode);
+      resultNode.appendChild(create('p', 'notice notice-ok', 'Webhook bound. Fingerprint ' + textValue(data.fingerprint) + '.'));
+      return fetchJSON('/api/notify/webhook').then(function (status) {
+        renderBindingStatus(status);
+      });
+    }).then(function () {
+      setStatus(statusNode, 'ok', 'Webhook bound.');
+    }).catch(function (error) {
+      submitButton.disabled = false;
+      setStatus(statusNode, 'error', 'Binding failed: ' + (error && error.message ? error.message : 'request failed'));
+    });
+  }
+
+  function initNotifyBinding() {
+    var statusNode = byId('page-status');
+    if (!byId('binding-status')) {
+      return;
+    }
+    var initialBoundAt = 0;
+    loadBindingStatus().then(function (data) {
+      initialBoundAt = data && data.bound_at_millis ? data.bound_at_millis : 0;
+      renderBindingStatus(data);
+    }).catch(function (error) {
+      setStatus(statusNode, 'error', 'Binding status unavailable: ' + (error && error.message ? error.message : 'request failed'));
+    });
+    var directForm = byId('binding-direct-form');
+    if (directForm) {
+      directForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var webhook = (byId('binding-direct-webhook').value || '').trim();
+        if (!webhook) {
+          setStatus(statusNode, 'error', 'Enter the webhook URL.');
+          return;
+        }
+        var values = new URLSearchParams();
+        values.set('csrf_token', sessionCSRFToken());
+        values.set('webhook', webhook);
+        submitBinding(values, byId('binding-direct-result'), statusNode, byId('binding-direct-submit'));
+      });
+    }
+    var phoneForm = byId('binding-phone-form');
+    if (phoneForm) {
+      phoneForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var webhook = (byId('binding-phone-webhook').value || '').trim();
+        var code = new URLSearchParams(window.location.search).get('code') || '';
+        if (!webhook || !code) {
+          setStatus(statusNode, 'error', 'Open this page from the QR link and enter the webhook URL.');
+          return;
+        }
+        var values = new URLSearchParams();
+        values.set('code', code);
+        values.set('webhook', webhook);
+        submitBinding(values, byId('binding-phone-result'), statusNode, byId('binding-phone-submit'));
+      });
+    }
+    var expiresNode = byId('binding-expires');
+    if (expiresNode && expiresNode.getAttribute('data-expires')) {
+      var expiresAt = Number(expiresNode.getAttribute('data-expires'));
+      expiresNode.textContent = formatTimestamp(expiresAt);
+      var poll = window.setInterval(function () {
+        if (Date.now() >= expiresAt) {
+          window.clearInterval(poll);
+          if (byId('binding-qr-image')) {
+            setStatus(statusNode, 'warning', 'The binding code expired. Reload this page for a new code.');
+          }
+          return;
+        }
+        loadBindingStatus().then(function (data) {
+          renderBindingStatus(data);
+          if (data && data.bound_at_millis && data.bound_at_millis !== initialBoundAt) {
+            window.clearInterval(poll);
+            setStatus(statusNode, 'ok', 'Webhook bound from the phone. Delivery is now active.');
+          }
+        }).catch(function () {
+          /* keep polling until the code expires */
+        });
+      }, 2000);
+    }
+  }
+
+  function loadBindingStatus() {
+    return fetchJSON('/api/notify/webhook');
+  }
+
   function init() {
+    initSessionLogout();
     if (page === 'overview') {
       setupControls(loadOverview);
       loadOverview();
@@ -1429,6 +1597,10 @@
       initOperations();
     } else if (page === 'alerts-confirm') {
       initAlertConfirmation();
+    } else if (page === 'session-login') {
+      initSessionLogin();
+    } else if (page === 'notify-bind') {
+      initNotifyBinding();
     }
   }
 

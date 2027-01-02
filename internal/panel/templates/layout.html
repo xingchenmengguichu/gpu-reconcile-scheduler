@@ -6,7 +6,8 @@
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
 <title>{{.Title}} · Read-only panel</title>
-<link rel="stylesheet" href="/static/style.css">
+{{if .Session}}<meta name="panel-session-csrf" content="{{.SessionCSRF}}">
+{{end}}<link rel="stylesheet" href="/static/style.css">
 <script src="/static/app.js" defer></script>
 </head>
 <body data-page="{{.Page}}" data-role="{{.Role}}">
@@ -30,6 +31,8 @@
   <a href="/components"{{if eq .Page "components"}} class="active" aria-current="page"{{end}}>Components</a>
   <a href="/events"{{if eq .Page "events"}} class="active" aria-current="page"{{end}}>Events / Audit</a>
   <a href="/operations"{{if eq .Page "operations"}} class="active" aria-current="page"{{end}}>Operations</a>
+  {{if eq .Role "admin"}}<a href="/bind"{{if eq .Page "notify-bind"}} class="active" aria-current="page"{{end}}>Webhook</a>{{end}}
+  {{if .Session}}<button type="button" id="session-logout" class="button button-secondary button-small">Log out</button>{{end}}
 </nav>
 <main id="main" class="page">
 {{if eq .Content "overview"}}{{template "overview" .}}
@@ -41,10 +44,12 @@
 {{else if eq .Content "events"}}{{template "events" .}}
 {{else if eq .Content "operations"}}{{template "operations" .}}
 {{else if eq .Content "alerts-confirm"}}{{template "alerts-confirm" .}}
+{{else if eq .Content "session-login"}}{{template "session-login" .}}
+{{else if eq .Content "notify-bind"}}{{template "notify-bind" .}}
 {{else}}{{template "notfound" .}}{{end}}
 </main>
 <footer class="site-footer">
-  {{if eq .Page "alerts-confirm"}}<p>Alert confirmation queues one alert in the local outbox after authentication, role validation, template preview, and explicit confirmation. It cannot change GPU, lease, or admission state. The admission token stays on the server. Role: <span id="panel-role">{{.Role}}</span>.</p>{{else}}<p>Read-only admission view. No lease or configuration changes. The admission token stays on the server. Role: <span id="panel-role">{{.Role}}</span>.</p>{{end}}
+  {{if eq .Page "alerts-confirm"}}<p>Alert confirmation queues one alert in the local outbox after authentication, role validation, template preview, and explicit confirmation. It cannot change GPU, lease, or admission state. The admission token stays on the server. Role: <span id="panel-role">{{.Role}}</span>.</p>{{else if eq .Page "session-login"}}<p>Logging in creates an HttpOnly, SameSite=Strict session cookie that expires after eight hours and can be revoked with Log out. The admission token stays on the server.</p>{{else if eq .Page "notify-bind"}}<p>Binding stores the Feishu webhook encrypted at rest and never displays it again. It cannot change GPU, lease, or admission state. The admission token stays on the server. Role: <span id="panel-role">{{.Role}}</span>.</p>{{else}}<p>Read-only admission view. No lease or configuration changes. The admission token stays on the server. Role: <span id="panel-role">{{.Role}}</span>.</p>{{end}}
 </footer>
 </body>
 </html>{{end}}
