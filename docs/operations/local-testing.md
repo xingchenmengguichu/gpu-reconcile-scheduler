@@ -58,8 +58,9 @@ bash experiments/single-node/env/test_preflight.sh
 - `python hack/panel-browser-check.py` runs the optional read-only panel
   browser regression over loopback synthetic processes, including desktop and
   mobile pages, semantic accessibility, CSP, token non-disclosure, empty,
-  degraded, unauthorized, Operations, catalog filters, and stale-response
-  checks. It needs local Python Playwright with Chromium and prints a skip when
+  degraded, unauthorized, Operations, catalog filters, stale-response, alert
+  confirmation, and ADR 0044 session login, phone QR code redemption, replay
+  rejection, direct rebind, and logout checks. It needs local Python Playwright with Chromium and prints a skip when
   Playwright is absent; it is not a required CI context.
 - `go test -race ./pkg/notify ./pkg/qr` checks alert templates, outbox
   dry-run/fake delivery, Feishu URL/host validation, single-use QR

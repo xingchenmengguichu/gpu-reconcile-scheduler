@@ -63,12 +63,23 @@ spec:
             - "10"
             - -confirm-rate-window
             - 1m
+            # ADR 0044: cookie sessions and admin QR binding of the Feishu webhook.
+            # The image carries no key, password hash, or webhook; the key comes
+            # only from the mounted Secret and the webhook only from a bind.
+            - -session-file
+            - /var/lib/panel/sessions.json
+            - -notify-secret-file
+            - /var/lib/panel/notify-secret.json
+            - -external-base-url
+            - https://panel.example.com
           env:
             - name: ADMISSION_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: admission-read-token
                   key: token
+            - name: PANEL_SECRET_KEY_FILE
+              value: /etc/panel/keys/notify.key
           ports:
             - name: http
               containerPort: 8090
@@ -92,6 +103,9 @@ spec:
             - name: panel-rbac
               mountPath: /etc/panel/rbac
               readOnly: true
+            - name: panel-notify-key
+              mountPath: /etc/panel/keys
+              readOnly: true
       volumes:
         - name: panel-state
           persistentVolumeClaim:
@@ -99,6 +113,11 @@ spec:
         - name: panel-rbac
           secret:
             secretName: panel-rbac
+            defaultMode: 0400
+        # notify.key holds exactly 32 raw bytes or their base64 encoding.
+        - name: panel-notify-key
+          secret:
+            secretName: panel-notify-key
             defaultMode: 0400
 ---
 apiVersion: v1
