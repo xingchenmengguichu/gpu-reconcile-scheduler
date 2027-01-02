@@ -405,6 +405,61 @@ func (s *FeishuSender) rateLimiter() (*feishuRateLimiter, error) {
 	return limiter, nil
 }
 
+// PermanentError marks a sender failure that a retry cannot fix. The outbox
+// moves a message to the terminal failed state after the first such attempt.
+type PermanentError interface {
+	error
+	PermanentFailure() bool
+}
+
+// FeishuRejectError reports a webhook response that Feishu accepted at the HTTP
+// layer but rejected at the application layer. Feishu answers keyword,
+// address allowlist, signature, and request errors with HTTP 200 and a non-zero
+// code, so the HTTP status alone cannot prove delivery. Code is the numeric
+// Feishu code; the response body is never carried in the error.
+type FeishuRejectError struct {
+	Code      int
+	Permanent bool
+}
+
+func (e *FeishuRejectError) Error() string {
+	return fmt.Sprintf("notify: feishu webhook rejected the message with code %d", e.Code)
+}
+
+// PermanentFailure reports whether a retry can change the outcome.
+func (e *FeishuRejectError) PermanentFailure() bool { return e.Permanent }
+
+// feishuPermanentRejectCodes are the documented configuration errors: invalid
+// request body, signature or timestamp mismatch, address allowlist, and
+// keyword mismatch. The rate-limit code and unknown codes stay retryable.
+var feishuPermanentRejectCodes = map[int]bool{9499: true, 19021: true, 19022: true, 19024: true}
+
+type feishuResponseBody struct {
+	Code       *int `json:"code"`
+	StatusCode *int `json:"StatusCode"`
+}
+
+// parseFeishuResponse decides delivery from the HTTP status and the bounded
+// response body. Success requires a JSON body whose code is zero and whose
+// optional legacy StatusCode is zero; anything else is a failure that names
+// only the HTTP status or the numeric code.
+func parseFeishuResponse(statusCode int, body []byte) error {
+	if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("notify: feishu webhook returned HTTP %d", statusCode)
+	}
+	var response feishuResponseBody
+	if err := json.Unmarshal(body, &response); err != nil || response.Code == nil {
+		return errors.New("notify: feishu webhook returned an unexpected response")
+	}
+	if *response.Code != 0 {
+		return &FeishuRejectError{Code: *response.Code, Permanent: feishuPermanentRejectCodes[*response.Code]}
+	}
+	if response.StatusCode != nil && *response.StatusCode != 0 {
+		return &FeishuRejectError{Code: *response.StatusCode}
+	}
+	return nil
+}
+
 // Send posts one JSON message body to the configured webhook. It never includes
 // the webhook URL, body, or credentials in returned errors.
 func (s *FeishuSender) Send(ctx context.Context, msg Message) error {
@@ -457,11 +512,8 @@ func (s *FeishuSender) Send(ctx context.Context, msg Message) error {
 		return errors.New("notify: feishu delivery failed")
 	}
 	defer func() { _ = response.Body.Close() }()
-	_, _ = io.ReadAll(io.LimitReader(response.Body, FeishuMaxResponseSize))
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("notify: feishu webhook returned HTTP %d", response.StatusCode)
-	}
-	return nil
+	body, _ := io.ReadAll(io.LimitReader(response.Body, FeishuMaxResponseSize))
+	return parseFeishuResponse(response.StatusCode, body)
 }
 
 func (s *FeishuSender) dialContextFor(ctx context.Context, parsed *url.URL) func(context.Context, string, string) (net.Conn, error) {
