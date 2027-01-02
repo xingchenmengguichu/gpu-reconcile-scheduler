@@ -72,7 +72,7 @@ func newSessionStore(path string, now func() time.Time) (*sessionStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session store: %w", err)
 	}
-	defer lock.Release()
+	defer func() { _ = lock.Release() }()
 	records, err := store.readFile()
 	if err != nil {
 		return nil, err

@@ -285,7 +285,7 @@ func (b *notifyBinding) bind(identity Identity, webhookURL string) (NotifyBindin
 	if err != nil {
 		return NotifyBindingStatus{}, fmt.Errorf("notify binding: %w", err)
 	}
-	defer lock.Release()
+	defer func() { _ = lock.Release() }()
 	if err := writePrivateJSON(b.storePath, record); err != nil {
 		return NotifyBindingStatus{}, fmt.Errorf("notify binding: %w", err)
 	}
