@@ -56,6 +56,7 @@ docs/operations/alerts.md
 docs/operations/alert-confirmation-integration.md
 docs/operations/cluster-readiness.md
 docs/operations/local-gpu-and-feishu-validation.md
+docs/operations/wsl2-gpu-validation.md
 docs/adr/0043-local-qr-cli-panel-integration-and-state-locks.md
 docs/adr/0044-panel-sessions-and-qr-webhook-binding.md
 docs/artifact-evaluation.md

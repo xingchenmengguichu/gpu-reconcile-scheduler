@@ -128,6 +128,7 @@ nav:
       - "Runbook": docs/operations/runbook.md
       - "Single-node live validation (owner-gated)": docs/operations/single-node-live-validation.md
       - "Real telemetry adapter plan (owner-gated)": docs/operations/telemetry-adapter-plan.md
+      - "WSL2 real-GPU active-loop validation": docs/operations/wsl2-gpu-validation.md
   - Integrations:
       - "Command line": docs/integrations/cli.md
       - "kube-scheduler extender": docs/integrations/kube-scheduler-extender.md

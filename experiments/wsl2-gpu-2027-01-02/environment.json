@@ -1,0 +1,52 @@
+{
+  "captured_at_utc": "2027-01-02T10:21:14Z",
+  "claim_grade": false,
+  "evidence_scope": "platform-limited-wsl2",
+  "git_commit": "b9370283fffae62b5b9813f8b5aa5c9ebf6d826b",
+  "script": "test/e2e/wsl2-gpu/run.sh",
+  "script_sha256": "b32102a2397b93fb3931cc2e50857932ab502b33e40ad30bd91003dd969831d2",
+  "chart_source": "tag v0.0.8",
+  "image_version": "0.0.8",
+  "node_image": "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0",
+  "host": {
+    "system": "Linux",
+    "release": "6.6.87.2-microsoft-standard-WSL2",
+    "machine": "x86_64",
+    "platform_class": "wsl2"
+  },
+  "tools": {
+    "docker": "29.1.3",
+    "kind": "v0.33.0",
+    "helm": "v4.3.3+gcd79a89"
+  },
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "memory_mib": 8188,
+    "device": "/dev/dxg",
+    "device_mode": "666",
+    "library_path": "/usr/lib/wsl/lib",
+    "driver_path": "/usr/lib/wsl/drivers"
+  },
+  "configuration": {
+    "card_form": "whole",
+    "slice_count": 1,
+    "declared_source": "static-capacity",
+    "request_mib": 1024,
+    "allocation_mib": 1024,
+    "hold_seconds": 20,
+    "device_release_slack_mib": 256,
+    "collector_privileged": true,
+    "probe_pod_privileged": true
+  },
+  "cleanup": {
+    "kind_cluster_deleted": true,
+    "kind_clusters_listing": 0,
+    "node_containers_remaining": 0,
+    "docker_daemon_configuration_changed": false,
+    "cdi_spec_written": false,
+    "root_privilege_used": false,
+    "gpu_used_mib_after": 1991,
+    "temporary_directory_removed": true,
+    "tools_prefix": "user-local grs-tools directory (kind and helm kept; owner decides retention)"
+  }
+}
