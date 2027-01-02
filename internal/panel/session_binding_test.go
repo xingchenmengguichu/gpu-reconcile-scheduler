@@ -510,6 +510,16 @@ func TestNotifyBindingCodeFlow(t *testing.T) {
 	if phonePage.Code != http.StatusOK || !strings.Contains(phonePage.Body.String(), `id="binding-phone-form"`) || strings.Contains(phonePage.Body.String(), `id="binding-qr-image"`) {
 		t.Fatalf("phone page status = %d", phonePage.Code)
 	}
+	// An existing session never receives a request value in a Location header:
+	// a valid bind target is served directly and anything else goes to /overview.
+	loginWithBind := sessionRequest(t, handler, http.MethodGet, "/session/login?next="+url.QueryEscape("/bind?code="+code), phoneCookie, nil, nil)
+	if loginWithBind.Code != http.StatusOK || loginWithBind.Header().Get("Location") != "" || !strings.Contains(loginWithBind.Body.String(), `id="binding-phone-form"`) {
+		t.Fatalf("existing session with a bind target status = %d location = %q", loginWithBind.Code, loginWithBind.Header().Get("Location"))
+	}
+	loginWithForeignNext := sessionRequest(t, handler, http.MethodGet, "/session/login?next="+url.QueryEscape("https://evil.example/"), phoneCookie, nil, nil)
+	if loginWithForeignNext.Code != http.StatusSeeOther || loginWithForeignNext.Header().Get("Location") != "/overview" {
+		t.Fatalf("existing session with a foreign next status = %d location = %q", loginWithForeignNext.Code, loginWithForeignNext.Header().Get("Location"))
+	}
 	otherCookie, _ := loginSession(t, handler, "admin-two", "admin-two-pass")
 	if rec := sessionRequest(t, handler, http.MethodPost, "/notify/webhook", otherCookie, url.Values{"code": {code}, "webhook": {testSyntheticWebhook}}, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("another admin user redeeming status = %d", rec.Code)

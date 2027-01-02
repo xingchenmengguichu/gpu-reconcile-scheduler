@@ -27,6 +27,8 @@ const (
 	sessionIDBytes     = 32
 	defaultLoginRate   = 5
 	defaultLoginWindow = time.Minute
+	overviewPath       = "/overview"
+	bindPath           = "/bind"
 )
 
 // randomBytes fills buffer from the cryptographic random source.
@@ -250,12 +252,12 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, id string, maxAge 
 // and falls back to the overview page.
 func validSessionNext(next string) string {
 	next = strings.TrimSpace(next)
-	if next == "/bind" || strings.HasPrefix(next, "/bind?") {
+	if next == bindPath || strings.HasPrefix(next, bindPath+"?") {
 		if !strings.ContainsAny(next, "\r\n\\") && !strings.Contains(next, "//") {
 			return next
 		}
 	}
-	return "/overview"
+	return overviewPath
 }
 
 func (s *Server) sessionsEnabled() bool {
@@ -300,14 +302,23 @@ func parseSessionForm(w http.ResponseWriter, r *http.Request, allowed ...string)
 }
 
 // handleSessionLoginPage serves the only unauthenticated page. An existing
-// session redirects to the requested bind target.
+// session continues to the overview, except that a valid bind target is served
+// directly, so no request value ever reaches a Location header.
 func (s *Server) handleSessionLoginPage(w http.ResponseWriter, r *http.Request) {
 	if !s.sessionsEnabled() {
 		s.serveNotFound(w, r)
 		return
 	}
-	if _, ok := s.sessions.current(r); ok {
-		w.Header().Set("Location", validSessionNext(r.URL.Query().Get("next")))
+	if record, ok := s.sessions.current(r); ok {
+		target := r.URL.Query().Get("next")
+		if validSessionNext(target) == target && strings.HasPrefix(target, bindPath) {
+			r = r.WithContext(withSession(withIdentity(r.Context(), identityFromSession(record)), record))
+			r.URL.Path = bindPath
+			r.URL.RawQuery = strings.TrimPrefix(target[len(bindPath):], "?")
+			s.handleBindPage(w, r)
+			return
+		}
+		w.Header().Set("Location", overviewPath)
 		writeRaw(w, r, http.StatusSeeOther, "text/plain; charset=utf-8", []byte("redirect\n"))
 		return
 	}
