@@ -191,6 +191,7 @@ nav:
           - "0041: Narrow panel alert-confirmation endpoint": docs/adr/0041-panel-alert-confirmation-endpoint.md
           - "0042: Feishu rate limits, alert cooldown, and panel access audit": docs/adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md
           - "0043: Local QR, CLI, and panel integration with cross-process state locks": docs/adr/0043-local-qr-cli-panel-integration-and-state-locks.md
+          - "0044: Panel sessions and QR binding of the Feishu webhook": docs/adr/0044-panel-sessions-and-qr-webhook-binding.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

@@ -46,8 +46,8 @@ func TestPanelAccessAuditRecordsRolesAndDeniedRequests(t *testing.T) {
 	if rec := serve(handler, http.MethodGet, "/healthz"); rec.Code != http.StatusOK {
 		t.Fatalf("healthz = %d, want 200", rec.Code)
 	}
-	if rec := serve(handler, http.MethodGet, "/static/app.js"); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated app.js = %d, want 401", rec.Code)
+	if rec := serve(handler, http.MethodGet, "/static/app.js"); rec.Code != http.StatusOK {
+		t.Fatalf("public app.js = %d, want 200 so the login page can load its script", rec.Code)
 	}
 	if rec := serveWithBasicAuth(handler, http.MethodGet, "/static/app.js", "viewer-user", "viewer-pass"); rec.Code != http.StatusOK {
 		t.Fatalf("authenticated app.js = %d, want 200", rec.Code)

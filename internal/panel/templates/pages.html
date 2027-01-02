@@ -277,6 +277,83 @@
 </section>
 {{end}}
 
+{{define "session-login"}}
+<header class="page-head">
+  <div>
+    <h1>{{.Heading}}</h1>
+    <p class="page-description">{{.Description}}</p>
+  </div>
+</header>
+<div id="page-status" class="status-region" role="status" aria-live="polite"></div>
+<section class="panel-section" aria-labelledby="session-login-title">
+  <h2 id="session-login-title">Local panel user</h2>
+  <p class="section-description">Credentials are verified against the local RBAC file. Five attempts per minute are allowed per client address and every attempt is audited.</p>
+  <form id="session-login-form" class="auth-form" autocomplete="off">
+    <input id="session-login-next" type="hidden" value="{{.LoginNext}}">
+    <label for="session-login-name">User name</label>
+    <input id="session-login-name" name="name" type="text" autocomplete="username" required maxlength="128">
+    <label for="session-login-password">Password</label>
+    <input id="session-login-password" name="password" type="password" autocomplete="current-password" required maxlength="512">
+    <button type="submit" id="session-login-submit" class="button">Log in</button>
+  </form>
+</section>
+{{end}}
+
+{{define "notify-bind"}}
+<header class="page-head">
+  <div>
+    <h1>{{.Heading}}</h1>
+    <p class="page-description">{{.Description}}</p>
+  </div>
+</header>
+<div id="page-status" class="status-region" role="status" aria-live="polite"></div>
+{{if .Bind}}
+<section id="binding-status" class="panel-section" aria-labelledby="binding-status-title">
+  <h2 id="binding-status-title">Current binding</h2>
+  <p class="section-description">Only a SHA-256 fingerprint prefix of the webhook is ever shown.</p>
+  <dl class="detail-grid">
+    <dt>State</dt><dd id="binding-state">{{if .Bind.Status.Bound}}bound{{else}}not bound{{end}}</dd>
+    <dt>Fingerprint</dt><dd id="binding-fingerprint">{{if .Bind.Status.Bound}}{{.Bind.Status.Fingerprint}}{{else}}—{{end}}</dd>
+    <dt>Bound (UTC)</dt><dd id="binding-bound-at">—</dd>
+    <dt>Bound by</dt><dd id="binding-bound-by">{{if .Bind.Status.Bound}}{{.Bind.Status.BoundBy}}{{else}}—{{end}}</dd>
+    <dt>Delivery</dt><dd id="binding-delivery">{{if .Bind.Status.DeliveryActive}}active: confirmed alerts are sent to Feishu{{else}}dry-run: no network delivery{{end}}</dd>
+  </dl>
+</section>
+{{if not .Bind.Enabled}}
+<section class="panel-section"><p class="notice notice-warning">Binding is disabled. Start the panel with -notify-secret-file, a key file named by PANEL_SECRET_KEY_FILE, and alert confirmation enabled.</p></section>
+{{else if .Bind.HasCode}}
+<section id="binding-phone" class="panel-section" aria-labelledby="binding-phone-title">
+  <h2 id="binding-phone-title">Bind from this device</h2>
+  <p class="section-description">Paste the Feishu custom-bot webhook. It is sent only to this panel, encrypted at rest, and never displayed again. The code in this link expires 60 seconds after the desktop page rendered it and works once.</p>  <form id="binding-phone-form" class="auth-form" autocomplete="off">
+    <label for="binding-phone-webhook">Webhook URL</label>
+    <input id="binding-phone-webhook" type="url" autocomplete="off" required maxlength="512" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…">
+    <button type="submit" id="binding-phone-submit" class="button">Bind webhook</button>
+  </form>
+  <div id="binding-phone-result" aria-live="polite"></div>
+</section>
+{{else}}
+<section id="binding-qr" class="panel-section" aria-labelledby="binding-qr-title">
+  <h2 id="binding-qr-title">Scan with the phone that holds the webhook</h2>
+  <p class="section-description">Copy the custom-bot webhook in the Feishu app, then scan this code, log in with the same admin account, and paste it. The QR carries only this panel's address and a one-time code tied to your account; it expires in 60 seconds, works once, and never carries a secret.</p>
+  {{if .Bind.QRSVG}}<div id="binding-qr-image" class="qr-frame">{{.Bind.QRSVG}}</div>
+  <p class="section-description">Or open on the phone: <code id="binding-url">{{.Bind.BindURL}}</code></p>
+  <p class="section-description">Code expires (UTC): <span id="binding-expires" data-expires="{{.Bind.ExpiresAtMillis}}">—</span> · Reload this page for a new code.</p>
+  {{else}}<p class="notice notice-warning">{{if .Bind.ExternalBaseSet}}A QR needs a logged-in session.{{else}}Set -external-base-url to the address a phone can reach to show a QR; direct entry below still works.{{end}}</p>{{end}}
+</section>
+<section id="binding-direct" class="panel-section" aria-labelledby="binding-direct-title">
+  <h2 id="binding-direct-title">Or enter it here</h2>
+  <form id="binding-direct-form" class="auth-form" autocomplete="off">
+    <label for="binding-direct-webhook">Webhook URL</label>
+    <input id="binding-direct-webhook" type="url" autocomplete="off" required maxlength="512" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…">
+    <button type="submit" id="binding-direct-submit" class="button"{{if not .Session}} disabled{{end}}>Bind webhook</button>
+  </form>
+  {{if not .Session}}<p class="section-description">Direct entry needs a logged-in session. HTTP Basic callers can log in and use the QR flow instead.</p>{{end}}
+  <div id="binding-direct-result" aria-live="polite"></div>
+</section>
+{{end}}
+{{end}}
+{{end}}
+
 {{define "notfound"}}
 <header class="page-head">
   <div>

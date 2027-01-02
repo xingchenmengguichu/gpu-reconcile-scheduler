@@ -140,6 +140,42 @@ func TestPanelConfirmationRequiresRBACByDefault(t *testing.T) {
 	}
 }
 
+func TestPanelSessionAndBindingFlagValidation(t *testing.T) {
+	t.Setenv("PANEL_SECRET_KEY_FILE", "")
+	dir := t.TempDir()
+	operations := filepath.Join(dir, "operations.jsonl")
+	base := []string{"-listen", "127.0.0.1:0", "-admission-url", "http://127.0.0.1:1"}
+	cases := []struct {
+		name  string
+		extra []string
+		code  int
+		want  string
+	}{
+		{"external base without secret file", []string{"-external-base-url", "https://panel.example"}, 2, "-external-base-url requires -notify-secret-file"},
+		{"zero login rate window", []string{"-login-rate-window", "0s"}, 2, "-login-rate-limit and -login-rate-window"},
+		{"zero bind rate limit", []string{"-bind-rate-limit", "0"}, 2, "-bind-rate-limit and -bind-rate-window"},
+		{"session file without rbac", []string{"-session-file", filepath.Join(dir, "sessions.json"), "-operations-log", operations}, 1, "sessions require -rbac-file"},
+		{"notify secret without confirmation", []string{"-notify-secret-file", filepath.Join(dir, "notify.json"), "-operations-log", operations}, 1, "webhook binding requires -confirmation-file"},
+		{"notify secret with invalid external base", []string{
+			"-notify-secret-file", filepath.Join(dir, "notify.json"), "-operations-log", operations,
+			"-confirmation-file", filepath.Join(dir, "confirmations.json"), "-alert-outbox", filepath.Join(dir, "outbox.json"),
+			"-confirmation-auth-mode", "loopback-dev", "-external-base-url", "ftp://panel.example",
+		}, 1, "external base URL"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var stderr lockedBuffer
+			args := append(append([]string(nil), base...), testCase.extra...)
+			if code := runPanelContext(context.Background(), args, &stderr); code != testCase.code {
+				t.Fatalf("code = %d, want %d; stderr = %s", code, testCase.code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), testCase.want) {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), testCase.want)
+			}
+		})
+	}
+}
+
 func TestLoadPanelToken(t *testing.T) {
 	t.Run("file takes precedence", func(t *testing.T) {
 		t.Setenv("PANEL_TEST_TOKEN", "env-credential-1111")

@@ -61,6 +61,7 @@
 - [`docs/adr/0041-panel-alert-confirmation-endpoint.md`](adr/0041-panel-alert-confirmation-endpoint.md)
 - [`docs/adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md`](adr/0042-feishu-rate-limits-alert-cooldown-and-panel-access-audit.md)
 - [`docs/adr/0043-local-qr-cli-panel-integration-and-state-locks.md`](adr/0043-local-qr-cli-panel-integration-and-state-locks.md)
+- [`docs/adr/0044-panel-sessions-and-qr-webhook-binding.md`](adr/0044-panel-sessions-and-qr-webhook-binding.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 

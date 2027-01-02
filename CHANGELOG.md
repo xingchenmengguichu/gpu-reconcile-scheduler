@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Panel sessions and QR binding of the Feishu webhook (ADR 0044): `POST /session/login` and `POST /session/logout` with a file-backed session store and an `HttpOnly` `SameSite=Strict` cookie; `GET /bind` renders a QR that carries only the panel address and a 60-second single-use code; `POST /notify/webhook` lets an admin store the webhook as AES-256-GCM ciphertext under a key file named by `PANEL_SECRET_KEY_FILE` and installs the real Feishu sender; no route, template, audit record, or log ever returns the webhook. The embedded script and stylesheet are now public so the login page loads without credentials. Images and examples carry no key or webhook.
+
 ### Fixed
 
 - `FeishuSender` reports delivery only when the bounded JSON response carries `code` `0`; Feishu rejects keyword, address allowlist, signature, and request errors with HTTP 200, which the previous HTTP-status-only check reported as delivered. The outbox moves the documented permanent codes to the terminal failed state after one attempt and keeps rate-limit and unknown codes retryable. Errors still never include the response body.

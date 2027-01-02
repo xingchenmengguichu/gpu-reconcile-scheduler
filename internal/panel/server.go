@@ -50,6 +50,11 @@ type Server struct {
 	alertOutbox          *notify.Outbox
 	alertCSRFKey         []byte
 	auditSequence        uint64
+	sessions             *sessionStore
+	loginLimiter         *confirmationRateLimiter
+	bindLimiter          *confirmationRateLimiter
+	binding              *notifyBinding
+	externalBaseURL      string
 }
 
 type componentTarget struct {
@@ -64,6 +69,12 @@ type pageData struct {
 	Page        string
 	Content     string
 	Role        string
+	// Session marks a cookie-authenticated request; SessionCSRF feeds the
+	// logout and direct binding forms.
+	Session     bool
+	SessionCSRF string
+	LoginNext   string
+	Bind        *bindPageData
 }
 
 type pageSpec struct {
@@ -128,6 +139,26 @@ var pageSpecs = map[string]pageSpec{
 		description: "Authenticated single-use alert confirmation. Review the target and Feishu template preview, then explicitly confirm to queue one idempotent dry-run alert in the local outbox.",
 		content:     "alerts-confirm",
 	},
+	"session-login": {
+		title:       "Log in",
+		heading:     "Log in",
+		description: "Enter the local panel user name and password. The session lasts eight hours, is HttpOnly and SameSite=Strict, and can be ended from the navigation bar.",
+		content:     "session-login",
+	},
+	"notify-bind": {
+		title:       "Feishu webhook",
+		heading:     "Bind the Feishu webhook",
+		description: "Bind the Feishu custom-bot webhook used to deliver confirmed alerts. The value is encrypted at rest, never shown again, and only its fingerprint is displayed.",
+		content:     "notify-bind",
+	},
+}
+
+// sessionPageData reports the live session for page chrome.
+func (s *Server) sessionPageData(r *http.Request) (bool, string) {
+	if record, ok := requestSession(r); ok {
+		return true, record.CSRFToken
+	}
+	return false, ""
 }
 
 // New validates cfg and builds a panel server.
@@ -258,6 +289,58 @@ func New(cfg Config) (*Server, error) {
 		}
 		confirmationLimiter = newConfirmationRateLimiter(rateLimit, rateWindow)
 	}
+	sessionStorePath := cleanPanelPath(cfg.SessionStorePath)
+	notifySecretPath := cleanPanelPath(cfg.NotifySecretFile)
+	if sessionStorePath != "" && (rbac == nil || operationsLogPath == "") {
+		return nil, fmt.Errorf("sessions require -rbac-file and -operations-log")
+	}
+	if notifySecretPath != "" && confirmationFile == "" {
+		return nil, fmt.Errorf("webhook binding requires -confirmation-file, -alert-outbox, and -operations-log")
+	}
+	reservedPaths := map[string]string{
+		confirmationFile: "confirmation file", alertOutboxPath: "alert outbox",
+		operationsLogPath: "operations log", accessAuditLogPath: "access audit log",
+	}
+	for path, label := range map[string]string{sessionStorePath: "session file", notifySecretPath: "notify secret file"} {
+		if path == "" {
+			continue
+		}
+		if other, clash := reservedPaths[path]; clash && other != "" {
+			return nil, fmt.Errorf("%s must be distinct from the %s", label, other)
+		}
+	}
+	if sessionStorePath != "" && sessionStorePath == notifySecretPath {
+		return nil, fmt.Errorf("session file must be distinct from the notify secret file")
+	}
+	sessions, err := newSessionStore(sessionStorePath, now)
+	if err != nil {
+		return nil, fmt.Errorf("session store: %w", err)
+	}
+	if cfg.LoginRateLimit < 0 || cfg.LoginRateWindow < 0 || cfg.BindRateLimit < 0 || cfg.BindRateWindow < 0 {
+		return nil, fmt.Errorf("login and binding rate limits must be >= 0")
+	}
+	var loginLimiter, bindLimiter *confirmationRateLimiter
+	if sessions != nil {
+		loginLimiter = newConfirmationRateLimiter(boundedRate(cfg.LoginRateLimit, defaultLoginRate), boundedWindow(cfg.LoginRateWindow, defaultLoginWindow))
+	}
+	notifySecretKey, err := loadNotifySecretKey(cfg.NotifySecretKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	binding, err := newNotifyBinding(notifySecretPath, notifySecretKey, alertOutbox, cfg.NotifySenderFactory, now)
+	if err != nil {
+		return nil, err
+	}
+	if binding.enabled() {
+		bindLimiter = newConfirmationRateLimiter(boundedRate(cfg.BindRateLimit, defaultBindRateLimit), boundedWindow(cfg.BindRateWindow, defaultBindRateWindow))
+	}
+	externalBaseURL := ""
+	if rawBase := strings.TrimSpace(cfg.ExternalBaseURL); rawBase != "" {
+		externalBaseURL, err = NormalizeBaseURL(rawBase)
+		if err != nil {
+			return nil, fmt.Errorf("external base URL: %w", err)
+		}
+	}
 	return &Server{
 		admissionBase:        admissionBase,
 		token:                cfg.Token,
@@ -275,7 +358,26 @@ func New(cfg Config) (*Server, error) {
 		confirmationLimiter:  confirmationLimiter,
 		alertOutbox:          alertOutbox,
 		alertCSRFKey:         alertCSRFKey,
+		sessions:             sessions,
+		loginLimiter:         loginLimiter,
+		bindLimiter:          bindLimiter,
+		binding:              binding,
+		externalBaseURL:      externalBaseURL,
 	}, nil
+}
+
+func boundedRate(value, fallback int) int {
+	if value == 0 {
+		return fallback
+	}
+	return value
+}
+
+func boundedWindow(value, fallback time.Duration) time.Duration {
+	if value == 0 {
+		return fallback
+	}
+	return value
 }
 
 // Handler returns the local panel handler.
@@ -316,10 +418,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	confirmationPath := path == "/alerts/confirm"
 	confirmationPost := confirmationPath && r.Method == http.MethodPost
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && !confirmationPost {
+	sessionPath := path == "/session/login" || path == "/session/logout"
+	sessionPost := sessionPath && r.Method == http.MethodPost
+	bindingPost := path == "/notify/webhook" && r.Method == http.MethodPost
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !confirmationPost && !sessionPost && !bindingPost {
 		allow := "GET, HEAD"
-		if confirmationPath {
+		switch {
+		case confirmationPath, sessionPath:
 			allow = "GET, HEAD, POST"
+		case path == "/notify/webhook":
+			allow = "POST"
 		}
 		w.Header().Set("Allow", allow)
 		if isAPIPath(path) {
@@ -329,8 +437,34 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRaw(w, r, http.StatusMethodNotAllowed, "text/plain; charset=utf-8", []byte("method not allowed\n"))
 		return
 	}
-	if path != "/healthz" {
-		if s.rbac != nil {
+	if (path == "/session/logout" || path == "/notify/webhook") && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "this route requires POST")
+		return
+	}
+	if path == "/session/login" && !sessionPost {
+		s.handleSessionLoginPage(w, r)
+		return
+	}
+	// Embedded assets carry no data and are public so the login page can load
+	// its script and stylesheet before any credential exists.
+	switch path {
+	case "/static/app.js":
+		s.serveAsset(w, r, "static/app.js", "text/javascript; charset=utf-8")
+		return
+	case "/static/style.css":
+		s.serveAsset(w, r, "static/style.css", "text/css; charset=utf-8")
+		return
+	}
+	if path != "/healthz" && path != "/session/login" {
+		hasSession := false
+		if s.sessions != nil {
+			if record, ok := s.sessions.current(r); ok {
+				hasSession = true
+				r = r.WithContext(withSession(withIdentity(r.Context(), identityFromSession(record)), record))
+			}
+		}
+		if !hasSession && s.rbac != nil {
 			identity, ok := s.rbac.Authenticate(r)
 			if !ok {
 				w.Header().Set(basicChallengeHeader, `Basic realm="GPU reconcile panel"`)
@@ -342,7 +476,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			r = r.WithContext(withIdentity(r.Context(), identity))
-		} else if s.confirmationAuthMode == ConfirmationAuthModeProxy && s.confirmationEnabled() {
+		} else if !hasSession && s.confirmationAuthMode == ConfirmationAuthModeProxy && s.confirmationEnabled() {
 			identity, ok := s.proxyIdentity(r)
 			if !ok {
 				if isAPIPath(path) {
@@ -367,6 +501,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.servePage(w, r, "alerts-confirm")
+		return
+	}
+	if sessionPath {
+		if path == "/session/login" {
+			s.handleSessionLogin(w, r)
+		} else {
+			s.handleSessionLogout(w, r)
+		}
+		return
+	}
+	if path == "/bind" {
+		s.handleBindPage(w, r)
+		return
+	}
+	if path == "/notify/webhook" {
+		s.handleNotifyWebhookPost(w, r)
 		return
 	}
 	if isAPIPath(path) && !identity.apiAllowed(path) {
@@ -427,14 +577,19 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request, page string) 
 		s.serveNotFound(w, r)
 		return
 	}
-	s.renderPage(w, r, http.StatusOK, pageData{
+	s.renderPage(w, r, http.StatusOK, s.withSessionData(r, pageData{
 		Title:       spec.title,
 		Heading:     spec.heading,
 		Description: spec.description,
 		Page:        page,
 		Content:     spec.content,
 		Role:        roleLabel(requestIdentity(r)),
-	})
+	}))
+}
+
+func (s *Server) withSessionData(r *http.Request, data pageData) pageData {
+	data.Session, data.SessionCSRF = s.sessionPageData(r)
+	return data
 }
 
 func (s *Server) serveNotFound(w http.ResponseWriter, r *http.Request) {
@@ -442,14 +597,14 @@ func (s *Server) serveNotFound(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, r, http.StatusNotFound, "not_found", "unknown API path")
 		return
 	}
-	s.renderPage(w, r, http.StatusNotFound, pageData{
+	s.renderPage(w, r, http.StatusNotFound, s.withSessionData(r, pageData{
 		Title:       "Not found",
 		Heading:     "Page not found",
 		Description: "The requested panel page does not exist.",
 		Page:        "notfound",
 		Content:     "notfound",
 		Role:        roleLabel(requestIdentity(r)),
-	})
+	}))
 }
 
 func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, status int, data pageData) {
