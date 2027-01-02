@@ -193,6 +193,21 @@ can overcommit GPU memory past measured free memory. Its output is not active
 evidence, must not be added to `experiments/single-node/results/` or
 `manifest_pins`, and never supports a claim-grade or real-multi-card statement.
 
+The WSL2 real-GPU active-loop check runs the packaged activeLoop chart on one
+kind node with the WSL GPU paths mounted and the real `nvidia-smi` collector:
+
+```bash
+bash test/e2e/wsl2-gpu/run.sh
+```
+
+Its design, recorded result, and cleanup record are in
+[WSL2 real-GPU active-loop validation](wsl2-gpu-validation.md), and its archive
+is `experiments/wsl2-gpu-2027-01-02/`. It needs no NVIDIA container toolkit,
+CDI spec, or root privilege; the collector and the CUDA probe Pod run
+privileged because a non-privileged Pod cannot open the hostPath device node.
+The result is `claim_grade=false` and stays out of `results/` and
+`manifest_pins`.
+
 ### Native Linux single-GPU claim-grade
 
 The real preflight is read-only and fails closed when a prerequisite is

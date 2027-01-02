@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Panel sessions and QR binding of the Feishu webhook (ADR 0044): `POST /session/login` and `POST /session/logout` with a file-backed session store and an `HttpOnly` `SameSite=Strict` cookie; `GET /bind` renders a QR that carries only the panel address and a 60-second single-use code; `POST /notify/webhook` lets an admin store the webhook as AES-256-GCM ciphertext under a key file named by `PANEL_SECRET_KEY_FILE` and installs the real Feishu sender; no route, template, audit record, or log ever returns the webhook. The embedded script and stylesheet are now public so the login page loads without credentials. Images and examples carry no key or webhook.
+- WSL2 real-GPU active-loop check: `test/e2e/wsl2-gpu/run.sh` runs the packaged activeLoop chart on one kind node with the WSL GPU paths mounted and the real `nvidia-smi` collector, and checks baseline freshness, a lease-gated 1 GiB CUDA Pod observed by real telemetry, observer device release, and measured-shortfall rejection. The 2027-01-02 run passed all four checks and is archived under `experiments/wsl2-gpu-2027-01-02/` with `claim_grade=false` in `docs/operations/wsl2-gpu-validation.md`. No NVIDIA container toolkit, CDI spec, or root privilege is used; the collector and CUDA Pod run privileged.
 
 ### Fixed
 

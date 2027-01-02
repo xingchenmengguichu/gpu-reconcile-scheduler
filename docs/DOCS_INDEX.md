@@ -159,6 +159,7 @@
 - [`docs/operations/releases/v0.0.9.md`](operations/releases/v0.0.9.md)
 - [`docs/operations/runbook.md`](operations/runbook.md)
 - [`docs/operations/single-node-live-validation.md`](operations/single-node-live-validation.md)
+- [`docs/operations/wsl2-gpu-validation.md`](operations/wsl2-gpu-validation.md)
 - [`docs/operations/telemetry-adapter-plan.md`](operations/telemetry-adapter-plan.md)
 
 ### docs/research
@@ -316,3 +317,4 @@
 - `experiments/telemetry-queue/README.md`
 - `experiments/upstream-comparison/README.md`
 - `experiments/upstream-comparison/runbook.md`
+- `experiments/wsl2-gpu-2027-01-02/README.md`

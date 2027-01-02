@@ -174,6 +174,7 @@ deployment, transport, runtime, or claim-grade behavior.
 | [telemetry-noise](telemetry-noise/README.md) | `go run ./experiments/telemetry-noise -run 1` | CSV + repeat | yes | [telemetry-noise.md](../evidence/telemetry-noise.md) | byte-repro |
 | [telemetry-queue](telemetry-queue/README.md) | `go run ./experiments/telemetry-queue` | CSV + repeat | yes | [telemetry-queue.md](../evidence/telemetry-queue.md) | byte-repro |
 | [upstream-comparison](upstream-comparison/README.md) | manifest protocol / runbook | none | not run | — | owner-gated |
+| [wsl2-gpu-2027-01-02](wsl2-gpu-2027-01-02/README.md) | `bash test/e2e/wsl2-gpu/run.sh` inside WSL2 | sanitized transcript + summary + environment | archived transcript and `SHA256SUMS` | [README](wsl2-gpu-2027-01-02/README.md) | platform-limited |
 
 `experiments/internal` contains shared provenance/schema helpers, not an
 experiment.
