@@ -67,8 +67,10 @@ Behavior:
 - With an input set, it validates the URL through `FeishuSender` (HTTPS,
   allowlist, public-address resolution, no redirects, port 443, bounded
   timeout and response size) and sends exactly one credential-free verification
-  card using local rate limits. It records only success/failure and elapsed
-  milliseconds; it never prints the webhook URL, response body, or secret.
+  card using local rate limits. Success requires Feishu to answer `code` `0`;
+  a keyword, address allowlist, or signature rejection is reported as failure.
+  It records only success/failure and elapsed milliseconds; it never prints the
+  webhook URL, response body, or secret.
 - Failure is reported as failure; it is never converted to a pass.
 
 ### Recorded result (2027-01-02)

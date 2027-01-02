@@ -261,7 +261,11 @@ func (o *Outbox) FlushSafe(ctx context.Context) (delivered int, failed int, err 
 		failed++
 		msg.Attempts++
 		msg.LastError = boundedError(sendErr)
-		if msg.Attempts >= o.maxAttempts {
+		var permanent PermanentError
+		if errors.As(sendErr, &permanent) && permanent.PermanentFailure() {
+			// Retrying a configuration rejection cannot change the outcome.
+			msg.State = "failed"
+		} else if msg.Attempts >= o.maxAttempts {
 			msg.State = "failed"
 		} else {
 			msg.State = "queued"
