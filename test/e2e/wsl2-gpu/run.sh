@@ -52,8 +52,11 @@ CHART_DIR="${CHART_DIR:-}"
 IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler}"
 IMAGE_VERSION="${IMAGE_VERSION:-0.0.8}"
 NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0}"
-SCHEDULER_IMAGE="${SCHEDULER_IMAGE:-registry.k8s.io/kube-scheduler:v1.35.8}"
-WORKLOAD_IMAGE="${WORKLOAD_IMAGE:-docker.m.daocloud.io/library/python:3.12-slim}"
+# The scheduler image is digest-pinned for the repository guard; the node
+# preloads the same tag and does not resolve the registry digest, so the
+# second scheduler manifest references the tag base.
+SCHEDULER_IMAGE="${SCHEDULER_IMAGE:-registry.k8s.io/kube-scheduler:v1.35.8@sha256:f4334826c53876b700f73cd06a69c405c6f882a4116c5813786e046ee6eca1ac}"
+WORKLOAD_IMAGE="${WORKLOAD_IMAGE:-docker.m.daocloud.io/library/python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76}"
 OUT_DIR="${OUT_DIR:-artifacts/e2e/wsl2-gpu}"
 GPU_DEVICE_PATH="/dev/dxg"
 GPU_LIBRARY_PATH="/usr/lib/wsl/lib"
@@ -774,7 +777,7 @@ $(sed 's/^/    /' "$tmp/scheduler-config.yaml")
 EOF
 sed \
   -e "s|NAMESPACE_PLACEHOLDER|$NAMESPACE|g" \
-  -e "s|SCHEDULER_IMAGE_PLACEHOLDER|$SCHEDULER_IMAGE|g" \
+  -e "s|SCHEDULER_IMAGE_PLACEHOLDER|${SCHEDULER_IMAGE%%@*}|g" \
   test/e2e/active-loop/manifests/scheduler.yaml | kubectl apply -f - >/dev/null
 
 for workload in "deployment/$full_name" "deployment/${full_name}-admission" "deployment/${full_name}-lease-gate-controller" "deployment/${full_name}-observer" "daemonset/${full_name}-collector" deployment/active-loop-scheduler; do
