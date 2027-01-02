@@ -44,6 +44,9 @@ verify-active: shell-check
 	bash hack/verify-sensitive.sh
 	bash hack/verify-links.sh
 	bash hack/verify-active-docs.sh
+	bash hack/verify-naming.sh --self-test
+	bash hack/verify-sensitive.sh --self-test
+	bash hack/verify-links.sh --self-test
 	bash hack/verify-action-pins.sh --self-test
 	bash hack/verify-action-pins.sh
 	bash hack/verify-fuzz.sh
