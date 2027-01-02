@@ -327,12 +327,15 @@ ensure_image() {
 # load_image copies a host image into the kind node with containerd import.
 # Docker 29 saves an OCI layout whose index lists other platforms, so the
 # import takes only the current platform and the digest reference is tagged
-# explicitly. kind load docker-image fails on this host.
+# explicitly. kind load docker-image fails on this host. The archive is saved
+# from the tag base because Docker omits the image name annotation for a
+# tag@digest reference, so containerd would import it without a tag.
 load_image() {
-  local image="$1" reference
+  local image="$1" base reference
+  base="${image%%@*}"
   reference="$(image_reference "$image")"
-  docker save "$image" | node_exec ctr --namespace=k8s.io images import - >/dev/null
-  node_exec ctr --namespace=k8s.io images tag --force "${image%%@*}" "$reference" >/dev/null 2>&1 || true
+  docker save "$base" | node_exec ctr --namespace=k8s.io images import - >/dev/null
+  node_exec ctr --namespace=k8s.io images tag --force "$base" "$reference" >/dev/null 2>&1 || true
   node_exec ctr --namespace=k8s.io images ls -q | grep -qx "$reference" ||
     die "image $reference was not imported into the kind node"
 }
