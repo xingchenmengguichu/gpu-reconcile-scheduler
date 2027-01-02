@@ -1,8 +1,8 @@
 {
   "baseline": {
     "card_mib": 8188,
-    "free_mib": 6388,
-    "used_mib": 1570
+    "free_mib": 5990,
+    "used_mib": 1968
   },
   "checks": {
     "a": "pass",
@@ -13,9 +13,9 @@
   "claim_grade": false,
   "image_version": "0.0.8",
   "node_image": "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0",
-  "oversized_request_mib": 7412,
+  "oversized_request_mib": 7014,
   "platform": "wsl2",
-  "release_baseline_mib": 1826,
+  "release_baseline_mib": 2224,
   "request_mib": 1024,
-  "telemetry_max_used_mib": 2685
+  "telemetry_max_used_mib": 3143
 }

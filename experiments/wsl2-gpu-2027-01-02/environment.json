@@ -1,10 +1,10 @@
 {
-  "captured_at_utc": "2027-01-02T09:52:42Z",
+  "captured_at_utc": "2027-01-02T10:21:14Z",
   "claim_grade": false,
   "evidence_scope": "platform-limited-wsl2",
-  "git_commit": "fdfa99de1e328bc9ec4270bbaaca3b12025cb3d7",
+  "git_commit": "b9370283fffae62b5b9813f8b5aa5c9ebf6d826b",
   "script": "test/e2e/wsl2-gpu/run.sh",
-  "script_sha256": "e56e15caa657842b86a78e4a30f25fab429f5d1eb11f04074e0dfd3425661ffe",
+  "script_sha256": "b32102a2397b93fb3931cc2e50857932ab502b33e40ad30bd91003dd969831d2",
   "chart_source": "tag v0.0.8",
   "image_version": "0.0.8",
   "node_image": "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0",
@@ -45,8 +45,8 @@
     "docker_daemon_configuration_changed": false,
     "cdi_spec_written": false,
     "root_privilege_used": false,
-    "gpu_used_mib_after": 1570,
+    "gpu_used_mib_after": 1991,
     "temporary_directory_removed": true,
-    "tools_prefix": "~/.local/grs-tools (kind and helm kept; owner decides retention)"
+    "tools_prefix": "user-local grs-tools directory (kind and helm kept; owner decides retention)"
   }
 }

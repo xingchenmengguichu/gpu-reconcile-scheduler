@@ -35,10 +35,11 @@ default.
 
 ## Result
 
-All four checks passed. The collected telemetry reported 1570 MiB used at
-baseline and 2685 MiB while the CUDA probe held 1 GiB; the observer released
-the lease after the probe exited; a 7412 MiB request against 6388 MiB measured
-free was rejected with `measured_shortfall`.
+All four checks passed. The collected telemetry reported 1968 MiB used at
+baseline and a collector maximum of 3143 MiB while the CUDA probe held 1 GiB
+(`before: 2016`, `holding: 3129`, `after free: 1986` MiB); the observer
+released the lease after the probe exited; a 7014 MiB request against 5990 MiB
+measured free was rejected with `measured_shortfall`.
 
 ## Limits
 
